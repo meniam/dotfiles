@@ -49,3 +49,7 @@ export PATH="/Users/eugene/.kimi-code/bin:$PATH"
 # file. It is tracked in Git and pushed to a remote. Secrets live only in
 # ~/.zshrc.ai, which is not tracked.
 [[ -r ~/.zshrc.ai ]] && source ~/.zshrc.ai
+
+
+# Added by Antigravity CLI installer
+export PATH="/Users/eugene/.local/bin:$PATH"
