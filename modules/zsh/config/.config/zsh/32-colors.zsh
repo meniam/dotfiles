@@ -436,7 +436,6 @@ legacy_ls_colors=(
   '*.deb=94'
   '*.rpm=94'
   '*.jar=94'
-  '*.rar=94'
   '*.ace=94'
   '*.zoo=94'
   '*.cpio=94'

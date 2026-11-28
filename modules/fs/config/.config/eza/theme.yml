@@ -497,7 +497,6 @@ extensions:
   deb: { filename: { foreground: '#729fcf' } }
   rpm: { filename: { foreground: '#729fcf' } }
   jar: { filename: { foreground: '#729fcf' } }
-  rar: { filename: { foreground: '#729fcf' } }
   ace: { filename: { foreground: '#729fcf' } }
   zoo: { filename: { foreground: '#729fcf' } }
   cpio: { filename: { foreground: '#729fcf' } }

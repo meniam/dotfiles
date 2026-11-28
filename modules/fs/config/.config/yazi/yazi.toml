@@ -95,7 +95,7 @@ prepend_previewers = [
 	{ url = "**/.git/", run = "preview-git" },
 
 	# Archives use ouch instead of lsar. Keep lsar available as an alternative if needed.
-	{ mime = "application/{*zip,tar,bzip2,7z*,rar,xz,zstd,java-archive}", run = "ouch" },
+	{ mime = "application/{*zip,tar,bzip2,7z*,xz,zstd,java-archive}", run = "ouch" },
 
 	# Media replaces the built-in image and video previewers.
 	{ mime = "{audio,video,image}/*", run = "mediainfo" },

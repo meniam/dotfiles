@@ -112,7 +112,7 @@ rules = [
 	{ url = "*.{sqlite,accdb,accde,accdr,accdt,db,mdb,mde,nc,typelib,fmp12,fp7,localstorage,bin,img,iso,qcow,toast,vcd,vdi,vfd,vhd,vhdx,vmdk,sparseimage,dmp,fvd}", fg = "#5f5f87" },
 
 	# Archives
-	{ url = "*.{tar,tgz,arj,taz,lzh,lzma,tlz,txz,zip,z,Z,dz,gz,lz,xz,bz2,bz,tbz,tbz2,tz,deb,rpm,jar,rar,ace,zoo,cpio,7z,rz,a,br,lrz,lzo,s7z,sz,warc,WARC,zipx,zpaq,zst,zstd,zz}", fg = "#729fcf" },
+	{ url = "*.{tar,tgz,arj,taz,lzh,lzma,tlz,txz,zip,z,Z,dz,gz,lz,xz,bz2,bz,tbz,tbz2,tz,deb,rpm,jar,ace,zoo,cpio,7z,rz,a,br,lrz,lzo,s7z,sz,warc,WARC,zipx,zpaq,zst,zstd,zz}", fg = "#729fcf" },
 
 	# Installers / packages
 	{ url = "*.{apk,bsp,cab,car,crx,dmg,ipa,jad,pak,pk3,vpk,war,xpi,ear}", fg = "#afaf00", bold = true },
@@ -146,7 +146,7 @@ rules = [
 	{ mime = "image/*", fg = "#89ddff" },
 	{ mime = "video/*", fg = "#b4f9f8" },
 	{ mime = "audio/*", fg = "#73daca" },
-	{ mime = "application/{zip,rar,7z*,tar,gzip,xz,zstd,bzip*,lzma,compress,archive,cpio,arj,xar,ms-cab*}", fg = "#ff9e64" },
+	{ mime = "application/{zip,7z*,tar,gzip,xz,zstd,bzip*,lzma,compress,archive,cpio,arj,xar,ms-cab*}", fg = "#ff9e64" },
 	{ mime = "application/{pdf,doc,rtf}", fg = "#a9b1d6" },
 	{ mime = "vfs/{absent,stale}", fg = "#ff007c" },
 	{ url = "*/", fg = "#7aa2f7", bold = true },
