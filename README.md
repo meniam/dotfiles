@@ -77,6 +77,7 @@ supported platform. Dependencies are installed before the selected module.
 
 | Module | Platforms | Default | Dependencies | Purpose |
 | --- | --- | --- | --- | --- |
+| `ai` | macOS, Linux | off | `node26` | Claude Code, Codex, and Pi coding agents from their official installers, plus the Herdr app settings, keys, `myazin` layout, theme, and mods. Agents already on `PATH` are kept. |
 | `desktop` | macOS | on | `must-have`, `git`, `media`, `fs` | macOS command-line and desktop software, including Hammerspoon, WezTerm, Kitty, and application casks. |
 | `docker` | macOS, Linux | off | — | Docker Desktop on macOS or Docker Engine on Debian, plus the Oxker and LazyDocker terminal interfaces. The Linux setup currently supports Debian only. |
 | `fs` | macOS, Linux | off | `media`, `must-have` | Navigation, search, inspection, file-manager, archive, and disk-usage tools, including Yazi and Midnight Commander. |
