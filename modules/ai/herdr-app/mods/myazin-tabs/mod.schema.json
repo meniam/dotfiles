@@ -1,0 +1,235 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Myazin's Tabs mod.json",
+  "description": "What Herdr reads from Myazin's Tabs mod.json, and the settings it takes.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "This file's schema, for editors."
+    },
+    "version": {
+      "type": "string",
+      "description": "The mod's version."
+    },
+    "title": {
+      "type": "string",
+      "description": "The mod's name, as Herdr shows it."
+    },
+    "place": {
+      "enum": [
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "none"
+      ],
+      "description": "Where Herdr first docks the mod. \"none\": only where a layout or another mod puts it."
+    },
+    "size": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Its first size, in pixels."
+    },
+    "focusable": {
+      "type": "boolean",
+      "description": "Lets pane.go give a shown copy the keyboard."
+    },
+    "overlay": {
+      "type": "object",
+      "description": "How mod.open shows it.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "dialog",
+            "popup",
+            "window"
+          ]
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0
+        },
+        "height": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "description": "Your changes. A setting left out uses its default.",
+      "additionalProperties": false,
+      "properties": {
+        "tabs": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "max_width": {
+              "title": "Tab width",
+              "description": "The widest a tab's name gets before it is cut short. The full name shows on hover.",
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 400,
+              "x-step": 10,
+              "x-unit": "px",
+              "default": 170
+            },
+            "naming": {
+              "title": "Tab names",
+              "description": "Auto: the mod renames a tab after what runs in it (an agent's topic, else its name, a shell's folder, another program's name), so the sidebar and menus see it too; a name you typed stays, renaming a tab to nothing hands it back. Live title: the bar only shows an agent's title in place of Herdr's name, without renaming. Herdr: names as Herdr has them.",
+              "enum": [
+                "auto",
+                "title",
+                "off"
+              ],
+              "x-labels": {
+                "auto": "Auto",
+                "title": "Live title",
+                "off": "Herdr"
+              },
+              "default": "auto"
+            },
+            "show_icon": {
+              "title": "Program icon",
+              "description": "Show the icon of the agent or program before a tab's name; a file tab shows its file's icon.",
+              "type": "boolean",
+              "default": true
+            },
+            "show_status": {
+              "title": "Status",
+              "description": "Show a spinner while a tab's agent works, a dot when it needs you and a check when it is done.",
+              "type": "boolean",
+              "default": true
+            },
+            "hide_settled": {
+              "title": "Hide settled tabs",
+              "description": "Settled tabs leave the bar, as they leave the sidebar, and wait behind \"N away\"; showing one brings it back.",
+              "type": "boolean",
+              "default": true
+            },
+            "close_button": {
+              "title": "Close button",
+              "description": "Show × on the selected tab. It asks first when Ask before closing is on.",
+              "type": "boolean",
+              "default": true
+            },
+            "middle_click_close": {
+              "title": "Middle click closes",
+              "description": "Click a tab with the middle mouse button to close it. It asks first when Ask before closing is on.",
+              "type": "boolean",
+              "default": true
+            },
+            "overflow": {
+              "title": "When tabs don't fit",
+              "description": "Scroll: one line that scrolls sideways and keeps the selected tab in view. Wrap: tabs move onto more lines and the bar grows.",
+              "enum": [
+                "scroll",
+                "wrap"
+              ],
+              "x-labels": {
+                "scroll": "Scroll",
+                "wrap": "Wrap"
+              },
+              "default": "scroll"
+            },
+            "wheel_switch": {
+              "title": "Wheel switches tabs",
+              "description": "Scrolling over the bar selects the previous or next tab, one per wheel notch or short swipe.",
+              "type": "boolean",
+              "default": true
+            },
+            "double_click_rename": {
+              "title": "Double-click renames",
+              "description": "Double-click a tab to rename it.",
+              "type": "boolean",
+              "default": true
+            },
+            "drag_reorder": {
+              "title": "Drag to reorder",
+              "description": "Drag a tab to move it: a copy follows the pointer and a line shows where it lands. Dropping it on + puts it last.",
+              "type": "boolean",
+              "default": true
+            },
+            "drag_delay": {
+              "title": "Drag delay",
+              "description": "How long a press must last before a tab drags, so a click that slips stays a click.",
+              "type": [
+                "string",
+                "integer"
+              ],
+              "format": "duration",
+              "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m|h)\\s*$",
+              "default": "250ms"
+            }
+          }
+        },
+        "buttons": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "new_tab": {
+              "title": "New tab button",
+              "description": "Show + after the tabs; it opens the new tab menu.",
+              "type": "boolean",
+              "default": true
+            },
+            "all_tabs": {
+              "title": "All tabs button",
+              "description": "From six tabs, show their number; it opens a list of every tab in the space.",
+              "type": "boolean",
+              "default": true
+            },
+            "files": {
+              "title": "Files button",
+              "description": "Show Files, which opens and closes the files panel.",
+              "type": "boolean",
+              "default": true
+            },
+            "changes": {
+              "title": "Changes button",
+              "description": "Show Changes, which opens and closes the changes panel.",
+              "type": "boolean",
+              "default": true
+            }
+          }
+        },
+        "panel": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "remember_per_space": {
+              "title": "Panel per space",
+              "description": "Each space remembers whether its side panel was open and which one; switching spaces brings that back.",
+              "type": "boolean",
+              "default": true
+            },
+            "focus_delay": {
+              "title": "Focus delay",
+              "description": "After Cmd+Shift+E shows a closed panel, how long it gets to draw before its mod takes the keyboard.",
+              "type": [
+                "string",
+                "integer"
+              ],
+              "format": "duration",
+              "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m|h)\\s*$",
+              "default": "80ms"
+            }
+          }
+        },
+        "close": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "confirm": {
+              "title": "Ask before closing",
+              "description": "Cmd+Shift+W and × ask before a tab and its terminals end. Off: they close at once.",
+              "type": "boolean",
+              "default": true
+            }
+          }
+        }
+      }
+    }
+  }
+}

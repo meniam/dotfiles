@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Myazin Alerts mod.json",
+  "description": "What Herdr reads from Myazin Alerts's mod.json, and the settings it takes.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "This file's schema, for editors."
+    },
+    "version": {
+      "type": "string",
+      "description": "The mod's version."
+    },
+    "title": {
+      "type": "string",
+      "description": "The mod's name, as Herdr shows it."
+    },
+    "place": {
+      "enum": [
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "none"
+      ],
+      "description": "Where Herdr first docks the mod. \"none\": only where a layout or another mod puts it."
+    },
+    "size": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Its first size, in pixels."
+    },
+    "focusable": {
+      "type": "boolean",
+      "description": "Lets pane.go give a shown copy the keyboard."
+    },
+    "overlay": {
+      "type": "object",
+      "description": "How mod.open shows it.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "dialog",
+            "popup",
+            "window"
+          ]
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0
+        },
+        "height": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "description": "Your changes. A setting left out uses its default.",
+      "additionalProperties": false,
+      "properties": {
+        "inside": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "blocked": {
+              "title": "Needs you, in the window",
+              "description": "Show an alert in the window's corner when an agent needs you.",
+              "type": "boolean",
+              "default": true
+            },
+            "done": {
+              "title": "Finished, in the window",
+              "description": "Show an alert in the window's corner when an agent finishes while you aren't looking at it.",
+              "type": "boolean",
+              "default": true
+            },
+            "message": {
+              "title": "Message",
+              "description": "Add the agent's question, or how its reply began, to the alert in the window.",
+              "type": "boolean",
+              "default": true
+            },
+            "emoji": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "blocked": {
+                  "title": "Needs you emoji",
+                  "description": "The emoji in front of the alert in the window when an agent needs you. \"\": none.",
+                  "type": "string",
+                  "default": "✋"
+                },
+                "done": {
+                  "title": "Finished emoji",
+                  "description": "The emoji in front of the alert in the window when an agent finishes. \"\": none.",
+                  "type": "string",
+                  "default": "✅"
+                }
+              }
+            },
+            "duration": {
+              "title": "Shown for",
+              "description": "How long an alert in the window stays up: \"6s\", \"10s\", \"1m\". It stays while the pointer is over it and closes 2 seconds after the pointer leaves.",
+              "type": [
+                "string",
+                "number"
+              ],
+              "default": "6s"
+            }
+          }
+        },
+        "outside": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "blocked": {
+              "title": "Needs you, system",
+              "description": "Post a system notification when an agent needs you.",
+              "type": "boolean",
+              "default": true
+            },
+            "done": {
+              "title": "Finished, system",
+              "description": "Post a system notification when an agent finishes while you aren't looking at it.",
+              "type": "boolean",
+              "default": true
+            },
+            "whenActive": {
+              "title": "While Herdr is in front",
+              "description": "Post system notifications even while Herdr is the active window. Off: only while you're in another app.",
+              "type": "boolean",
+              "default": false
+            }
+          }
+        },
+        "sound": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "blocked": {
+              "title": "Needs you sound",
+              "format": "sound",
+              "x-sounds": "mods/myazin-alerts/sounds",
+              "description": "The sound when an agent needs you. \"herdr\": Herdr's own sound. A name such as \"Glass\": a sound from ~/Library/Sounds, /Library/Sounds or /System/Library/Sounds. A path: that file. \"\": no sound.",
+              "type": "string",
+              "default": "herdr",
+              "examples": [
+                "herdr",
+                "Glass",
+                "Ping",
+                "Submarine",
+                ""
+              ]
+            },
+            "done": {
+              "title": "Finished sound",
+              "format": "sound",
+              "x-sounds": "mods/myazin-alerts/sounds",
+              "description": "The sound when an agent finishes while you aren't looking at it. \"herdr\": Herdr's own sound. A name such as \"Glass\": a sound from ~/Library/Sounds, /Library/Sounds or /System/Library/Sounds. A path: that file. \"\": no sound.",
+              "type": "string",
+              "default": "herdr",
+              "examples": [
+                "herdr",
+                "Glass",
+                "Ping",
+                "Submarine",
+                ""
+              ]
+            }
+          }
+        },
+        "badge": {
+          "title": "Dock badge",
+          "description": "Count agents that need you on Herdr's Dock icon.",
+          "type": "boolean",
+          "default": true
+        }
+      }
+    }
+  }
+}

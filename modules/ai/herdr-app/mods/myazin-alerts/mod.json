@@ -1,0 +1,17 @@
+{
+  "$schema": "./mod.schema.json",
+  "version": "1.0.0",
+  "place": "none",
+  "title": "Myazin's Alerts",
+  "settings": {
+    "inside": {
+      "emoji": {
+        "blocked": "⚠️"
+      }
+    },
+    "sound": {
+      "blocked": "/Users/eugene/.config/herdr-app/mods/myazin-alerts/sounds/Material Navigation Selection Complete Celebration.mp3",
+      "done": "/Users/eugene/.config/herdr-app/mods/myazin-alerts/sounds/Lamb Ding.mp3"
+    }
+  }
+}

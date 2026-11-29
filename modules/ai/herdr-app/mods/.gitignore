@@ -1,0 +1,18 @@
+# Each mod folder is linked into ~/.config/herdr-app/mods as a whole, so what
+# Herdr and the mods write there lands here.
+
+# Herdr writes these into every mod folder.
+gpui-kit.d.ts
+jsconfig.json
+
+# The macOS notifier, built by myazin-alerts/helper/build.sh.
+/myazin-alerts/bin/
+
+# Sounds: only the libraries whose licenses allow publishing are tracked; the
+# macOS, Codex and TD ones stay on this Mac (see myazin-alerts/sounds/README.md).
+/myazin-alerts/sounds/*.mp3
+!/myazin-alerts/sounds/Android *.mp3
+!/myazin-alerts/sounds/KDE *.mp3
+!/myazin-alerts/sounds/Kenney *.mp3
+!/myazin-alerts/sounds/Lamb *.mp3
+!/myazin-alerts/sounds/Material *.mp3

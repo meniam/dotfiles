@@ -1,0 +1,58 @@
+{
+  "name": "myazin-git",
+  "source": {
+    "type": "derived",
+    "from": [
+      {
+        "type": "github",
+        "url": "https://github.com/munza/herdr-mods",
+        "path": "better-changes/mods/better-changes",
+        "ref": "7050aa3c41b7092063f7b61b6fa0f0d095c0214d",
+        "took": "весь мод Better Changes 2.7.0 как вид Changes: индекс, коммит и amend, история, дифф во вкладке, заголовок панели. Локальная копия mods/better-changes совпадала с этим коммитом побайтно, кроме file-icons.js."
+      },
+      {
+        "type": "github",
+        "url": "https://github.com/rabeeh-ta/herdr-git-graph",
+        "path": "mods/git-graph",
+        "ref": "285dc20788e5e0a0d4383d758bfff80e9286f738",
+        "took": "git/lanes.js без изменений (MIT, LICENSES/MIT-herdr-git-graph.txt); идея отрисовки полос через PathBuilder и сверки ветки перед записью"
+      },
+      {
+        "type": "github",
+        "url": "https://github.com/aBER0724/herdr-git-changes",
+        "path": "mods/git-changes",
+        "ref": "94bacef",
+        "took": "идеи: стэши, кнопка Pull/Push/Publish/Fetch по ahead/behind; код свой"
+      },
+      {
+        "type": "github",
+        "url": "https://github.com/SimonBystromTableCheck/herdr-mods",
+        "path": "git/mods/git",
+        "ref": "9e06eef",
+        "took": "идея: записи с окружением login-shell, чтобы хуки находили node; сделано проще, через PATH login-shell (git/shell.js), без терминалов hc"
+      },
+      {
+        "type": "github",
+        "url": "https://github.com/Mantiq-com/herdr-commit-review",
+        "path": "mods/commit-review",
+        "ref": "ca94107",
+        "took": "идея отметок Viewed по id блобов (Apache-2.0); код свой, git/viewed.js"
+      },
+      {
+        "type": "github",
+        "url": "https://github.com/nico-c-hublo/pr-radar",
+        "path": "mods/pr-radar",
+        "ref": "5f6c07d",
+        "took": "идея радара: один GraphQL-запрос через gh, строка «чей ход», тосты с тихим первым опросом (MIT); код свой, git/github.js"
+      }
+    ]
+  },
+  "installed": {
+    "at": "2026-11-29",
+    "by": "claude-code",
+    "method": "manual: копия mods/better-changes, переименована"
+  },
+  "version": "0.2.0",
+  "modified": true,
+  "notes": "План: один мод для Git с видами в props.view: changes (сейчас), prs (из branch-pr 2.6.0), issues (GitHub Issues из branch-issue 2.5.0). GitHub через exec(\"gh\", ...) из JS, без Go-хелперов Better. Пока вид один, props.view не читается.\n\n2026-11-29 (claude-code): отличия от Better Changes: все better-changes заменены на myazin-git (shared-ключи myazin-git.*, команды myazin-git.<команда>, mod-icons, пути иконок, mod.open:myazin-git); title «Myazin's Git», place none, version 0.1.0; file-icons.js взят из myazin-icons, syntax.js из myazin-files (менять вместе). Обновление: diff munza/herdr-mods better-changes/mods/better-changes от ref до upstream переносить поверх с той же заменой имён.\n\n2026-11-29 (claude-code): список Changes ленивый (views/sidebar.js renderChanges: list из gpui-kit, строки как данные в changeItems/rowItems). Прежний рендер всех строк разом прерывался Herdr на 1654 изменениях (interrupted в fileRow). В строках ленивого списка нельзя вешать обработчики, поэтому клик принимает список (on_item_click), а кнопки + и − строки и Stage all/Unstage all заголовка определяются по расстоянию нажатия от правого края (on_mouse_down на обёртке, ROW_BUTTON_ZONE 38, HEADER_BUTTON_ZONE 100). views/ui.js: on_click у Row, TextButton и GroupHeader только при onClick, у GroupHeader параметр collapsible. Список файлов коммита (addRows) рисуется по-прежнему целиком. git/repository.js activeLocation: вкладка без терминала берёт последнюю папку терминала пространства, после перезагрузки любой терминал пространства, и только потом папку пространства; в Better Changes там было «Not a Git repository».\n\n2026-11-29 (claude-code), 0.2.0: git/shell.js: Herdr из Finder живёт с PATH=/usr/bin:/bin:/usr/sbin:/sbin (проверено ps eww), поэтому git и gh идут через env PATH=<PATH login-shell zsh -lic>, PATH читается один раз; записи с таймаутом 600 с. Перед коммитом сверяется текущая ветка с показанной. reads.js: readSync/syncAction/syncCommands (кнопка в шапке Pull N / Push N / Publish; Fetch в меню ⋯; pull только --ff-only, push без force), readStashes; группа Stashes в Changes, кнопка Pop у строки (stash pop оставляет стэш при конфликте); Stash all changes и Stash staged changes в меню ⋯ (сообщение коммита идёт в -m). git/viewed.js: открытие диффа файла ставит отметку с id блоба (staged: индекс, unstaged: рабочая копия, committed: HEAD, удалённый файл: -), строка тусклая с галочкой, при изменении файла отметка снимается; localStorage viewed, до 2000 отметок. История: --date-order и %P в readLog, колонка графа (views/sidebar.js graphCell, paint_path, масштаб по zoom). git/github.js: радар раз в 120 с в копии sidebar, группа Pull requests сверху Changes (клик открывает PR в браузере), тосты: новый запрос ревью, упавший CI, решение ревью; localStorage radar-seen, первый опрос только запоминает. Не проверено руками: Pop, Push/Pull/Publish, стэш, тосты радара (на момент проверки событий не было), отметки Viewed в окне (логика проверена на временном репозитории в Node)."
+}

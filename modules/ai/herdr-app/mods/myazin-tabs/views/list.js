@@ -1,0 +1,80 @@
+// A list of the shown space's tabs, opened from the bar: "all" (the all-tabs button, from six tabs)
+// or "away" (the settled ones, behind "N away"). Click or Enter shows a tab, which also brings a
+// settled one back; ↑ ↓ move, Esc closes.
+
+import { div } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { spaces, panes, run, props, closeOverlay, theme } from "herdr";
+import { TEXT, TabIcon, StatusMark, panesByTab, iconSources } from "./ui.js";
+
+// How long ago, as a person says it.
+function ago(ms) {
+  const min = Math.floor(ms / 60000);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
+  const h = Math.floor(min / 60);
+  return h < 24 ? `${h} h ago` : `${Math.floor(h / 24)} d ago`;
+}
+
+export class TabList {
+  init(_props, cx) {
+    this.cursor = null;
+    this.handle = cx.focus_handle();
+    this.handle.focus();
+  }
+
+  rows() {
+    const { list, space } = props();
+    const tabs = spaces().find((s) => s.id === space)?.tabs ?? [];
+    return list === "away" ? tabs.filter((tab) => tab.settled) : tabs;
+  }
+
+  pick(tab) {
+    closeOverlay(props().overlay);
+    run("tab.select", { id: tab.id });
+  }
+
+  render() {
+    const t = theme();
+    const away = props().list === "away";
+    const rows = this.rows();
+    const byTab = panesByTab(panes());
+    const sources = iconSources();
+    if (this.cursor === null) this.cursor = Math.max(0, rows.findIndex((tab) => tab.active));
+    const cursor = Math.min(this.cursor, rows.length - 1);
+    const row = (tab, i) => {
+      const icon = TabIcon(byTab.get(tab.id) ?? [], t, sources);
+      const mark = StatusMark(tab.status, t);
+      const when = tab.settled ? (tab.settled_at ? ago(Date.now() - tab.settled_at) : "away") : "";
+      return h_flex().id(`row-${tab.id}`).h(30).px(8).gap(8).flex_none().items_center().rounded(6).cursor_pointer()
+        .bg(i === cursor ? t.selected : t.popover).hover((s) => s.bg(t.hover))
+        .on_click(() => this.pick(tab))
+        .when(Boolean(icon), (el) => el.child(icon))
+        .child(div().flex_1().min_w(0).truncate().text_color(tab.settled && !away ? t.muted : t.foreground).child(tab.name))
+        .when(Boolean(mark), (el) => el.child(mark))
+        .when(Boolean(when), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(when)));
+    };
+    return v_flex()
+      .id("myazin-tabs-list")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        const n = rows.length;
+        if ((e.key === "up" || e.key === "down") && n) this.cursor = (cursor + (e.key === "down" ? 1 : -1) + n) % n;
+        else if (e.key === "enter") { if (rows[cursor]) this.pick(rows[cursor]); }
+        else if (e.key === "escape") closeOverlay(props().overlay);
+        else return;
+        cx.stop_propagation();
+        cx.notify();
+      })
+      .size_full()
+      .min_h(0)
+      .p(5)
+      .gap(1)
+      .bg(t.popover)
+      .text_size(TEXT.list)
+      .text_color(t.foreground)
+      .child(div().px(8).pt(3).pb(4).text_size(11).font_semibold().text_color(t.dim)
+        .child(away ? `Settled · ${rows.length}` : `All tabs · ${rows.length}`))
+      .child(v_flex().id("rows").flex_1().min_h(0).gap(1).overflow_y_scroll().children(rows.map(row)));
+  }
+}

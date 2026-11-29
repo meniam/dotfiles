@@ -1,0 +1,12 @@
+{
+  "$schema": "./mod.schema.json",
+  "version": "0.2.0",
+  "place": "none",
+  "title": "Myazin's Git",
+  "overlay": {
+    "kind": "popup",
+    "width": 1,
+    "height": 1,
+    "frame": "none"
+  }
+}

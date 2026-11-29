@@ -10,23 +10,27 @@
     "ctrl-shift-tab": "tab.prev",
     "cmd-shift-]": "tab.next",
     "cmd-shift-[": "tab.prev",
+    "cmd-'": "myazin-tabs.last",
+    "cmd-ctrl-left": "myazin-tabs.move-left",
+    "cmd-ctrl-right": "myazin-tabs.move-right",
+    "cmd-shift-a": "myazin-tabs.list:all",
     "cmd-alt-]": "space.next",
     "cmd-alt-[": "space.prev",
     "cmd-]": "agent.next",
     "cmd-[": "agent.prev",
     "cmd-shift-l": "layout.switch",
     "cmd-n": "space.new",
-    "cmd-p": "mod.open:picker",
+    "cmd-p": "mod.open:myazin-search",
     "cmd-shift-p": "app.palette",
     "cmd-,": "app.settings",
     "cmd-d": "pane.split:right",
     "cmd-shift-d": "pane.split:down",
-    "cmd-shift-w": "mod.open:myazin-close-tab",
+    "cmd-shift-w": "mod.open:myazin-tabs",
     "cmd-shift-enter": "pane.zoom",
     "cmd-alt-left": "layout.hide:sidebar",
     "cmd-alt-right": "layout.show:sidebar",
-    "cmd-alt-up": "space.prev",
-    "cmd-alt-down": "space.next",
+    "cmd-alt-up": "myazin-sidebar.prev",
+    "cmd-alt-down": "myazin-sidebar.next",
     "cmd-alt-shift-left": "pane.swap:left",
     "cmd-alt-shift-right": "pane.swap:right",
     "cmd-alt-shift-up": "pane.swap:up",
@@ -66,9 +70,14 @@
     "cmd-shift-down": "pane.go:down",
     "cmd-shift-left": "pane.go:left",
     "cmd-shift-right": "pane.go:right",
-    "cmd-alt-,": "mod.open:better-config",
-    "cmd-shift-e": "better-files.focus",
-    "cmd-alt-p": "mod.open:better-search"
+    "cmd-alt-,": "mod.open:myazin-settings",
+    "cmd-shift-e": "myazin-tabs.focus:files",
+    "cmd-alt-p": "mod.open:picker",
+    "cmd-alt-f": "myazin-panels.fork",
+    "cmd-alt-s": "myazin-panels.side",
+    "cmd-alt-m": "myazin-panels.brief",
+    "cmd-alt-a": "myazin-panels.subagents",
+    "cmd-alt-c": "myazin-panels.copy"
   },
   "terminal": {
     "cmd-f": "terminal.search",
@@ -83,11 +92,11 @@
     "cmd-shift-enter": "pane.zoom"
   },
   "layout:myazin": {
-    "cmd-shift-enter": "myazin-panel-zoom.toggle",
-    "cmd-shift-e": "myazin-files.focus",
-    "cmd-shift-9": "myazin-tabs-calm.panel:files"
+    "cmd-shift-enter": "myazin-panels.toggle",
+    "cmd-shift-e": "myazin-tabs.focus:files",
+    "cmd-shift-9": "myazin-tabs.panel:files"
   },
   "layout:better": {
-    "cmd-shift-enter": "myazin-panel-zoom.toggle"
+    "cmd-shift-enter": "myazin-panels.toggle"
   }
 }

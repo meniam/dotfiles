@@ -1,0 +1,11 @@
+{
+  "$schema": "./mod.schema.json",
+  "version": "1.0.0",
+  "place": "none",
+  "title": "Myazin's Settings",
+  "overlay": {
+    "kind": "dialog",
+    "width": 860,
+    "height": 620
+  }
+}

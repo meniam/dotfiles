@@ -22,34 +22,70 @@ npm dependency through its shrinkwrap file, unlike a plain
 
 ## Herdr app configuration
 
-The module stows these files into `~/.config/herdr-app`:
+Stow links the Herdr app files into `~/.config/herdr-app` like any other
+module payload, so an edit on either side is an edit in this repository.
 
-| Target | Purpose |
+- Files under `config/.config/herdr-app/` are linked one by one.
+- Each `myazin-*` mod lives in `herdr-app/mods/<mod>/`. The package holds a
+  relative symlink `config/.config/herdr-app/mods/<mod>` to that folder, and
+  Stow links it as it is, so the live mod folder points at the repository
+  folder as a whole. A link per file inside a mod does not work: Herdr refuses
+  a mod whose modules resolve outside the mod's folder.
+
+| Path in `~/.config/herdr-app` | Purpose |
 | --- | --- |
-| `settings.json` | Zoom, sounds, terminal metrics, and the `myazin` theme. |
+| `settings.json` | Zoom, sounds, terminal metrics, agent status colors, and the `myazin` theme. |
 | `keys.json` | Global, terminal, and per-layout key bindings. |
-| `layouts/myazin.json` | The `myazin` layout: blocks, colors, pane frames, window chrome. |
+| `layouts/myazin.json` | The `myazin` layout: blocks, colors, pane frames, window chrome, link handler, toast mod. |
 | `themes/myazin.json` | The `myazin` terminal palette. |
-| `mods/myazin-close-tab/` | Asks before closing a tab; bound to `cmd-shift-w`. |
-| `mods/myazin-files/` | File tree and viewer with VS Code style Git colors. |
-| `mods/myazin-icons/` | Material Icon Theme file icons; `build.py` rebuilds them from VS Code. |
-| `mods/myazin-pane-dim/` | Pane header: program icon, title, folder, agent status, and split, zoom, and close buttons. |
-| `mods/myazin-panel-zoom/` | Shows the Files or Changes panel alone across the work area; `cmd-shift-enter` in the `myazin` layout. |
-| `mods/myazin-tabs-calm/` | The tab bar with window controls. |
+| `AGENTS.local.md` | The owner's notes on the setup, read by agents together with Herdr's `AGENTS.md`. |
+| `mods/AGENTS.md` | Rules for working on mods and a summary of each `myazin-*` mod. |
+| `mods/myazin-alerts/` | Agent alerts: sound, in-window alert, system notification, Dock badge; also the layout's toast mod. |
+| `mods/myazin-files/` | File tree and viewer with VS Code style Git colors; opens file paths Cmd-clicked in a terminal. |
+| `mods/myazin-git/` | Git panel: Changes view with staging, commit and amend, history, and a diff tab. Pull requests and GitHub issues views are planned. |
+| `mods/myazin-icons/` | Material Icon Theme file icons for the other mods; `build.py` rebuilds them from VS Code. |
+| `mods/myazin-menu/` | Context menus for panes, tabs, and spaces, with space colors. |
+| `mods/myazin-panels/` | Pane header with agent details (conversation, context meter, fork, side chat, sub-agents, copy mode) and the `zoom` view for the Files or Changes panel. For an exact Pi session, link `integrations/pi.ts` into `~/.pi/agent/extensions/`. |
+| `mods/myazin-search/` | Search popup on `cmd-p` for tabs, agents, commands, files, spaces, agent output, pull requests, and issues. |
+| `mods/myazin-settings/` | One dialog for every mod's settings, on `cmd-alt-,`. |
+| `mods/myazin-sidebar/` | Left column: brand line, spaces, agents, footer, right panel toggle. |
+| `mods/myazin-tabs/` | Tab bar with auto names, program icons, drag to reorder, Files and Changes buttons, window controls, close confirmation, and a list of all tabs. |
 
-Only files the person writes are tracked. Herdr writes the rest itself and they
-stay out of the repository: shipped mods, `icons/`, `frame/`, `view.json`,
-`window.json`, `shared.json`, `data/`, `installed.json`, layout `.state`, and the
-`gpui-kit.d.ts` and `jsconfig.json` files it adds to every mod. Stow links file
-by file, so those generated files land in real directories under `$HOME`.
+Each mod's `meta.json` records where it came from, how to update it, and what
+changed since. Each feature has a setting in the mod's `mod.json`.
 
-`keys.json` also binds `cmd-alt-,`, `cmd-shift-e`, and `cmd-alt-p` to the
-`better-config`, `better-files`, and `better-search` mods, which the module does
-not ship. Those keys do nothing until the mods are added by hand. The bindings
-use `cmd`, so they target macOS.
+Herdr writes into the linked mod folders: the `gpui-kit.d.ts` and
+`jsconfig.json` files it adds to every mod, and a mod's settings saved from
+Myazin's Settings. `herdr-app/mods/.gitignore` keeps the generated files out of
+Git; settings changes show up in `git status`.
 
-The module does not install the Herdr app itself; on macOS it is available as
-the `herdr-app` Homebrew cask.
+A new mod made in `~/.config/herdr-app/mods` is a plain folder. To track it,
+move it into `herdr-app/mods/`, add its folder link next to the others in
+`config/.config/herdr-app/mods/`, and restow the module.
+
+Herdr may save `settings.json` from its settings screen by replacing the file,
+which turns the link into a plain file. Copy it back into the module and
+restow.
+
+Herdr recreates a missing `settings.json` or `keys.json` at once. If the app
+runs while Stow first replaces live files, Stow can abort on that conflict;
+quit Herdr for the first install.
+
+Not shipped; on this Mac they stay in the repository folder, ignored by Git:
+
+- `mods/myazin-alerts/bin/MyazinAlerts.app`, the macOS notifier. Build it with
+  `mods/myazin-alerts/helper/build.sh` (needs `swiftc`); without it system
+  notifications come from `osascript`, with no icon and no click action.
+- The macOS, Codex, and TD sounds from `mods/myazin-alerts/sounds/`: their
+  licenses forbid publishing them (see `sounds/README.md`). The Android, KDE,
+  Kenney, Lamb, and Material sounds are included.
+
+`mods/myazin-alerts/mod.json` refers to its sounds by absolute path under
+`/Users/eugene`; on another home directory pick them again in Myazin's
+Settings.
+
+The bindings use `cmd`, so they target macOS. The module does not install the
+Herdr app itself; on macOS it is available as the `herdr-app` Homebrew cask.
 
 ## Installation behavior
 
@@ -94,8 +130,5 @@ The probe prepends `~/.local/bin` to `PATH` and requires `claude`, `codex`, and
 ## Limitations
 
 - The installers always fetch the latest release; the module pins no versions.
-- Herdr writes some of its files atomically. If it rewrites a stowed file such
-  as `settings.json` after a change in its settings screen, the symlink becomes
-  a regular file; copy it back into the module and restow.
 - Uninstalling is manual. Pi's installer offers an uninstall action when run
   in a terminal; Claude Code and Codex document their own removal steps.

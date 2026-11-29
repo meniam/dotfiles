@@ -1,0 +1,31 @@
+// The settings this mod ships with. mod.json's `settings` block holds only what the owner
+// changed; mod.schema.json describes each one for Myazin's Settings.
+export const DEFAULT_SETTINGS = {
+  tabs: {
+    max_width: 170,
+    naming: "auto",
+    show_icon: true,
+    show_status: true,
+    hide_settled: true,
+    close_button: true,
+    middle_click_close: true,
+    overflow: "scroll",
+    wheel_switch: true,
+    double_click_rename: true,
+    drag_reorder: true,
+    drag_delay: "250ms",
+  },
+  buttons: {
+    new_tab: true,
+    all_tabs: true,
+    files: true,
+    changes: true,
+  },
+  panel: {
+    remember_per_space: true,
+    focus_delay: "80ms",
+  },
+  close: {
+    confirm: true,
+  },
+};

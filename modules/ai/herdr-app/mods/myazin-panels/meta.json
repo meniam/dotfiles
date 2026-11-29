@@ -1,0 +1,26 @@
+{
+  "name": "myazin-panels",
+  "source": {
+    "type": "derived",
+    "from": [
+      {
+        "type": "herdr",
+        "name": "pane",
+        "ref": "0.1.16",
+        "took": "заголовок панели терминала, через клон myazin-pane-dim (затемнение неактивной панели, режим reveal: hover); теперь views/header.js"
+      },
+      {
+        "type": "own",
+        "took": "myazin-panel-zoom: Cmd+Shift+Enter разворачивает правую панель Files/Changes на всю рабочую область; теперь views/zoom.js"
+      }
+    ]
+  },
+  "installed": {
+    "at": "2026-11-28",
+    "by": "claude-code",
+    "method": "manual: объединены моды myazin-pane-dim и myazin-panel-zoom"
+  },
+  "version": "1.0.0",
+  "modified": true,
+  "notes": "Часть выбирает props.view: без view заголовок панели (pane.header.content в раскладке, app передаёт { pane, terminal }), view zoom невидимый блок, который слушает myazin-panels.toggle (keys.json cmd-shift-enter в layout:myazin). Команду слушает только копия zoom; проверено 2026-11-28: herdr-app do myazin-panels.toggle доходит до неё при десятке копий заголовков. Настройки в mod.schema.json: header.dim_inactive, dim_opacity, show_folder, name_width, hover_buttons; zoom.panel_width. settings.js взят из myazin-sidebar (общий загрузчик munza/herdr-mods). spinner.svg скопирован из встроенного workspace-chrome, чтобы не зависеть от него. Старые моды myazin-pane-dim и myazin-panel-zoom удалены в тот же день; layouts/better.json на них ещё ссылается, владелец её удалит.\n\n2026-11-28 (claude-code): папка переименована из myazin-panel в myazin-panels (title «Myazin's Panels»): пути иконок, загрузка настроек, команда myazin-panels.toggle в keys.json, mod в layouts/myazin.json.\n\n2026-11-28 (claude-code): по идеям falconherd (HugoFMiranda/herdr-falconherd, без лицензии, код не копировался, написан заново) в заголовок добавлены ветка, origin (fork of / side chat of), кнопка Bottom, copy mode (view copy), для Claude Code имя разговора из ~/.claude/sessions/<pid>.json, контекст из usage последнего хода, саб-агенты (view subagents, окно view subagent), fork, side chat и бриф через hc send. Каждая фича отключается в settings: header.*, agent.*, keys.*. header.hover_buttons заменён на header.buttons: hover | hide | show. Клавиши cmd-alt-f/s/m/a/c в keys.json global. Иконки branch и check скопированы из workspace-chrome."
+}

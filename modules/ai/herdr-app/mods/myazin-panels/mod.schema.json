@@ -1,0 +1,341 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Myazin's Panels mod.json",
+  "description": "What Herdr reads from Myazin's Panels mod.json, and the settings it takes.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "This file's schema, for editors."
+    },
+    "version": {
+      "type": "string",
+      "description": "The mod's version."
+    },
+    "title": {
+      "type": "string",
+      "description": "The mod's name, as Herdr shows it."
+    },
+    "place": {
+      "enum": [
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "none"
+      ],
+      "description": "Where Herdr first docks the mod. \"none\": only where a layout or another mod puts it."
+    },
+    "size": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Its first size, in pixels."
+    },
+    "focusable": {
+      "type": "boolean",
+      "description": "Lets pane.go give a shown copy the keyboard."
+    },
+    "overlay": {
+      "type": "object",
+      "description": "How mod.open shows it.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "dialog",
+            "popup",
+            "window"
+          ]
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0
+        },
+        "height": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "description": "Your changes. A setting left out uses its default.",
+      "additionalProperties": false,
+      "properties": {
+        "header": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "dim_inactive": {
+              "title": "Dim inactive panes",
+              "description": "Draw the header of a pane without focus on the darker chrome background and fade it.",
+              "type": "boolean",
+              "default": true
+            },
+            "dim_opacity": {
+              "title": "Inactive header brightness",
+              "description": "How visible an inactive pane's header stays, from 0.1 (almost gone) to 1 (as bright as the focused one).",
+              "type": "number",
+              "minimum": 0.1,
+              "maximum": 1,
+              "x-step": 0.05,
+              "default": 0.45
+            },
+            "show_folder": {
+              "title": "Show folder",
+              "description": "Show the pane's current folder after its name, with your home as ~.",
+              "type": "boolean",
+              "default": true
+            },
+            "name_width": {
+              "title": "Name width",
+              "description": "The widest the agent's name or terminal title gets before it is cut short.",
+              "type": "integer",
+              "minimum": 80,
+              "maximum": 600,
+              "x-step": 20,
+              "x-unit": "px",
+              "default": 260
+            },
+            "buttons": {
+              "title": "Buttons",
+              "description": "When the header shows its buttons (copy mode, split, zoom, close; side chat and fork for Claude Code): under the pointer, never or always.",
+              "enum": [
+                "hover",
+                "hide",
+                "show"
+              ],
+              "x-labels": {
+                "hover": "On Hover",
+                "hide": "Hide",
+                "show": "Show"
+              },
+              "default": "hover"
+            },
+            "show_branch": {
+              "title": "Show branch",
+              "description": "Show the pane's Git branch as a chip after the folder, when the header is wide enough.",
+              "type": "boolean",
+              "default": true
+            },
+            "show_origin": {
+              "title": "Show origin",
+              "description": "Say where a copy came from: \"fork of …\" or \"side chat of …\".",
+              "type": "boolean",
+              "default": true
+            },
+            "jump_to_bottom": {
+              "title": "Jump to bottom",
+              "description": "While a terminal is scrolled up into its history, show a Bottom button that goes back to the live screen.",
+              "type": "boolean",
+              "default": true
+            },
+            "copy_mode": {
+              "title": "Copy mode",
+              "description": "A button and a key that select terminal text from the keyboard: arrows or hjkl move, y copies, Esc leaves.",
+              "type": "boolean",
+              "default": true
+            }
+          }
+        },
+        "agent": {
+          "type": "object",
+          "title": "Agents",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "title": "Agent features",
+              "description": "Read the conversation of Claude Code, Codex, Pi or Qwen Code in a pane: its name, context, sub-agents, fork and side chat. Off: the header shows only what Herdr knows.",
+              "type": "boolean",
+              "default": true
+            },
+            "claude": {
+              "title": "Claude Code",
+              "description": "Claude Code and what runs through it, such as GLM on Z.ai.",
+              "type": "boolean",
+              "default": true
+            },
+            "codex": {
+              "title": "Codex",
+              "description": "Codex CLI. Its session is the rollout file the process holds open.",
+              "type": "boolean",
+              "default": true
+            },
+            "pi": {
+              "title": "Pi",
+              "description": "Pi, with any provider (DeepSeek, GLM, Kimi). Exact with integrations/pi.ts linked into ~/.pi/agent/extensions; without it, the newest session in the pane's folder.",
+              "type": "boolean",
+              "default": true
+            },
+            "qwen": {
+              "title": "Qwen Code",
+              "description": "Qwen Code.",
+              "type": "boolean",
+              "default": true
+            },
+            "claude_dir": {
+              "title": "Claude folder",
+              "description": "Where Claude Code keeps its sessions and logs (CLAUDE_CONFIG_DIR), with ~ for your home.",
+              "type": "string",
+              "default": "~/.claude"
+            },
+            "codex_dir": {
+              "title": "Codex folder",
+              "description": "Where Codex keeps its sessions (CODEX_HOME), with ~ for your home.",
+              "type": "string",
+              "default": "~/.codex"
+            },
+            "pi_dir": {
+              "title": "Pi folder",
+              "description": "Where Pi keeps its sessions and models-store.json.",
+              "type": "string",
+              "default": "~/.pi/agent"
+            },
+            "qwen_dir": {
+              "title": "Qwen folder",
+              "description": "Where Qwen Code keeps its sessions and model-registry.json.",
+              "type": "string",
+              "default": "~/.qwen"
+            },
+            "launchers": {
+              "title": "Claude Code launchers",
+              "description": "For Claude Code through another provider: a piece of its ANTHROPIC_BASE_URL, \"=\", the shell command that starts it. A fork or side chat of such a conversation starts through that command.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": [
+                "api.z.ai=glm"
+              ]
+            },
+            "refresh": {
+              "title": "Refresh every",
+              "description": "How often each agent pane's header reads the conversation again. Sub-agents are read at most every 15 seconds.",
+              "type": "string",
+              "format": "duration",
+              "default": "5s"
+            },
+            "session_chip": {
+              "title": "Conversation name",
+              "description": "Show the conversation's name; a click copies its session id.",
+              "type": "boolean",
+              "default": true
+            },
+            "context_meter": {
+              "title": "Context meter",
+              "description": "Show how much of the context the conversation uses, from the last turn in its log.",
+              "type": "boolean",
+              "default": true
+            },
+            "context_window": {
+              "title": "Default context window",
+              "description": "What the meter measures against when neither the agent nor a model list (Pi's models-store.json, Qwen's model-registry.json) knows the model's window.",
+              "type": "integer",
+              "minimum": 100000,
+              "maximum": 2000000,
+              "x-step": 100000,
+              "x-unit": "tokens",
+              "default": 1000000
+            },
+            "context_warn": {
+              "title": "Context warning",
+              "description": "From this share of the context window the meter turns to the blocked color.",
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 100,
+              "x-step": 5,
+              "x-unit": "%",
+              "default": 80
+            },
+            "subagents": {
+              "title": "Sub-agents",
+              "description": "Claude Code and Codex: show how many sub-agents the conversation has started and how many run; a click lists them, and a row opens its task and replies.",
+              "type": "boolean",
+              "default": true
+            },
+            "fork": {
+              "title": "Fork",
+              "description": "A button and a key that copy the conversation into a new tab: claude/qwen --resume … --fork-session, codex fork, pi --fork.",
+              "type": "boolean",
+              "default": true
+            },
+            "side_chat": {
+              "title": "Side chat",
+              "description": "A button and a key that copy the conversation into a split to the right, to discuss something aside.",
+              "type": "boolean",
+              "default": true
+            },
+            "brief": {
+              "title": "Send a brief",
+              "description": "In a side chat, a button and a key that ask it to write a brief of what was agreed and send it to the main conversation with hc send.",
+              "type": "boolean",
+              "default": true
+            }
+          }
+        },
+        "keys": {
+          "type": "object",
+          "title": "Keys",
+          "additionalProperties": false,
+          "properties": {
+            "fork": {
+              "title": "Fork",
+              "description": "Fork the focused pane's conversation into a new tab.",
+              "type": "string",
+              "format": "key",
+              "x-action": "myazin-panels.fork",
+              "default": "cmd-alt-f"
+            },
+            "side": {
+              "title": "Side chat",
+              "description": "Open a side chat of the focused pane's conversation.",
+              "type": "string",
+              "format": "key",
+              "x-action": "myazin-panels.side",
+              "default": "cmd-alt-s"
+            },
+            "brief": {
+              "title": "Send a brief",
+              "description": "In a side chat, send a brief to the main conversation.",
+              "type": "string",
+              "format": "key",
+              "x-action": "myazin-panels.brief",
+              "default": "cmd-alt-m"
+            },
+            "subagents": {
+              "title": "Sub-agents",
+              "description": "List the focused conversation's sub-agents.",
+              "type": "string",
+              "format": "key",
+              "x-action": "myazin-panels.subagents",
+              "default": "cmd-alt-a"
+            },
+            "copy": {
+              "title": "Copy mode",
+              "description": "Select the focused terminal's text from the keyboard.",
+              "type": "string",
+              "format": "key",
+              "x-action": "myazin-panels.copy",
+              "default": "cmd-alt-c"
+            }
+          }
+        },
+        "zoom": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "panel_width": {
+              "title": "Panel width after zoom",
+              "description": "The width the side panel gets back when Cmd+Shift+Enter brings the panes back, until a zoom remembers the width it had.",
+              "type": "integer",
+              "minimum": 200,
+              "maximum": 1200,
+              "x-step": 20,
+              "x-unit": "px",
+              "default": 368
+            }
+          }
+        }
+      }
+    }
+  }
+}

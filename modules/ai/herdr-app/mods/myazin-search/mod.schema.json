@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Myazin's Search mod.json",
+  "description": "What Herdr reads from Myazin's Search's mod.json, and the settings it takes.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "This file's schema, for editors."
+    },
+    "version": {
+      "type": "string",
+      "description": "The mod's version."
+    },
+    "title": {
+      "type": "string",
+      "description": "The mod's name, as Herdr shows it."
+    },
+    "place": {
+      "enum": [
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "none"
+      ],
+      "description": "Where Herdr first docks the mod. \"none\": only where a layout or another mod puts it."
+    },
+    "size": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Its first size, in pixels."
+    },
+    "focusable": {
+      "type": "boolean",
+      "description": "Lets pane.go give a shown copy the keyboard."
+    },
+    "overlay": {
+      "type": "object",
+      "description": "How mod.open shows it.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "dialog",
+            "popup",
+            "window"
+          ]
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0
+        },
+        "height": {
+          "type": "number",
+          "minimum": 0
+        },
+        "at": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "description": "Your changes. A setting left out uses its default.",
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "title": "Key",
+          "description": "The key that opens Myazin's Search, as keys.json spells it. A key Herdr already uses, such as cmd-shift-p (its command palette), is taken over, and given back if you change this again.",
+          "type": "string",
+          "format": "key",
+          "x-action": "mod.open:myazin-search",
+          "pattern": "^\\S+$",
+          "default": "cmd-p"
+        },
+        "files": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "limit": {
+              "title": "Most files",
+              "description": "How many of a space's files / searches, for very large repositories. Without fzf they are ranked inside Herdr, which may give up past about 50000.",
+              "type": "integer",
+              "minimum": 1,
+              "default": 100000
+            },
+            "exclude": {
+              "title": "Leave out",
+              "description": "Folders file search skips, on top of what .gitignore leaves out. A name without / is that folder at any depth (vendor); a path with / is that folder from the repository's root (assets/icons).",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[^,]+$"
+              },
+              "default": [
+                "node_modules",
+                "vendor",
+                "__pycache__",
+                ".venv",
+                "venv",
+                ".pytest_cache",
+                ".mypy_cache",
+                ".ruff_cache",
+                ".next",
+                ".nuxt",
+                ".cache",
+                ".gradle",
+                "Pods"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

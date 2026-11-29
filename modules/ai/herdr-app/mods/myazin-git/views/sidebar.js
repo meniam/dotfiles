@@ -1,0 +1,962 @@
+// The sidebar: its tabs, options menu, file groups and commit views.
+import { div, list } from "gpui-kit";
+import { v_flex, h_flex, Scrollbar } from "gpui-base";
+import { theme, shared, setShared, settings } from "herdr";
+import { fileTree, timeAgo } from "../git/model.js";
+import { syncAction } from "../git/reads.js";
+import { layoutLanes } from "../git/lanes.js";
+import { recap } from "../git/github.js";
+import { exec } from "herdr";
+import { PathBuilder } from "gpui-kit";
+import {
+  TEXT,
+  SPIN_MS,
+  codeFont,
+  FileIcon,
+  Icon,
+  Chevron,
+  Panel,
+  PanelHeader,
+  HeaderTab,
+  IconButton,
+  TextButton,
+  GroupHeader,
+  Row,
+  DiffStat,
+  StatusLetter,
+  Message,
+  Menu,
+  MenuLabel,
+  MenuDivider,
+  MenuOption,
+  TextBox,
+  SplitButton,
+  SplitTrigger,
+} from "./ui.js";
+
+const VIEWS = [
+  { id: "flat", label: "Flat", icon: "flat" },
+  { id: "tree", label: "Tree", icon: "tree" },
+];
+// The changes list draws only the rows on screen, so a checkout with thousands of changes
+// stays within Herdr's render budget. Rows there can't hold handlers: the list takes the
+// click and tells a row's button from the row by how far from the right edge it was pressed.
+const ROW_BUTTON_ZONE = 38; // List padding, row padding and a small icon button, in px.
+const HEADER_BUTTON_ZONE = 100; // The same with a "Stage all" text button.
+const BULK = {
+  unstaged: { action: "stage", icon: "plus", label: "Stage all" },
+  staged: { action: "unstage", icon: "minus", label: "Unstage all" },
+};
+
+// The graph column: lane width and padding in px, and how many lanes show before it clips.
+const COMMIT_ROW = 42;
+const GRAPH_LANE = 12;
+const GRAPH_PAD = 4;
+const GRAPH_MAX_LANES = 6;
+
+const LAYOUTS = [
+  { id: "inline", label: "Inline", icon: "diff-inline" },
+  { id: "split", label: "Side by side", icon: "diff-split" },
+];
+
+export const sidebarMethods = {
+  // ── Preferences ───────────────────────────────────────────────────────────
+
+  setTab(tab, cx) {
+    this.tab = tab;
+    localStorage.setItem("tab", tab);
+    if (tab === "commit") this.loadCommits(cx);
+    cx.notify();
+  },
+
+  setView(view, cx) {
+    this.view = view;
+    localStorage.setItem("view", view);
+    cx.notify();
+  },
+
+  toggleGroup(scope, cx) {
+    if (!this.collapsed.delete(scope)) this.collapsed.add(scope);
+    localStorage.setItem("collapsed", JSON.stringify([...this.collapsed]));
+    cx.notify();
+  },
+
+  setDiffLayout(style, cx) {
+    this.diffLayout = style;
+    localStorage.setItem("diff-layout", style);
+    setShared("myazin-git.diff-layout", style);
+    cx.notify();
+  },
+
+  // ── Sidebar ───────────────────────────────────────────────────────────────
+
+  render() {
+    if (this.mode === "panel-key") return div();
+    if (this.mode === "pane-header") return this.renderPaneHeader();
+    if (this.mode === "diff") return this.renderDiff();
+    return Panel({ id: "myazin-git" })
+      .child(this.renderHeader())
+      .child(
+        this.tab === "commit"
+          ? this.selectedCommit
+            ? this.renderCommit()
+            : this.renderHistory()
+          : this.renderChanges(),
+      );
+  },
+
+  renderHeader() {
+    const unpushed = this.committed?.unpushed.size;
+    return PanelHeader()
+      .child(
+        h_flex()
+          .flex_1()
+          .min_w(0)
+          .ml(-8) // Lines the pills up with the list rows below.
+          .gap(4)
+          .items_center()
+          .role("tab_list")
+          .child(
+            HeaderTab({
+              id: "tab-changes",
+              label: "Changes",
+              count: this.total || null,
+              active: this.tab === "changes",
+              onClick: (cx) => this.setTab("changes", cx),
+            }),
+          )
+          .child(
+            HeaderTab({
+              id: "tab-commit",
+              label: "Commits",
+              count: unpushed,
+              active: this.tab === "commit",
+              onClick: (cx) => this.setTab("commit", cx),
+            }),
+          ),
+      )
+      .when(Boolean(this.renderSync()), (el) => el.child(this.renderSync()))
+      .child(
+        IconButton({
+          id: "refresh",
+          icon: "refresh",
+          label: "Refresh",
+          spinning: this.refreshSpinning,
+          onClick: (cx) => this.refreshAll(cx),
+        }),
+      )
+      .child(this.renderMore());
+  },
+
+  // Pull, Push, Publish or Fetch, whichever the branch needs now.
+  renderSync() {
+    const action = syncAction(this.sync);
+    if (!action || action.type === "fetch") return null;
+    const running = this.operation === action.label.toLowerCase();
+    return TextButton({
+      id: "sync",
+      icon: action.icon,
+      label: running ? `${action.label}…` : action.count ? `${action.label} ${action.count}` : action.label,
+      onClick: (cx) => this.syncNow(action.type, cx),
+    });
+  },
+
+  refreshAll(cx) {
+    this.refresh(cx);
+    if (this.tab === "commit") this.loadCommits(cx);
+    if (this.refreshSpinning) return;
+    this.refreshSpinning = true;
+    cx.notify();
+    cx.timer.after(SPIN_MS, (cx) => this.stopSpinningWhenRead(cx));
+  },
+
+  // Git usually answers at once, so the icon always makes a full turn to be seen.
+  stopSpinningWhenRead(cx) {
+    if (this.loading || this.commitsLoading) {
+      cx.timer.after(SPIN_MS, (cx) => this.stopSpinningWhenRead(cx));
+      return;
+    }
+    this.refreshSpinning = false;
+    cx.notify();
+  },
+
+  renderMore() {
+    const option = (group, choice, selected, set) =>
+      MenuOption({
+        id: `${group}-${choice.id}`,
+        icon: choice.icon,
+        label: choice.label,
+        selected,
+        onClick: (cx) => {
+          this.menuOpen = false;
+          set(choice.id, cx);
+          cx.notify();
+        },
+      });
+    return Menu({
+      id: "more",
+      open: this.menuOpen,
+      focus: this.menuFocus,
+      onOpenChange: (open, cx) => {
+        this.menuOpen = open;
+        cx.notify();
+      },
+      trigger: IconButton({ id: "more-trigger", icon: "more", label: "Options" }),
+      children: [
+        MenuLabel("Changes"),
+        ...VIEWS.map((v) =>
+          option("view", v, this.view === v.id, (id, cx) => this.setView(id, cx)),
+        ),
+        MenuDivider(),
+        MenuLabel("Repository"),
+        MenuOption({
+          id: "stash-all",
+          icon: "archive",
+          label: "Stash all changes",
+          onClick: (cx) => {
+            this.menuOpen = false;
+            this.stashPush(false, cx);
+          },
+        }),
+        ...(this.files.some((f) => f.staged)
+          ? [
+              MenuOption({
+                id: "stash-staged",
+                icon: "archive",
+                label: "Stash staged changes",
+                onClick: (cx) => {
+                  this.menuOpen = false;
+                  this.stashPush(true, cx);
+                },
+              }),
+            ]
+          : []),
+        ...(this.sync?.remote
+          ? [
+              MenuOption({
+                id: "fetch",
+                icon: "refresh",
+                label: "Fetch",
+                onClick: (cx) => {
+                  this.menuOpen = false;
+                  this.syncNow("fetch", cx);
+                },
+              }),
+            ]
+          : []),
+        MenuDivider(),
+        MenuLabel("Diff"),
+        ...LAYOUTS.map((l) =>
+          option("layout", l, this.diffLayout === l.id, (id, cx) => this.setDiffLayout(id, cx)),
+        ),
+      ],
+    });
+  },
+
+  renderChanges() {
+    const items = this.changeItems();
+    this.changeItemsByKey = new Map(items.map((item) => [item.key, item]));
+    const body = v_flex()
+      .id("changes-list-box")
+      .relative()
+      .flex_1()
+      .min_h(0)
+      .px(6)
+      .on_mouse_down("left", (e) => {
+        const zoom = settings().zoom || 1;
+        this.pressFromRight =
+          e.local_position && e.bounds ? (e.bounds.width - e.local_position.x) / zoom : Infinity;
+      })
+      .child(
+        list(
+          "changes-list",
+          items.length,
+          (i) => items[i].key,
+          (i) => this.changeItemRow(items[i]),
+        )
+          .size_full()
+          .on_item_click((key, cx) => this.clickChangeItem(key, cx)),
+      )
+      .child(Scrollbar.vertical("changes-list").absolute().inset_0());
+    return v_flex().id("changes").flex_1().min_h(0).child(body).child(this.renderCommitBox());
+  },
+
+  // The changes tab as plain data, one entry per row, in the order drawn.
+  changeItems() {
+    const items = [];
+    const message = (text, error = false) =>
+      items.push({ key: `message:${items.length}`, kind: "message", text, error });
+    if (this.error) {
+      message(this.error, true);
+      return items;
+    }
+    const conflicts = this.files.filter((f) => f.conflict);
+    const unstaged = this.files.filter((f) => f.unstaged && !f.conflict);
+    const staged = this.files.filter((f) => f.staged);
+    const committed = this.committed?.total ? this.committed : null;
+    // Pull requests first: what waits on you across GitHub, from the radar.
+    const prs = [
+      ...(this.radar?.asked ?? []).map((p) => ({ p, r: recap(p, true) })),
+      ...(this.radar?.mine ?? []).map((p) => ({ p, r: recap(p, false) })),
+    ];
+    if (prs.length) {
+      const collapsed = this.collapsed.has("prs");
+      const yours = prs.filter((x) => x.r.you).length;
+      items.push({
+        key: "group:prs",
+        kind: "group",
+        scope: "prs",
+        label: "Pull requests",
+        count: prs.length,
+        detail: yours ? `${yours} need you` : null,
+        collapsed,
+        divided: false,
+      });
+      if (!collapsed) for (const { p, r } of prs) items.push({ key: `pr:${p.key}`, kind: "pr", pr: p, recap: r });
+    }
+    if (!conflicts.length && !unstaged.length && !staged.length && !committed)
+      message(this.loading || !this.root ? "Loading changes…" : "No changes");
+    const group = (scope, label, files, detail, count = files.length) => {
+      if (!files.length) return;
+      const collapsed = this.collapsed.has(scope);
+      items.push({
+        key: `group:${scope}`,
+        kind: "group",
+        scope,
+        label,
+        count,
+        detail,
+        collapsed,
+        divided: items.some((item) => item.kind === "group"),
+      });
+      if (!collapsed) items.push(...this.rowItems(scope, files));
+    };
+    group("conflict", "Conflicts", conflicts);
+    group("staged", "Staged", staged);
+    group("unstaged", "Unstaged", unstaged);
+    if (committed)
+      group("committed", "Committed", committed.files, `not on ${committed.name}`, committed.total);
+    if (this.stashes?.length) {
+      const collapsed = this.collapsed.has("stash");
+      items.push({
+        key: "group:stash",
+        kind: "group",
+        scope: "stash",
+        label: "Stashes",
+        count: this.stashes.length,
+        collapsed,
+        divided: items.some((item) => item.kind === "group"),
+      });
+      if (!collapsed)
+        for (const stash of this.stashes) items.push({ key: `stash:${stash.ref}`, kind: "stash", stash });
+    }
+    const limit = this.settings.limits.files;
+    if (this.total > limit) message(`Showing the first ${limit.toLocaleString()} changed files.`);
+    return items;
+  },
+
+  changeItemRow(item) {
+    if (item.kind === "message") return div().pt(6).child(Message(item.text, item.error));
+    if (item.kind === "group") {
+      const bulk = BULK[item.scope];
+      return GroupHeader({
+        id: item.key,
+        label: item.label,
+        count: item.count,
+        detail: item.detail,
+        danger: item.scope === "conflict",
+        collapsed: item.collapsed,
+        divided: item.divided,
+        collapsible: true,
+        action: bulk && TextButton({ id: `${bulk.action}-all`, icon: bulk.icon, label: bulk.label }),
+      });
+    }
+    if (item.kind === "stash") return this.stashRow(item.stash);
+    if (item.kind === "pr") return this.prRow(item.pr, item.recap);
+    return this.itemRow(item, false);
+  },
+
+  prRow(p, r) {
+    const t = theme();
+    return Row({ id: `pr-${p.key}` })
+      .child(
+        div()
+          .flex_none()
+          .text_size(TEXT.small)
+          .text_color(t.dim)
+          .font_family(codeFont())
+          .child(`#${p.number}`),
+      )
+      .child(div().flex_1().min_w(0).truncate().child(p.title))
+      .child(
+        div()
+          .flex_none()
+          .max_w(150)
+          .truncate()
+          .text_size(TEXT.small)
+          .text_color(r.you ? t.ansi3 : t.dim)
+          .child(r.text),
+      );
+  },
+
+  stashRow(stash) {
+    const t = theme();
+    // "On main: message" or "WIP on main: abc123 subject": the part after the colon says most.
+    const text = stash.message.replace(/^(WIP )?[Oo]n [^:]+: /, "");
+    return Row({ id: `stash-${stash.ref}` })
+      .child(Icon("archive", 14).text_color(t.muted))
+      .child(div().flex_1().min_w(0).truncate().child(text || stash.ref))
+      .child(
+        div()
+          .flex_none()
+          .text_size(TEXT.small)
+          .text_color(t.dim)
+          .child(stash.time ? timeAgo(stash.time) : stash.ref),
+      )
+      .child(IconButton({ id: `pop-${stash.ref}`, icon: "archive-restore", label: "Pop", small: true }));
+  },
+
+  clickChangeItem(key, cx) {
+    const item = this.changeItemsByKey?.get(key);
+    if (!item) return;
+    const fromRight = this.pressFromRight ?? Infinity;
+    if (item.kind === "group") {
+      const bulk = BULK[item.scope];
+      if (bulk && fromRight < HEADER_BUTTON_ZONE) this.indexAction(bulk.action, null, cx);
+      else this.toggleGroup(item.scope, cx);
+    } else if (item.kind === "folder") this.toggleFolder(item.scope, item.row.path, cx);
+    else if (item.kind === "pr") exec("open", [item.pr.url]).catch(() => {});
+    else if (item.kind === "stash") {
+      if (fromRight < ROW_BUTTON_ZONE) this.stashPop(item.stash.ref, cx);
+    }
+    else if (item.kind === "file") {
+      const action = { unstaged: "stage", staged: "unstage" }[item.scope];
+      if (action && fromRight < ROW_BUTTON_ZONE) this.indexAction(action, item.file.path, cx);
+      else {
+        this.pick(item.file, item.scope, cx);
+        this.markSeen(item.file, item.scope, cx);
+      }
+    }
+  },
+
+  renderCommitBox() {
+    const t = theme();
+    const hint = this.commitBoxHint();
+    return v_flex()
+      .id("commit-box")
+      .flex_none()
+      .p(10)
+      .gap(8)
+      .border_t(1)
+      .border_color(t.border)
+      .when(Boolean(this.note), (el) =>
+        el.child(
+          div()
+            .text_size(TEXT.small)
+            .text_color(t.ansi1)
+            .whitespace_normal()
+            .child(this.note ?? ""),
+        ),
+      )
+      .child(
+        TextBox({
+          id: "commit-message",
+          state: this.input,
+          focused: this.typing,
+          label: "Commit message",
+        }),
+      )
+      .child(this.renderCommitButton())
+      .when(Boolean(hint), (el) =>
+        el.child(
+          div()
+            .text_size(TEXT.caption)
+            .text_color(this.commitMode === "amend" ? t.working : t.dim)
+            .whitespace_normal()
+            .child(hint ?? ""),
+        ),
+      );
+  },
+
+  commitBoxHint() {
+    if (this.amendLoading) return "Loading the latest commit…";
+    if (this.conflicts) return "Resolve conflicts and stage the files before committing.";
+    if (this.commitMode === "amend") {
+      return "Amend rewrites the latest commit. Unstaged changes stay untouched.";
+    }
+    return null;
+  },
+
+  commitButtonLabel() {
+    if (this.operation === "commit") return "Committing…";
+    if (this.operation === "amend") return "Amending…";
+    return this.commitMode === "amend" ? "Amend" : "Commit";
+  },
+
+  renderCommitButton() {
+    const amend = this.commitMode === "amend";
+    return SplitButton({
+      id: "commit",
+      icon: amend ? "amend" : "commit",
+      label: this.commitButtonLabel(),
+      enabled: this.canCommit(),
+      primary: !amend,
+      onClick: (cx) => this.commit(cx),
+      menu: this.renderCommitMenu(),
+    });
+  },
+
+  renderCommitMenu() {
+    const amend = this.commitMode === "amend";
+    const choose = (mode) => (cx) => this.setCommitMode(mode, cx);
+    const options = [
+      MenuOption({
+        id: "mode-commit",
+        icon: "commit",
+        label: "Commit",
+        selected: !amend,
+        onClick: choose("commit"),
+      }),
+    ];
+    if (this.hasHead) {
+      options.push(
+        MenuOption({
+          id: "mode-amend",
+          icon: "amend",
+          label: "Amend",
+          selected: amend,
+          onClick: choose("amend"),
+        }),
+      );
+    }
+    return Menu({
+      id: "commit-menu",
+      open: this.commitMenuOpen,
+      focus: this.commitMenuFocus,
+      anchor: "bottom_right",
+      onOpenChange: (open, cx) => {
+        this.commitMenuOpen = open;
+        cx.notify();
+      },
+      trigger: SplitTrigger({ id: "commit-options", label: "Commit options" }),
+      children: options,
+    });
+  },
+
+  // A group's files as row entries, flat or nested as chosen in the options menu.
+  rowItems(scope, files) {
+    if (this.view === "flat")
+      return files.map((file) => ({ key: `file:${scope}:${file.path}`, kind: "file", scope, file, depth: 0 }));
+    const closed = new Set(
+      [...this.closed]
+        .filter((key) => key.startsWith(`${scope}:`))
+        .map((key) => key.slice(scope.length + 1)),
+    );
+    return fileTree(files, closed).map((row) =>
+      row.kind === "folder"
+        ? { key: `folder:${scope}:${row.path}`, kind: "folder", scope, row, closed: closed.has(row.path) }
+        : { key: `file:${scope}:${row.file.path}`, kind: "file", scope, file: row.file, depth: row.depth },
+    );
+  },
+
+  // A group's files drawn in full, with their own handlers, for short lists.
+  addRows(list, scope, files) {
+    for (const item of this.rowItems(scope, files)) list.child(this.itemRow(item, true));
+  },
+
+  itemRow(item, interactive) {
+    return item.kind === "folder"
+      ? this.folderRow(item.row, item.scope, item.closed, interactive)
+      : this.fileRow(item.file, item.scope, item.depth, interactive);
+  },
+
+  toggleFolder(scope, path, cx) {
+    const key = `${scope}:${path}`;
+    if (!this.closed.delete(key)) this.closed.add(key);
+    cx.notify();
+  },
+
+  folderRow(row, scope, closed, interactive = true) {
+    const t = theme();
+    const key = `${scope}:${row.path}`;
+    return Row({
+      id: `folder-${key}`,
+      depth: row.depth,
+      stem: !closed,
+      onClick: interactive ? (cx) => this.toggleFolder(scope, row.path, cx) : null,
+    })
+      .child(Chevron(!closed))
+      .when(Boolean(this.fileIcons), (el) =>
+        el.child(FileIcon({ icons: this.fileIcons, path: `${this.root}/${row.path}`, dir: true, open: !closed, t })),
+      )
+      .child(div().flex_1().min_w(0).truncate().child(row.name));
+  },
+
+  fileRow(file, scope, depth, interactive = true) {
+    const t = theme();
+    const parts = file.path.split("/");
+    const name = parts.pop();
+    const tree = this.view === "tree";
+    const stats =
+      scope === "staged" ? file.stagedStats : scope === "unstaged" ? file.unstagedStats : file;
+    const status =
+      scope === "staged"
+        ? file.stagedStatus
+        : scope === "unstaged"
+          ? file.unstagedStatus
+          : file.status;
+    const open = shared("myazin-git.selection");
+    const seen = this.viewed?.has(`${scope}:${file.path}`);
+    const row = Row({
+      id: `file-${scope}-${file.path}`,
+      depth,
+      selected: open?.path === file.path && open?.scope === scope,
+      onClick: interactive ? (cx) => this.pick(file, scope, cx) : null,
+    }).child(FileIcon({ icons: this.fileIcons, path: `${this.root}/${file.path}`, color: t.muted, t }));
+    if (seen) row.text_color(t.dim);
+    if (tree) row.child(div().flex_1().min_w(0).truncate().child(name));
+    else
+      row.child(
+        h_flex()
+          .flex_1()
+          .min_w(0)
+          .gap(6)
+          .items_center()
+          .child(div().max_w(190).flex_none().truncate().child(name))
+          .child(
+            div()
+              .flex_1()
+              .min_w(0)
+              .truncate()
+              .text_size(TEXT.small)
+              .text_color(t.dim)
+              .child(parts.join("/")),
+          ),
+      );
+    if (file.conflict)
+      row.child(
+        div().flex_none().text_size(TEXT.caption).text_color(t.ansi1).child(file.conflictKind),
+      );
+    else
+      row
+        .when(Boolean(seen), (el) => el.child(Icon("check", 12).text_color(t.dim)))
+        .child(DiffStat(stats))
+        .child(StatusLetter(status));
+    if (scope === "unstaged")
+      row.child(
+        IconButton({
+          id: `stage-${file.path}`,
+          icon: "plus",
+          label: "Stage",
+          small: true,
+          onClick: interactive ? (cx) => this.indexAction("stage", file.path, cx) : null,
+        }),
+      );
+    if (scope === "staged")
+      row.child(
+        IconButton({
+          id: `unstage-${file.path}`,
+          icon: "minus",
+          label: "Unstage",
+          small: true,
+          onClick: interactive ? (cx) => this.indexAction("unstage", file.path, cx) : null,
+        }),
+      );
+    return row;
+  },
+
+  // The graph's lanes over the commits read so far, worked out again only when they change.
+  commitLanes() {
+    if (this.lanesFor !== this.commits) {
+      const { rows, width } = layoutLanes(this.commits);
+      this.lanesFor = this.commits;
+      this.lanes = { width, byHash: new Map(this.commits.map((c, i) => [c.hash, rows[i]])) };
+    }
+    return this.lanes;
+  },
+
+  // A commit's slice of the graph, after git-graph: one stroked path per lane colour,
+  // curves where branches fork or merge, a dot on the commit's lane (a ring for HEAD).
+  graphCell(commit) {
+    const t = theme();
+    const { width, byHash } = this.commitLanes();
+    const row = byHash.get(commit.hash);
+    if (!row) return div();
+    const colors = [t.ansi4, t.ansi2, t.ansi5, t.ansi3, t.ansi6, t.ansi1];
+    const lanes = Math.min(width, GRAPH_MAX_LANES);
+    const x = (lane) => GRAPH_PAD + lane * GRAPH_LANE + GRAPH_LANE / 2;
+    // paint_path outside a lazy list is in screen pixels, while the rest follows the zoom.
+    const z = settings().zoom || 1;
+    const paths = new Map();
+    for (const [a, ya, b, yb, c] of row.segments) {
+      const color = colors[c % colors.length];
+      let p = paths.get(color) ?? PathBuilder.stroke(1.5 * z);
+      const y1 = ya * COMMIT_ROW * z;
+      const y2 = yb * COMMIT_ROW * z;
+      p = p.move_to(x(a) * z, y1);
+      if (a === b) p = p.line_to(x(b) * z, y2);
+      else {
+        const mid = (y1 + y2) / 2;
+        p = p.cubic_bezier_to(x(b) * z, y2, x(a) * z, mid, x(b) * z, mid);
+      }
+      paths.set(color, p);
+    }
+    const color = colors[row.lane % colors.length];
+    const head = commit.hash === this.commits[0]?.hash; // The log starts at HEAD.
+    const dot = div()
+      .absolute()
+      .left(x(row.lane) - 4)
+      .top(COMMIT_ROW / 2 - 4)
+      .size(8)
+      .rounded(4);
+    return div()
+      .relative()
+      .flex_none()
+      .w(GRAPH_PAD * 2 + lanes * GRAPH_LANE)
+      .h(COMMIT_ROW)
+      .overflow_hidden()
+      .children(
+        [...paths].map(([c, p]) => window.paint_path(p.build(), c).absolute().top(0).left(0).size_full()),
+      )
+      .child(head ? dot.bg(t.background).border(2).border_color(color) : dot.bg(color));
+  },
+
+  renderHistory() {
+    const list = v_flex().id("commit-list").flex_1().min_h(0).overflow_y_scrollbar().p(6);
+    if (this.commitsError) return list.child(Message(this.commitsError, true));
+    if (!this.commits.length)
+      return list.child(
+        Message(this.commitsLoading || !this.root ? "Loading history…" : "No commits yet"),
+      );
+    this.groupsDrawn = 0;
+    const remote = this.committed;
+    const more = this.commitsDone ? "" : "+";
+    const local = this.branch ?? "HEAD";
+    if (!remote) {
+      this.addCommits(list, {
+        scope: "branch",
+        label: local,
+        count: `${this.commits.length}${more}`,
+        commits: this.commits,
+        withMore: true,
+      });
+      return list;
+    }
+    const notPulled = (n) => (n ? `${n} not pulled` : null);
+    const detail = (...parts) => parts.filter(Boolean).join(" · ");
+    const head = this.remoteHead;
+    const pushed = this.commits.filter((c) => !remote.unpushed.has(c.hash));
+    this.addCommits(list, {
+      scope: "branch",
+      label: local,
+      count: remote.unpushed.size,
+      commits: this.commits.filter((c) => remote.unpushed.has(c.hash)),
+    });
+    if (head && head.target !== remote.name) {
+      // A feature branch: what the remote branch has, then the default branch under it.
+      const onBranch = pushed.filter((c) => head.ahead.has(c.hash));
+      const onDefault = pushed.filter((c) => !head.ahead.has(c.hash));
+      this.addCommits(list, {
+        scope: "remote",
+        label: remote.name,
+        count: onBranch.length,
+        commits: onBranch,
+        detail: notPulled(this.behind),
+      });
+      this.addCommits(list, {
+        scope: "default",
+        label: head.name,
+        count: `${onDefault.length}${more}`,
+        commits: onDefault,
+        detail: detail(head.target, notPulled(head.behind)),
+        withMore: true,
+      });
+      return list;
+    }
+    this.addCommits(list, {
+      scope: "remote",
+      label: remote.name,
+      count: `${pushed.length}${more}`,
+      commits: pushed,
+      detail: detail(head?.name, notPulled(this.behind)),
+      withMore: true,
+    });
+    return list;
+  },
+
+  addCommits(list, { scope, label, count, commits, detail, withMore = false }) {
+    if (!commits.length) return;
+    const t = theme();
+    const collapsed = this.collapsed.has(scope);
+    list.child(
+      GroupHeader({
+        id: `group-${scope}`,
+        label,
+        count,
+        detail,
+        collapsed,
+        divided: this.groupsDrawn++ > 0,
+        onClick: (cx) => this.toggleGroup(scope, cx),
+      }),
+    );
+    if (collapsed) return;
+    for (const commit of commits) list.child(this.commitRow(commit));
+    if (withMore && !this.commitsDone)
+      list.child(
+        Row({ id: "commits-more", onClick: (cx) => this.loadCommits(cx, true) })
+          .justify_center()
+          .text_size(TEXT.small)
+          .text_color(t.muted)
+          .child(this.commitsLoading ? "Loading…" : "Load more"),
+      );
+  },
+
+  commitRow(commit) {
+    const t = theme();
+    return h_flex()
+      .id(`commit-${commit.hash}`)
+      .flex_none()
+      .h(COMMIT_ROW)
+      .pr(8)
+      .gap(6)
+      .items_center()
+      .rounded(7)
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => this.openCommit(commit, cx))
+      .child(this.graphCell(commit))
+      .child(
+        v_flex()
+          .flex_1()
+          .min_w(0)
+          .gap(1)
+          .child(div().truncate().child(commit.subject))
+          .child(
+            div()
+              .truncate()
+              .text_size(TEXT.caption)
+              .text_color(t.dim)
+              .child(`${commit.author} · ${timeAgo(commit.at)}`),
+          ),
+      )
+      .child(
+        div()
+          .flex_none()
+          .text_size(TEXT.caption)
+          .text_color(t.dim)
+          .font_family(codeFont())
+          .child(commit.short),
+      );
+  },
+
+  renderCommit() {
+    return v_flex()
+      .id("commit-detail")
+      .flex_1()
+      .min_h(0)
+      .child(this.renderCommitTopRow())
+      .child(
+        v_flex()
+          .id("commit-scroll")
+          .flex_1()
+          .min_h(0)
+          .overflow_y_scrollbar()
+          .child(this.renderCommitAbout())
+          .child(this.renderCommitChanges()),
+      );
+  },
+
+  // Only a commit the remote has can be opened there.
+  commitUrl(commit) {
+    if (!this.repo || this.committed?.unpushed.has(commit.hash)) return null;
+    return `https://github.com/${this.repo}/commit/${commit.hash}`;
+  },
+
+  renderCommitTopRow() {
+    const t = theme();
+    const commit = this.selectedCommit;
+    const url = this.commitUrl(commit);
+    const row = PanelHeader()
+      .px(8)
+      .gap(4)
+      .child(
+        IconButton({
+          id: "commit-back",
+          icon: "chevron-left",
+          label: "Back to commits",
+          onClick: (cx) => {
+            this.selectedCommit = null;
+            this.commitToken++;
+            cx.notify();
+          },
+        }),
+      )
+      .child(
+        div()
+          .flex_1()
+          .min_w(0)
+          .truncate()
+          .text_size(TEXT.small)
+          .text_color(t.dim)
+          .font_family(codeFont())
+          .child(commit.short),
+      );
+    if (url) {
+      row.child(
+        IconButton({
+          id: "commit-open",
+          icon: "external-link",
+          label: "Open on GitHub",
+          onClick: (cx) => cx.open_url(url),
+        }),
+      );
+    }
+    return row;
+  },
+
+  renderCommitAbout() {
+    const t = theme();
+    const commit = this.selectedCommit;
+    const when = new Date(commit.at * 1000).toLocaleString();
+    const about = v_flex()
+      .id("commit-about")
+      .flex_none()
+      .px(14)
+      .py(10)
+      .gap(4)
+      .border_b(1)
+      .border_color(t.border)
+      .child(div().font_medium().whitespace_normal().child(commit.subject))
+      .child(
+        div()
+          .text_size(TEXT.caption)
+          .text_color(t.dim)
+          .whitespace_normal()
+          .child(`${commit.author} · ${when}`),
+      );
+    if (commit.body) {
+      about.child(
+        div()
+          .pt(6)
+          .text_size(TEXT.small)
+          .text_color(t.muted)
+          .whitespace_normal()
+          .child(commit.body),
+      );
+    }
+    return about;
+  },
+
+  renderCommitChanges() {
+    const changes = v_flex().id("commit-changes").flex_none().p(6);
+    if (this.commitFilesError) return changes.child(Message(this.commitFilesError, true));
+    if (this.commitFilesLoading) return changes.child(Message("Loading changes…"));
+    if (this.commitFiles.length) {
+      changes.child(
+        GroupHeader({ id: "group-commit", label: "Changes", count: this.commitFiles.length }),
+      );
+    }
+    this.addRows(changes, "commit", this.commitFiles);
+    return changes;
+  },
+};

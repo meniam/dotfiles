@@ -1,0 +1,1383 @@
+// The spaces list: right-aligned branches, ahead/behind counts and nested worktrees.
+// Repository facts follow each space's first terminal.
+import { div } from "gpui-kit";
+import { v_flex, h_flex, ScrollHandle, InputState, Input } from "gpui-base";
+import {
+  spaces,
+  machines,
+  panes,
+  run,
+  openOverlay,
+  hc,
+  theme,
+  shared,
+  setShared,
+  window,
+  layout,
+  checking,
+  agents,
+  nextCommand,
+  home,
+  notify,
+} from "herdr";
+import { checkoutSnapshot, partsOf } from "../git/checkouts.js";
+import { gitMethods } from "./spaces-git.js";
+import { orderMethods, SPACE_SORTS, spaceSortOf } from "./spaces-order.js";
+import { loadSettings } from "../settings.js";
+import { DEFAULT_SETTINGS } from "../defaults.js";
+import { findNode } from "./find-node.js";
+import { TEXT, Icon, IconButton, Badge, Rail, Menu, MenuLabel, MenuOption } from "./ui.js";
+import {
+  FOLDERS,
+  MACHINE_COLORS_KEY,
+  ASK,
+  colorFill,
+  machineColor,
+  foldersOf,
+  folderFor,
+  putInFolder,
+  changeFolders,
+  newFolderId,
+  keyOf,
+  expandHome,
+} from "./folders.js";
+
+const USUAL_BRANCHES = new Set(["main", "master"]);
+const rowHeight = ({ tree }) => (tree ? 28 : 30);
+
+// A shown-space change this soon after a press in the list came from that press, so the
+// row under the pointer stays where it is.
+const CLICK_MS = 1000;
+
+// Agents by space: how many work, need you, finished unseen. One pass over agents().
+function countAgents(list) {
+  const by = new Map();
+  for (const a of list) {
+    let n = by.get(a.space);
+    if (!n) by.set(a.space, (n = { working: 0, blocked: 0, done: 0 }));
+    if (a.status === "working") n.working++;
+    else if (a.status === "blocked") n.blocked++;
+    else if (a.status === "done") n.done++;
+  }
+  return by;
+}
+
+export class Spaces {
+  // ── Lifecycle and refresh scheduling ──────────────────────────────────────
+
+  init(_props, cx) {
+    this.settings = DEFAULT_SETTINGS;
+    // Repository caches are keyed by [machine, folder], so equal paths on
+    // different machines cannot share Git state. null means not a repo.
+    this.git = Object.create(null);
+    this.checked = {}; // Checkout key -> last Git read time.
+    this.unsure = new Set(); // Transient failures, eligible for retry.
+    this.pending = new Set();
+    this.inFlight = new Map(); // The value records a real change during this read.
+    this.used = new Set();
+    this.branches = new Map();
+    this.before = new Map(); // First answer replaced since the last completed drain.
+    this.machineListChanged = false;
+    this.gitVersion = 0; // bumped whenever this.git changes, so the tick can skip unchanged work
+    this.layoutSig = null; // what the last parents/nesting pass saw
+
+    this.busy = {}; // pane -> an agent working or a program in front of its shell
+    this.ready = {}; // machine -> its layout was readable at the last look
+    this.at = new Map(); // Space ID -> checkout key at the previous refresh.
+    this.watching = new Map(); // local repos' pending folder watches
+    // Spaces made while this runs wait (at most a moment) for their git, so a
+    // worktree appears under its repo instead of jumping there.
+    this.shown = new Set(spaces().map((s) => s.id));
+    this.born = {};
+    this.pressed = null;
+    this.over = null;
+    this.overFolder = null; // { m, id } a folder header under a dragged space, or "out"
+    this.hot = null; // the folder header under the pointer, for its + button
+    this.adopting = null; // a new space asked for from a folder, waiting to go in it
+    this.machineBusy = new Map(); // machine -> what its menu asked that's under way
+    this.renderFrame = null;
+    // Brings the shown space and its rows into view when the shown space changes, as from a key.
+    this.listScroll = ScrollHandle.new();
+    this.lastShown = undefined;
+    this.revealing = false;
+    this.clickedAt = -Infinity;
+    this.sortOpen = false;
+    this.sortFocus = cx.focus_handle();
+    // The filter over the list (settings.filter). Made here: Herdr makes text boxes outside render.
+    this.filter = InputState.new({ placeholder: "Filter spaces" });
+    this.filter.on("change", (_e, cx) => cx.notify());
+    this.filter.on("submit", (_e, cx) => this.showFirstMatch(cx));
+    // The header's filter button shows and hides the field; kept across restarts.
+    this.filterShown = localStorage.getItem("spaces.filterShown") !== "false";
+    // Unfocused, the filter blends into the panel; focused, it gets the input colour back,
+    // the way Myazin Files draws its filter.
+    this.filter.on("focus", (_e, cx) => {
+      this.filterFocused = true;
+      cx.notify();
+    });
+    this.filter.on("blur", (_e, cx) => {
+      this.filterFocused = false;
+      cx.notify();
+    });
+    // Each tab's last state and when it changed (ms), kept across restarts, for Recent.
+    try {
+      this.changed = JSON.parse(localStorage.getItem("spaces.changed") ?? "{}");
+    } catch {
+      this.changed = {};
+    }
+    if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
+    this.frozen = null;
+    this.ordering = null; // the last batch of space moves, and when it was made
+    this.machines = [];
+    this.folded = new Set();
+    try {
+      const saved = JSON.parse(localStorage.getItem("machines.folded") ?? "[]");
+      this.folded = new Set(Array.isArray(saved) ? saved : []);
+    } catch {
+      /* Ignore invalid saved UI state. */
+    }
+    // Machines being reconnected, kept across restarts.
+    try {
+      this.reconnecting = JSON.parse(localStorage.getItem("machines.reconnecting") ?? "{}");
+      if (!this.reconnecting || typeof this.reconnecting !== "object" || Array.isArray(this.reconnecting))
+        this.reconnecting = {};
+      for (const state of Object.values(this.reconnecting)) state.busy = false;
+    } catch {
+      this.reconnecting = {};
+    }
+    // A check loads the mod once and nothing more: no helpers, no timers, no Git.
+    if (checking()) return;
+    this.applySettings(cx);
+    this.refreshMachines(cx);
+    cx.timer.every(15000, (cx) => {
+      if (window()?.active) this.refreshMachines(cx);
+      else if (this.used.size) this.prune(checkoutSnapshot(spaces(), panes()).checkoutKeyBySpace);
+    });
+    // Sample terminal state and drain debounced watch events on the same tick.
+    cx.timer.every(250, (cx) => this.checkNew(cx));
+    // keys.json: myazin-sidebar.next / .prev walk the list as it is shown (sorted, nested,
+    // filtered); myazin-sidebar.filter puts the keyboard in the filter.
+    cx.spawn(async (cx) => {
+      try {
+        for (;;) {
+          const command = await nextCommand();
+          if (command === "next") this.step(1);
+          else if (command === "prev") this.step(-1);
+          else if (command === "filter" && this.settings.filter !== "off") {
+            this.setFilterShown(true);
+            this.filter.focus();
+          }
+          cx.notify();
+        }
+      } catch {
+        // No key commands here (a closed copy, or a test): the list works without them.
+      }
+    });
+  }
+
+  // Read the installed mod.json once; Herdr restarts the mod when it changes.
+  applySettings(cx) {
+    cx.spawn(async (cx) => {
+      const { settings, problems } = await loadSettings("myazin-sidebar", DEFAULT_SETTINGS);
+      this.settings = settings;
+      for (const problem of problems) console.warn(`myazin-sidebar mod.json settings: ${problem}`);
+      cx.notify();
+    });
+  }
+
+  // ── Space navigation and worktree/machine grouping ────────────────────────
+
+  menu(w) {
+    // A popup is as tall as its items; height is only the most.
+    openOverlay({
+      mod: "myazin-menu",
+      kind: "popup",
+      width: 200,
+      height: 260,
+      props: { tab: "space", target: { id: w.id } },
+    });
+  }
+
+  // The machines the list shows: this computer, then the others by name once there are any.
+  remoteMachines(rows) {
+    return [
+      ...new Set([
+        ...rows.map((r) => r.w.machine).filter(Boolean),
+        ...this.machines.map((m) => m.name),
+        ...Object.keys(this.reconnecting),
+      ]),
+    ].sort();
+  }
+
+  // Where each listed space is: folder id or null. A worktree goes with its main checkout.
+  folderIndex(rows) {
+    const all = this.renderFrame?.folders ?? shared(FOLDERS) ?? {};
+    const places = this.renderFrame?.checkoutKeyBySpace;
+    const at = new Map();
+    const byRepo = new Map();
+    const placeOf = (w) => {
+      const key = places?.get(w.id);
+      return key ? (partsOf(key)[1] ?? "") : (w.folder ?? "");
+    };
+    for (const r of rows) {
+      if (r.tree) continue;
+      const f = folderFor(r.w.id, placeOf(r.w), foldersOf(r.w.machine ?? null, all));
+      at.set(r.w.id, f);
+      if (r.g && !r.g.linked && !byRepo.has(r.g.repo)) byRepo.set(r.g.repo, f);
+    }
+    for (const r of rows) {
+      if (!r.tree) continue;
+      at.set(r.w.id, byRepo.has(r.g?.repo) ? byRepo.get(r.g.repo) : folderFor(r.w.id, placeOf(r.w), foldersOf(r.w.machine ?? null, all)));
+    }
+    return at;
+  }
+
+  // What one machine's part of the list holds, in order: its folders with their rows, then the
+  // rows in no folder. While the filter has words, folders without a match go and folded ones
+  // open; with none, an empty folder still shows, so a space can be dropped on it.
+  machinePlan(m, rows, at) {
+    const all = this.renderFrame?.folders ?? shared(FOLDERS) ?? {};
+    const mine = rows.filter((r) => (r.w.machine ?? null) === m);
+    const filtering = Boolean(this.filterText?.());
+    const folders = foldersOf(m, all)
+      .list.map((f) => ({ f, members: mine.filter((r) => at.get(r.w.id) === f.id) }))
+      .filter((x) => !filtering || x.members.length);
+    const loose = mine.filter((r) => !at.get(r.w.id) || !folders.some((x) => x.f.id === at.get(r.w.id)));
+    return { mine, folders, loose, open: (f) => filtering || !f.folded };
+  }
+
+  // The rows, under a header per machine once one isn't this computer; in each machine its
+  // folders, then the spaces in none.
+  grouped(t, collapsed) {
+    const rows = this.ordered();
+    const at = this.folderIndex(rows);
+    this.folderAt = at;
+    this.treeIds = new Set(rows.filter((r) => r.tree).map((r) => r.w.id));
+    // The shown space's group, so the list can scroll to it.
+    this.shownGroup = null;
+    // `under`, set by the lists view, adds rows beneath a space: its tabs and agents. A space
+    // and its rows are one child of the list, so scrolling to it brings in all of them.
+    const draw = (r, wrap) => {
+      const group = wrap(
+        collapsed
+          ? this.compact(r, t)
+          : v_flex()
+              .flex_none()
+              .child(this.row(r, t))
+              .children(this.under?.(r) ?? []),
+      );
+      if (r.w.active) this.shownGroup = group;
+      return group;
+    };
+    const remote = this.remoteMachines(rows);
+    const body = (m, wrap) => {
+      const plan = this.machinePlan(m, rows, at);
+      const out = [];
+      for (const { f, members } of plan.folders) {
+        out.push(wrap(this.folderHeader(f, m, members, t, collapsed)));
+        if (!plan.open(f)) continue;
+        // Expanded, a folder's spaces hang from a line under its tile.
+        const inside = collapsed ? wrap : (el) => wrap(div().flex_none().ml(16).pl(2).border_l_1().border_color(t.border).child(el));
+        for (const r of members) out.push(draw(r, inside));
+      }
+      for (const r of plan.loose) out.push(draw(r, wrap));
+      return { plan, out };
+    };
+    if (!remote.length) {
+      if (this.machineLoading(null) && !rows.length) return [this.loadingRow(null, t, collapsed)];
+      return body(null, (el) => el).out;
+    }
+    return [null, ...remote].flatMap((m) => this.machineGroup(m, t, collapsed, body));
+  }
+
+  // One machine: its header and, unless folded, its folders and spaces. Expanded, a faint line
+  // in the machine's color runs down beside them; on the rail, a card holds the machine.
+  machineGroup(m, t, collapsed, body) {
+    const color = this.machineTone(m);
+    const line = color && /^#[0-9a-f]{6}$/i.test(color) ? `${color}55` : t.border;
+    const wrap = collapsed ? (el) => el : (el) => div().flex_none().ml(3).pl(5).border_l_1().border_color(line).child(el);
+    const { plan, out } = body(m, wrap);
+    const folded = this.folded.has(m);
+    const urgent = folded && this.sumAgents(plan.mine).blocked > 0;
+    const head = this.machineHeader(m, t, collapsed, folded ? this.summary(plan.mine) : null, urgent);
+    const login = collapsed ? null : this.loginRow(m, t);
+    let items = [head, ...(login ? [login] : [])];
+    if (!folded) {
+      if (out.length) items.push(...out);
+      else
+        items.push(
+          wrap(this.machineLoading(m) ? this.loadingRow(m, t, collapsed) : this.newSpaceRow(m, t, collapsed)),
+        );
+    }
+    if (!collapsed) return items;
+    const card = v_flex()
+      .id(`machine-card-${m ?? "local"}`)
+      .flex_none()
+      .mb(6)
+      .p(2)
+      .gap(1)
+      .rounded(9)
+      .border_1()
+      .border_color(t.border)
+      .bg(t.background)
+      .children(items);
+    if (items.includes(this.shownGroup)) this.shownGroup = card;
+    return [card];
+  }
+
+  // A machine's color for its icon, name and line: picked in its menu, else from its name.
+  machineTone(m) {
+    return machineColor(m, this.renderFrame?.machineColors ?? shared(MACHINE_COLORS_KEY) ?? {});
+  }
+
+  // How many of these rows' agents work or need you, summed.
+  sumAgents(list) {
+    const sum = { working: 0, blocked: 0, done: 0 };
+    for (const r of list) {
+      const n = this.agentCounts(r.w.id);
+      if (!n) continue;
+      sum.working += n.working;
+      sum.blocked += n.blocked;
+      sum.done += n.done;
+    }
+    return sum;
+  }
+
+  // A folded machine's line: "3 spaces · 2 working · 1 needs you".
+  summary(mine) {
+    const n = this.sumAgents(mine);
+    return [
+      `${mine.length} space${mine.length === 1 ? "" : "s"}`,
+      n.working ? `${n.working} working` : null,
+      n.blocked ? `${n.blocked} need${n.blocked === 1 ? "s" : ""} you` : null,
+    ]
+      .filter(Boolean)
+      .join(" \u00b7 ");
+  }
+
+  // A folder's line: its colored tile, name, a red dot when folded with an agent that needs
+  // you, + (on hover), the count and the chevron. A click folds it; right-click opens its menu;
+  // a space dragged onto it goes in.
+  folderHeader(f, m, members, t, collapsed) {
+    const hot = this.overFolder?.id === f.id && (this.overFolder.m ?? null) === m;
+    const urgent = Boolean(f.folded) && this.sumAgents(members).blocked > 0;
+    const hoverKey = `folder:${m ?? ""}:${f.id}`;
+    const tile = div()
+      .size(18)
+      .flex_none()
+      .rounded(5)
+      .bg(colorFill(f.color, t))
+      .flex()
+      .items_center()
+      .justify_center()
+      .child(Icon("folder", 12).text_color("#ffffff"));
+    const head = h_flex()
+      .id(`folder-${m ?? "local"}-${f.id}`)
+      .relative()
+      .h(30)
+      .flex_none()
+      .rounded(8)
+      .cursor_pointer()
+      .items_center()
+      .when(hot, (el) => el.bg(t.selected).border_1().border_color(t.accent))
+      .when(!hot, (el) => el.hover((s) => s.bg(t.hover)))
+      .on_hover((h, cx) => {
+        if (h) this.hot = hoverKey;
+        else if (this.hot === hoverKey) this.hot = null;
+        cx.notify();
+      })
+      .on_mouse_move((_e, cx) => {
+        const source = this.pressed !== null && spaces().find((s) => s.id === this.pressed);
+        const fits = source && (source.machine ?? null) === m && !this.isTree(source.id);
+        const next = fits ? { m, id: f.id } : null;
+        if (JSON.stringify(next) === JSON.stringify(this.overFolder ?? null)) return;
+        this.overFolder = next;
+        if (fits) this.over = null;
+        cx.notify();
+      })
+      .on_mouse_up("left", (_e, cx) => {
+        if (this.pressed !== null) {
+          if (hot) putInFolder(m, this.pressed, f.id);
+          this.pressed = null;
+          this.over = null;
+          this.overFolder = null;
+        } else this.toggleFolder(m, f.id);
+        cx.notify();
+      })
+      .on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation();
+        openOverlay({
+          mod: "myazin-sidebar",
+          kind: "popup",
+          width: 236,
+          height: 330,
+          props: { view: "folder-menu", machine: m, folder: f.id },
+        });
+      });
+    if (collapsed)
+      return head
+        .justify_center()
+        .tooltip(`${f.name} \u00b7 ${members.length}`)
+        .child(this.marked(tile, urgent ? this.markDot(t.blocked, t) : null));
+    return head
+      .px(8)
+      .gap(9)
+      .child(tile)
+      .child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.foreground).child(f.name))
+      .when(urgent, (el) => el.child(div().size(7).flex_none().rounded(4).bg(t.blocked)))
+      .when(this.hot === hoverKey && this.pressed === null, (el) =>
+        el.child(
+          div()
+            .id(`folder-new-${f.id}`)
+            .flex_none()
+            .px(4)
+            .rounded(4)
+            .text_color(t.dim)
+            .tooltip("New space here")
+            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .on_mouse_up("left", (_e, cx) => cx.stop_propagation())
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              this.newSpace(m, f.id);
+            })
+            .child(Icon("plus", 12)),
+        ),
+      )
+      .child(div().flex_none().text_size(TEXT.label).text_color(t.dim).child(String(members.length)))
+      .child(Icon(`chevron-${f.folded && !this.filterText?.() ? "right" : "down"}`, 11).text_color(t.dim));
+  }
+
+  toggleFolder(m, id) {
+    changeFolders(m, (d) => ({ ...d, list: d.list.map((x) => (x.id === id ? { ...x, folded: !x.folded } : x)) }));
+  }
+
+  // A worktree row (it goes where its main checkout goes).
+  isTree(id) {
+    return Boolean(this.treeIds?.has(id));
+  }
+
+  // A small status dot in a rail item's top right corner.
+  cornerDot(color, t) {
+    return div().absolute().top(3).right(3).size(7).rounded(4).bg(color).border(1.5).border_color(t.chrome);
+  }
+
+  // A rail item's picture with a mark (a dot or a spinner) on its own top right corner, as an
+  // app badge sits: a rail row spans the whole rail, so a mark on the row's corner drifts off.
+  marked(picture, mark) {
+    return div().relative().flex_none().child(picture)
+      .when(Boolean(mark), (el) => el.child(div().absolute().top(-4).right(-4).child(mark)));
+  }
+
+  // The dot `marked` puts on a picture.
+  markDot(color, t) {
+    return div().size(7).rounded(4).bg(color).border(1.5).border_color(t.chrome);
+  }
+
+  // A new space, in a folder's start folder when it has one; the first space that appears on
+  // that machine within a minute goes in the folder.
+  newSpace(m, folderId) {
+    const f = folderId ? foldersOf(m).list.find((x) => x.id === folderId) : null;
+    const start = f?.start ? (m ? f.start : expandHome(f.start, home())) : null;
+    if (folderId) this.adopting = { m, folder: folderId, before: new Set(spaces().map((s) => s.id)), until: Date.now() + 60000 };
+    run("space.new", { machine: m ?? "", ...(start ? { folder: start } : {}) });
+  }
+
+  // From the tick: the new space a folder's + asked for goes in that folder.
+  adopt(sp) {
+    const want = this.adopting;
+    if (!want) return;
+    const made = sp.find((s) => !want.before.has(s.id) && (s.machine ?? null) === want.m);
+    if (!made && Date.now() < want.until) return;
+    this.adopting = null;
+    if (made) putInFolder(want.m, made.id, want.folder);
+  }
+
+  // From the tick: what a popup asked for (shared "myazin-sidebar.ask"), done here because a
+  // popup's work ends when it closes.
+  answerAsk(cx) {
+    const ask = shared(ASK);
+    if (!ask || ask.at === this.askedAt) return;
+    this.askedAt = ask.at;
+    setShared(ASK, null);
+    if (ask.action === "new-space") this.newSpace(ask.machine ?? null, ask.folder ?? null);
+    else if (ask.action === "update" || ask.action === "forget") this.machineAction(ask.machine, ask.action, cx);
+  }
+
+  // Update hc on a machine, or forget it; its header says what's under way.
+  machineAction(name, action, cx) {
+    if (!name || this.machineBusy.has(name)) return;
+    this.machineBusy.set(name, action === "update" ? "Updating hc\u2026" : "Forgetting\u2026");
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await hc(["machine", action === "update" ? "update" : "rm", name]);
+        const last = String(r.stderr || r.stdout || "").trim().split("\n").pop()?.slice(0, 160) ?? "";
+        if (r.code === 0)
+          notify({ title: action === "update" ? `hc updated on ${name}` : `Forgot ${name}`, level: "success", timeout: 3000 });
+        else notify({ title: action === "update" ? "Update failed" : "Forget failed", body: last, level: "error", timeout: 7000 });
+      } catch (e) {
+        notify({ title: "That didn't work", body: String(e?.message ?? e).slice(0, 200), level: "error", timeout: 7000 });
+      } finally {
+        this.machineBusy.delete(name);
+        this.refreshMachines(cx);
+        cx.notify();
+      }
+    });
+  }
+
+  newFolder(m) {
+    openOverlay({
+      mod: "myazin-sidebar",
+      kind: "dialog",
+      width: 470,
+      height: 400,
+      props: { view: "folder-dialog", machine: m, folder: newFolderId(), fresh: true },
+    });
+  }
+
+  machineLoading(m) {
+    const ms = this.renderFrame?.ms ?? machines();
+    const sp = this.renderFrame?.sp ?? spaces();
+    const layout = ms.find((k) => k.name === m)?.layout;
+    return (
+      layout === "loading" ||
+      (!layout && this.machines.some((k) => k.name === m && k.state === "connected")) ||
+      sp.some((s) => (s.machine ?? null) === m && !this.shown.has(s.id))
+    );
+  }
+
+  loadingRow(m, t, collapsed) {
+    return div()
+      .id(`machine-loading-${m ?? "local"}`)
+      .h(28)
+      .flex_none()
+      .px(8)
+      .text_size(TEXT.small)
+      .text_color(t.dim)
+      .child(collapsed ? "…" : "Loading…");
+  }
+
+  newSpaceRow(m, t, collapsed) {
+    return h_flex()
+      .id(`machine-new-${m ?? "local"}`)
+      .h(28)
+      .flex_none()
+      .px(8)
+      .gap(7)
+      .items_center()
+      .rounded(7)
+      .text_size(TEXT.small)
+      .text_color(t.dim)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click(() => run("space.new", { machine: m ?? "" }))
+      .child(Icon("plus", 12))
+      .when(!collapsed, (el) => el.child("New space there"));
+  }
+
+  // A machine that was rebuilt or replaced: one click connects to the new one.
+  rebuilt(machine) {
+    return (
+      machine?.state === "unreachable" &&
+      /^a different core answers there \("[^"]+"\)$/.test(machine.why ?? "")
+    );
+  }
+
+  // The command that fixes a machine waiting for a password or a host key.
+  loginCommand(m) {
+    const machine = this.machines.find((k) => k.name === m);
+    return machine?.state === "needs_login" ? `hc machine login ${m}` : null;
+  }
+
+  // The row under a machine's header that needs a login, with the command to copy.
+  loginRow(m, t) {
+    const login = this.loginCommand(m);
+    if (!login) return null;
+    return v_flex()
+      .px(8)
+      .pb(6)
+      .gap(3)
+      .flex_none()
+      .child(div().text_size(TEXT.small).text_color(t.blocked).child("needs a login: run"))
+      .child(
+        h_flex()
+          .gap(5)
+          .items_center()
+          .child(div().flex_1().min_w(0).truncate().tooltip(login).text_size(TEXT.small).text_color(t.muted).child(login))
+          .child(
+            div()
+              .id(`machine-login-copy-${m}`)
+              .flex_none()
+              .px(5)
+              .py(2)
+              .rounded(4)
+              .text_size(TEXT.small)
+              .text_color(t.foreground)
+              .bg(t.raised)
+              .cursor_pointer()
+              .hover((s) => s.bg(t.hover))
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                cx.write_to_clipboard(login);
+                this.copiedLogin = login;
+                cx.notify();
+              })
+              .child(this.copiedLogin === login ? "Copied" : "Copy"),
+          ),
+      );
+  }
+
+  // Replace the machine's profile with one for the core that answers there now.
+  reconnect(machine, cx) {
+    const name = machine.name;
+    if (this.reconnecting[name]?.busy) return;
+    const state = (this.reconnecting[name] ??= { machine, removed: false });
+    state.busy = true;
+    state.error = null;
+    this.saveReconnecting();
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const ask = async (args) => {
+          const r = await hc([...args, "--json"]);
+          if (r.code !== 0) {
+            let error;
+            try {
+              error = JSON.parse(r.stdout || r.stderr).error?.message;
+            } catch {
+              /* The core's answer wasn't JSON: its text says what went wrong. */
+            }
+            throw new Error(error || r.stderr || r.stdout || "Couldn't connect.");
+          }
+        };
+        if (!state.removed) {
+          await ask(["machine", "rm", name]);
+          state.removed = true;
+          this.saveReconnecting();
+        }
+        const args = ["machine", "add"];
+        if (machine.via) args.push("--via", machine.target);
+        else args.push(machine.target);
+        args.push("--name", name);
+        if (machine.session) args.push("--session", machine.session);
+        if (machine.temporary) args.push("--temp");
+        await ask(args);
+        this.folded.delete(name);
+        localStorage.setItem("machines.folded", JSON.stringify([...this.folded]));
+        delete this.reconnecting[name];
+      } catch (e) {
+        state.error = String(e.message ?? e);
+        state.busy = false;
+      }
+      this.saveReconnecting();
+      this.refreshMachines(cx);
+      cx.notify();
+    });
+  }
+
+  saveReconnecting() {
+    try {
+      localStorage.setItem("machines.reconnecting", JSON.stringify(this.reconnecting));
+    } catch {
+      /* The state is kept in memory when it can't be saved. */
+    }
+  }
+
+  machineHeader(m, t, collapsed, summary = null, urgent = false) {
+    const machine = this.machines.find((k) => k.name === m);
+    const repair = this.reconnecting[m];
+    const connected = !m || machine?.state === "connected";
+    const rebuilt = this.rebuilt(machine) || Boolean(repair);
+    const login = this.loginCommand(m);
+    const color = this.machineTone(m);
+    const busy = m ? this.machineBusy.get(m) : null;
+    const head = h_flex()
+      .id(`machine-${m ?? "local"}`)
+      .relative()
+      .h(26)
+      .flex_none()
+      .px(collapsed ? 2 : 8)
+      .gap(7)
+      .items_center()
+      .rounded(7)
+      .text_size(TEXT.caption)
+      .text_color(t.dim)
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => {
+        if (collapsed && login) {
+          run("app.settings", { section: "machines" });
+          return;
+        }
+        if (!this.folded.delete(m)) this.folded.add(m);
+        localStorage.setItem("machines.folded", JSON.stringify([...this.folded]));
+        cx.notify();
+      })
+      .on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation();
+        openOverlay({
+          mod: "myazin-sidebar",
+          kind: "popup",
+          width: 272,
+          height: m ? 330 : 250,
+          props: { view: "machine-menu", machine: m, state: machine?.state ?? null },
+        });
+      })
+      .child(Icon(m ? "server" : "monitor", 13).when(Boolean(color), (el) => el.text_color(color)));
+    if (collapsed) {
+      const name = m ?? "This computer";
+      return head
+        .justify_center()
+        .tooltip(summary ? `${name} \u00b7 ${summary}` : name)
+        .when(urgent, (el) => el.child(this.cornerDot(t.blocked, t)));
+    }
+    const line = head
+      .child(
+        div()
+          .flex_1()
+          .truncate()
+          .font_semibold()
+          .when(Boolean(color), (el) => el.text_color(color))
+          .child(m ?? "This computer"),
+      )
+      .when(Boolean(busy), (el) => el.child(div().flex_none().child(busy)))
+      .when(!busy && !connected && !rebuilt && !login, (el) =>
+        el.child(
+          div()
+            .flex_none()
+            .child((machine?.state ?? "asleep").replace(/_/g, " ")),
+        ),
+      )
+      // Rebuilt or replaced: one click connects to the core that answers there now.
+      .when(rebuilt, (el) =>
+        el.child(
+          h_flex()
+            .flex_none()
+            .gap(3)
+            .items_center()
+            .child(div().max_w(140).truncate().child(repair?.error || "rebuilt ·"))
+            .child(
+              div()
+                .id(`machine-connect-${m}`)
+                .text_color(repair?.error ? t.blocked : t.muted)
+                .hover((s) => s.text_color(t.foreground))
+                .tooltip(repair?.error || "This machine was rebuilt or replaced. Click to connect to the new one.")
+                .on_click((_e, cx) => {
+                  cx.stop_propagation();
+                  this.reconnect(machine, cx);
+                })
+                .child(repair?.busy ? "Connecting…" : "Connect"),
+            ),
+        ),
+      )
+      // The core says the machine stops its agents when the connection ends.
+      .when(machine?.keeps_running_after_logout === false, (el) =>
+        el.child(
+          div()
+            .id(`machine-logout-${m}`)
+            .flex_none()
+            .text_color(t.blocked)
+            .tooltip("Agents stop when you disconnect. Click for the fix.")
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              openOverlay({ mod: "machine-add", kind: "dialog", width: 560 });
+            })
+            .child("⚠"),
+        ),
+      )
+      .when(connected, (el) => el.child(this.machineAddButton(m, t)))
+      .child(
+        div()
+          .size(6)
+          .rounded(3)
+          .flex_none()
+          .bg(connected ? t.ansi2 : t.dim),
+      )
+      .child(Icon(`chevron-${this.folded.has(m) ? "right" : "down"}`, 11));
+    if (!summary) return line;
+    return v_flex()
+      .flex_none()
+      .child(line)
+      .child(div().px(10).pb(4).text_size(TEXT.caption).text_color(t.dim).truncate().child(summary));
+  }
+
+  machineAddButton(m, t) {
+    return div()
+      .id(`machine-add-${m ?? "local"}`)
+      .flex_none()
+      .px(4)
+      .rounded(4)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        run("space.new", { machine: m ?? "" });
+      })
+      .child("+");
+  }
+
+  // The branch, quietly beside the name. The space's own name goes without saying; main and
+  // master too, unless the show_usual_branches setting is on.
+  // With show_repo, the repository's name goes first ("repo · branch"): always, or only when
+  // it differs from the space's own name ("different", the default), so no line says it twice.
+  branchLabel(g, name) {
+    if (!g) return "";
+    const branch = g.branch === "(detached)" ? "detached" : (g.branch ?? "detached");
+    const usual = USUAL_BRANCHES.has(branch) && !this.settings.show_usual_branches;
+    const shownBranch = !usual && branch !== name ? branch : "";
+    const mode = this.settings.show_repo;
+    const repo = g.name && (mode === "always" || (mode === "different" && g.name.toLowerCase() !== name.toLowerCase())) ? g.name : "";
+    return [repo, shownBranch].filter(Boolean).join(" \u00b7 ");
+  }
+
+  branchName(g, name, t) {
+    const branch = this.branchLabel(g, name);
+    return div()
+      .flex_1()
+      .min_w(0)
+      .truncate()
+      .text_size(TEXT.caption)
+      .text_color(t.dim)
+      .when(Boolean(branch), (el) => el.tooltip(branch).child(branch));
+  }
+
+  showCounts(active) {
+    return this.settings.ahead_behind === "all" || (this.settings.ahead_behind !== "off" && active);
+  }
+
+  gitTail(g, active, t) {
+    const counts = this.showCounts(active);
+    return h_flex()
+      .flex_none()
+      .gap(5)
+      .items_center()
+      .text_size(TEXT.label)
+      .text_color(t.dim)
+      .when(counts && g?.ahead > 0, (el) => el.child(Badge(g.ahead, "arrow-up")))
+      .when(counts && g?.behind > 0, (el) => el.child(Badge(g.behind, "arrow-down")));
+  }
+
+  // ── Expanded/compact rows and sidebar rendering ──────────────────────────
+
+  row({ w, i, g, tree }, t) {
+    // One row is lit: under the lists view, the focused agent beneath takes it.
+    const lit = w.active && !this.quiet?.(w);
+    const row = v_flex()
+      .relative()
+      .id(`space-${w.id}`)
+      .px(8)
+      .h(rowHeight({ tree }))
+      .flex_none()
+      .justify_center()
+      .rounded(8)
+      .when(lit, (el) => el.bg(t.selected))
+      .when(!lit, (el) => el.hover((s) => s.bg(t.hover)))
+      .when((this.renderFrame?.sort ?? spaceSortOf()).id === "manual" && this.pressed === w.id && this.over !== w.id, (el) =>
+        el.opacity(0.5),
+      )
+      .on_mouse_down("right", () => this.menu(w))
+      .child(this.rowTitle(w, g, tree, t));
+    if (this.pressed !== null && this.over === w.id && this.pressed !== w.id && (this.renderFrame?.sort ?? spaceSortOf()).id === "manual")
+      row.child(this.dropLine(w, t));
+    const dragged = this.withDragging(row, w);
+    // Nested under the lists view, a worktree hangs from its main space's line.
+    if (!(tree && this.under)) return dragged;
+    return h_flex().child(Rail(tree.startsWith("└") ? "└" : "├", 14)).child(dragged.flex_1().min_w(0));
+  }
+
+  // Where the dragged space would land.
+  dropLine(w, t) {
+    const sp = this.renderFrame?.sp ?? spaces();
+    const from = sp.findIndex((s) => s.id === this.pressed);
+    const to = sp.findIndex((s) => s.id === w.id);
+    return div()
+      .absolute()
+      .left(0)
+      .right(0)
+      .h(2)
+      .bg(t.accent)
+      .when(from < to, (line) => line.bottom(0))
+      .when(from > to, (line) => line.top(0));
+  }
+
+  // Press to select or start a drag; spaces only move within their machine. Dropped on a row,
+  // a space takes that row's place in Herdr's order (Manual only) and goes in that row's
+  // folder, or out of any when the row is in none. A worktree goes where its checkout goes.
+  // The space's id is kept, not its place: the list may change under the press.
+  withDragging(row, w) {
+    return row
+      .on_mouse_down("left", () => {
+        this.pressed = w.id;
+        this.over = w.id;
+        this.overFolder = null;
+      })
+      .on_mouse_move((_e, cx) => {
+        if (this.pressed === null) return;
+        const source = spaces().find((s) => s.id === this.pressed);
+        const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
+        if (this.over !== over || this.overFolder) {
+          this.over = over;
+          this.overFolder = null;
+          cx.notify();
+        }
+      })
+      .on_mouse_up("left", (_e, cx) => {
+        const from = this.pressed;
+        const over = this.over;
+        this.pressed = null;
+        this.over = null;
+        this.overFolder = null;
+        if (from !== null && over === w.id && from !== w.id) {
+          // Herdr's own place of the target, not the row's: a worktree hangs
+          // under its main space in the list, but keeps its own place in Herdr.
+          const index = spaces().findIndex((s) => s.id === w.id);
+          if (spaceSortOf().id === "manual" && index !== -1) run("space.move", { id: from, index: index + 1 });
+          const to = this.folderAt?.get(w.id) ?? null;
+          if (!this.isTree(from) && (this.folderAt?.get(from) ?? null) !== to) putInFolder(w.machine ?? null, from, to ?? "");
+        } else if (from === w.id) run("space.select", { id: w.id });
+        cx.notify();
+      });
+  }
+
+  // While a space in a folder is dragged: a place at the end of the list that takes it out.
+  dropOut(t) {
+    const from = this.pressed;
+    if (from === null || this.isTree(from) || !this.folderAt?.get(from)) return null;
+    if (this.over === from && !this.overFolder) return null;
+    const source = spaces().find((s) => s.id === from);
+    const hot = this.overFolder === "out";
+    return div()
+      .id("spaces-drop-out")
+      .mt(6)
+      .h(34)
+      .flex_none()
+      .rounded(8)
+      .border_1()
+      .border_dashed()
+      .border_color(hot ? t.accent : t.border)
+      .text_color(hot ? t.foreground : t.dim)
+      .text_size(TEXT.small)
+      .flex()
+      .items_center()
+      .justify_center()
+      .on_mouse_move((_e, cx) => {
+        if (this.overFolder === "out") return;
+        this.overFolder = "out";
+        this.over = null;
+        cx.notify();
+      })
+      .on_mouse_up("left", (_e, cx) => {
+        if (this.overFolder === "out" && source) putInFolder(source.machine ?? null, from, "");
+        this.pressed = null;
+        this.over = null;
+        this.overFolder = null;
+        cx.notify();
+      })
+      .child("Drop here to take it out of its folder");
+  }
+
+  rowTitle(w, g, tree, t) {
+    return h_flex()
+      .gap(9)
+      .items_center()
+      .when(Boolean(tree), (el) => el.when(!this.under, (e) => e.pl(22)).child(Icon("branch", 13).text_color(t.dim)))
+      .when(!tree, (el) => el.child(this.avatar(w, t)))
+      .child(
+        div().flex_initial().min_w(48).truncate().tooltip(w.name).text_color(t.foreground).child(w.name),
+      )
+      .child(this.branchName(g, w.name, t))
+      .child(this.gitTail(g, w.active, t))
+      .child(this.agentTail(w, t));
+  }
+
+  // The space's agents at the right end (settings.row_agents): a spinner while any works, a
+  // red count of those that need you, and with "all" a dot for those that finished unseen.
+  agentTail(w, t) {
+    const mode = this.settings.row_agents;
+    const n = mode === "off" ? null : this.agentCounts(w.id);
+    return h_flex()
+      .flex_none()
+      .gap(5)
+      .items_center()
+      .when(Boolean(n?.working), (el) => el.child(Icon("spinner", 12).text_color(t.working).spin(900)))
+      .when(Boolean(n?.blocked), (el) =>
+        el.child(
+          div()
+            .flex_none()
+            .h(16)
+            .min_w(16)
+            .px(4)
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(4)
+            .bg(`${t.blocked}26`)
+            .text_size(TEXT.badge)
+            .font_semibold()
+            .text_color(t.blocked)
+            .tooltip(n.blocked === 1 ? "An agent needs you" : `${n.blocked} agents need you`)
+            .child(String(n.blocked)),
+        ),
+      )
+      .when(mode === "all" && Boolean(n?.done), (el) => el.child(div().size(7).flex_none().rounded(4).bg(t.done)));
+  }
+
+  // { working, blocked, done } for one space, from the render's snapshot when there is one.
+  agentCounts(id) {
+    const all = this.renderFrame?.agentCounts ?? countAgents(agents());
+    return all.get(id) ?? null;
+  }
+
+  // The space's letter on its color; the color is picked in the space's menu (myazin-menu).
+  avatar(w, t) {
+    const color = (this.renderFrame?.colors ?? shared("space.colors") ?? {})[w.id] ?? "ansi6";
+    return h_flex()
+      .size(18)
+      .flex_none()
+      .rounded(5)
+      .bg(colorFill(color, t))
+      .items_center()
+      .justify_center()
+      .text_size(TEXT.avatar)
+      .font_bold()
+      .text_color("#ffffff")
+      .child([...w.name][0]?.toUpperCase() ?? "?");
+  }
+
+  // The rail's row: the avatar (a worktree: the branch icon), lit when shown, with a dot when an
+  // agent there needs you (red) or finished unseen; the name in the tooltip.
+  compact({ w, tree }, t) {
+    const n = this.agentCounts(w.id);
+    const dot = n?.blocked ? t.blocked : n?.done ? t.done : null;
+    return h_flex()
+      .id(`space-${w.id}`)
+      .relative()
+      .h(30)
+      .flex_none()
+      .rounded(8)
+      .items_center()
+      .justify_center()
+      .cursor_pointer()
+      .tooltip(w.name)
+      .when(w.active, (el) => el.bg(t.selected))
+      .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
+      .on_click(() => run("space.select", { id: w.id }))
+      .on_mouse_down("right", () => this.menu(w))
+      .child(this.marked(
+        tree ? Icon("git-branch", 13).text_color(t.dim) : this.avatar(w, t),
+        dot ? this.markDot(dot, t) : n?.working ? Icon("spinner", 9).text_color(t.working).spin(900) : null,
+      ));
+  }
+
+  // Share avatar colors with Herdr's own space menus. Do this during data
+  // synchronization, never render: setShared itself schedules a redraw.
+  updateColors(sp) {
+    const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
+    const ids = new Set(sp.map((p) => p.id));
+    const kept = Object.fromEntries(
+      Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)),
+    );
+    let changed = Object.keys(kept).length !== Object.keys(shared("space.colors") ?? {}).length;
+    for (const p of sp) {
+      if (kept[p.id] || p.name === "~") continue;
+      const uses = (c) => Object.values(kept).filter((v) => v === c).length;
+      kept[p.id] = palette.reduce((best, c) => (uses(c) < uses(best) ? c : best));
+      changed = true;
+    }
+    if (changed) setShared("space.colors", kept);
+  }
+
+  collapsed() {
+    return (this.width ?? findNode(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+  }
+
+  // Build one host snapshot per render pass so row helpers do not re-copy panes().
+  createFrame(seed = {}) {
+    const sp = seed.sp ?? spaces();
+    const ps = seed.ps ?? panes();
+    const { checkoutKeyBySpace } = checkoutSnapshot(sp, ps);
+    return {
+      sp,
+      ps,
+      ms: machines(),
+      sort: spaceSortOf(),
+      colors: shared("space.colors") ?? {},
+      folders: shared(FOLDERS) ?? {},
+      machineColors: shared(MACHINE_COLORS_KEY) ?? {},
+      checkoutKeyBySpace,
+      agentCounts: this.settings.row_agents === "off" ? new Map() : countAgents(seed.agents ?? agents()),
+    };
+  }
+
+  // Always overwrite any stale renderFrame left behind by an interrupted pass.
+  withFrame(fn, frame = null) {
+    const current = frame ?? this.createFrame();
+    this.renderFrame = current;
+    try {
+      return fn(current);
+    } finally {
+      if (this.renderFrame === current) this.renderFrame = null;
+    }
+  }
+
+  render() {
+    const t = theme();
+    return this.withFrame(() => {
+      const collapsed = this.collapsed();
+      return v_flex()
+        .id("myazin-sidebar-root")
+        .size_full()
+        .min_h(0)
+        .bg(t.chrome)
+        .text_size(TEXT.body)
+        .on_size_change((size, cx) => this.resized(size, cx))
+        .child(this.headerAndFilter(t, collapsed))
+        .child(this.renderBody(t, collapsed));
+    });
+  }
+
+  resized(size, cx) {
+    const wasCollapsed = (this.width ?? Infinity) < 160;
+    this.width = size.width;
+    if (wasCollapsed !== this.width < 160) cx.notify();
+  }
+
+  newSpaceButton() {
+    return IconButton({
+      id: "space-new",
+      icon: "plus",
+      label: "New space",
+      iconSize: 14,
+      muted: true,
+      onClick: () => run("space.new"),
+    });
+  }
+
+  newFolderButton() {
+    return IconButton({
+      id: "space-new-folder",
+      icon: "folder-plus",
+      label: "New folder",
+      iconSize: 14,
+      muted: true,
+      onClick: () => this.newFolder(null),
+    });
+  }
+
+  // The filter button (only over this list, which draws the field), the sort menu, then
+  // New space, for the header and the lists view's tab bar.
+  headerButtons(collapsed = false, withFilter = false) {
+    return h_flex()
+      .gap(2)
+      .items_center()
+      .when(!collapsed && withFilter && this.settings.filter !== "off", (el) => el.child(this.filterButton()))
+      .when(!collapsed, (el) => el.child(this.sortMenu()))
+      .when(!collapsed && withFilter, (el) => el.child(this.newFolderButton()))
+      .child(this.newSpaceButton());
+  }
+
+  // Shows or hides the filter field. Dim while hidden, bright while shown.
+  filterButton() {
+    const shown = this.filterShown;
+    return IconButton({
+      id: "space-filter-toggle",
+      icon: "search",
+      label: shown ? "Hide filter" : "Filter spaces",
+      iconSize: 14,
+      muted: !shown,
+      onClick: (cx) => {
+        this.setFilterShown(!shown);
+        if (!shown) this.filter.focus();
+        cx.notify();
+      },
+    });
+  }
+
+  // A hidden filter filters nothing: hiding it empties it.
+  setFilterShown(shown) {
+    if (this.filterShown === shown) return;
+    this.filterShown = shown;
+    if (!shown) this.filter.set_value("");
+    localStorage.setItem("spaces.filterShown", String(shown));
+  }
+
+  sortMenu() {
+    const sort = this.renderFrame?.sort ?? spaceSortOf();
+    return Menu({
+      id: "space-sort-menu",
+      open: this.sortOpen,
+      focus: this.sortFocus,
+      onOpenChange: (open, cx) => {
+        this.sortOpen = open;
+        cx.notify();
+      },
+      trigger: IconButton({
+        id: "space-sort",
+        icon: sort.icon,
+        label: `Sort spaces: ${sort.label}`,
+        iconSize: 14,
+        muted: true,
+      }),
+      children: [
+        MenuLabel("Sort spaces"),
+        ...SPACE_SORTS.map((s) =>
+          MenuOption({
+            id: `space-sort-${s.id}`,
+            icon: s.icon,
+            label: s.label,
+            selected: s.id === sort.id,
+            onClick: (cx) => {
+              setShared("spaces.sort", s.id);
+              this.sortOpen = false;
+              cx.notify();
+            },
+          }),
+        ),
+      ],
+    });
+  }
+
+  header(t, collapsed) {
+    return h_flex()
+      .h(31)
+      .pl(16)
+      .pr(10)
+      .items_center()
+      .justify_between()
+      .text_size(TEXT.label)
+      .text_color(t.dim)
+      .when(!collapsed, (el) => el.child("Spaces"))
+      .child(this.headerButtons(collapsed, true));
+  }
+
+  // The header and, unless folded to the rail or turned off, the filter under it.
+  headerAndFilter(t, collapsed) {
+    const filter = !collapsed && this.settings.filter === "always" && this.filterShown;
+    return v_flex().flex_none().child(this.header(t, collapsed)).when(filter, (el) => el.child(this.filterRow(t)));
+  }
+
+  // The filter field (settings.filter "always"); Esc empties it, Enter shows the first match.
+  filterRow(t) {
+    return h_flex()
+      .id("spaces-filter")
+      .flex_none()
+      .px(8)
+      .pb(6)
+      .gap(4)
+      .items_center()
+      .on_key_down((event, cx) => {
+        if (event.keystroke !== "escape" || !this.filterText()) return;
+        this.filter.set_value("");
+        cx.stop_propagation();
+        cx.notify();
+      })
+      .child(
+        Input.new(this.filter)
+          .id("spaces-filter-input")
+          .flex_1()
+          .min_w(0)
+          .h(28)
+          .px(10)
+          .rounded(8)
+          .border_1()
+          .border_color(t.border)
+          .bg(this.filterFocused ? t.input : t.background)
+          .text_size(TEXT.small)
+          .text_color(t.foreground),
+      );
+  }
+
+  filterText() {
+    return this.settings.filter === "off" || !this.filterShown ? "" : (this.filter?.value().trim().toLowerCase() ?? "");
+  }
+
+  showFirstMatch(cx) {
+    const first = this.visibleIds()[0];
+    if (first) run("space.select", { id: first });
+    cx.notify();
+  }
+
+  // Space ids in the order the list shows them: sorted, nested, filtered, folded machines left out.
+  visibleIds() {
+    const rows = this.ordered();
+    const at = this.folderIndex(rows);
+    const remote = this.remoteMachines(rows);
+    const ids = [];
+    for (const m of [null, ...remote]) {
+      if (remote.length && this.folded.has(m)) continue;
+      const plan = this.machinePlan(m, rows, at);
+      for (const { f, members } of plan.folders) if (plan.open(f)) ids.push(...members.map((r) => r.w.id));
+      ids.push(...plan.loose.map((r) => r.w.id));
+    }
+    return ids;
+  }
+
+  // The next or previous space as listed, wrapping round.
+  step(by) {
+    const ids = this.visibleIds();
+    if (!ids.length) return;
+    const at = ids.indexOf(spaces().find((s) => s.active)?.id);
+    const next = at < 0 ? (by > 0 ? 0 : ids.length - 1) : (at + by + ids.length) % ids.length;
+    run("space.select", { id: ids[next] });
+  }
+
+  renderBody(t, collapsed) {
+    const rows = [...(this.above?.() ?? []), ...this.grouped(t, collapsed)];
+    this.revealShown(rows);
+    return v_flex()
+      .id("spaces-list")
+      .flex_1()
+      .min_h(0)
+      .px(8)
+      .pb(14)
+      .overflow_y_scrollbar()
+      .mode("always")
+      .on_mouse_down("left", () => {
+        this.clickedAt = Date.now();
+      })
+      .on_mouse_up("left", (_e, cx) => {
+        this.pressed = null;
+        this.over = null;
+        this.overFolder = null;
+        cx.notify();
+      })
+      .on_hover((h, cx) => {
+        if (h || this.pressed === null) return;
+        this.pressed = null;
+        this.over = null;
+        this.overFolder = null;
+        cx.notify();
+      })
+      .track_scroll(this.listScroll)
+      .when(collapsed, (el) => el.px(4).gap(1))
+      .children(rows)
+      .when(!collapsed, (el) => {
+        const out = this.dropOut(t);
+        return out ? el.child(out) : el;
+      });
+  }
+
+  body(t, collapsed, frame = null) {
+    return this.withFrame(() => this.renderBody(t, collapsed), frame);
+  }
+
+  // Once per change of the shown space, as from a key: scroll its group (its row, then its tabs
+  // and agents) into view. The host scrolls as little as it can, so a group above lands with
+  // the space's row at the top and one below with its last row at the bottom; a group already
+  // on screen stays put. A change from a press in the list doesn't scroll. A space that isn't
+  // listed, as in a folded machine, waits until it is.
+  revealShown(rows) {
+    const sp = this.renderFrame?.sp ?? spaces();
+    const shown = sp.find((s) => s.active)?.id ?? null;
+    if (shown !== this.lastShown) {
+      this.lastShown = shown;
+      this.revealing = shown !== null && Date.now() - this.clickedAt > CLICK_MS;
+    }
+    if (!this.revealing || !this.shownGroup) return;
+    const at = rows.indexOf(this.shownGroup);
+    if (at === -1) return;
+    this.revealing = false;
+    this.listScroll.scroll_to_item(at);
+  }
+}
+
+// The tick's Git, watch and machine work, and the order of the rows, live beside this file.
+Object.assign(Spaces.prototype, gitMethods, orderMethods);

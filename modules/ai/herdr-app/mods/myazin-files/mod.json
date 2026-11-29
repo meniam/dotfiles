@@ -1,0 +1,12 @@
+{
+  "$schema": "./mod.schema.json",
+  "version": "1.13.1",
+  "place": "none",
+  "title": "Myazin's Files",
+  "link_handlers": [
+    {
+      "kind": "file",
+      "pattern": "."
+    }
+  ]
+}

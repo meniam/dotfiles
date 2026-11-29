@@ -1,0 +1,16 @@
+{
+  "$schema": "./mod.schema.json",
+  "version": "1.0.0",
+  "place": "none",
+  "title": "Myazin's Tabs",
+  "overlay": {
+    "kind": "dialog",
+    "width": 380,
+    "height": 150
+  },
+  "settings": {
+    "tabs": {
+      "close_button": false
+    }
+  }
+}

@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Myazin's Sidebar mod.json",
+  "description": "What Herdr reads from Myazin's Sidebar mod.json, and the settings it takes.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "This file's schema, for editors."
+    },
+    "version": {
+      "type": "string",
+      "description": "The mod's version."
+    },
+    "title": {
+      "type": "string",
+      "description": "The mod's name, as Herdr shows it."
+    },
+    "place": {
+      "enum": [
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "none"
+      ],
+      "description": "Where Herdr first docks the mod. \"none\": only where a layout or another mod puts it."
+    },
+    "size": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Its first size, in pixels."
+    },
+    "focusable": {
+      "type": "boolean",
+      "description": "Lets pane.go give a shown copy the keyboard."
+    },
+    "overlay": {
+      "type": "object",
+      "description": "How mod.open shows it.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "dialog",
+            "popup",
+            "window"
+          ]
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0
+        },
+        "height": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "description": "Your changes. A setting left out uses its default.",
+      "additionalProperties": false,
+      "properties": {
+        "git": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "poll_every": {
+              "title": "Git check interval",
+              "description": "How often to check Git on remote machines and in local folders that can't be watched.",
+              "type": [
+                "string",
+                "integer"
+              ],
+              "format": "duration",
+              "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m|h)\\s*$",
+              "default": "60s"
+            }
+          }
+        },
+        "combined": {
+          "title": "Spaces and agents in tabs",
+          "description": "In a block showing both lists (view: lists), put them under tabs: Spaces with each space's tabs and agents beneath it, and Agents. Off: spaces above agents.",
+          "type": "boolean",
+          "default": true
+        },
+        "show_usual_branches": {
+          "title": "Show main and master",
+          "description": "Show the branch beside a space even when it is main or master. Off: only other branches show, so a space on its main branch stays quiet.",
+          "type": "boolean",
+          "default": true
+        },
+        "nest_worktrees": {
+          "title": "Nest worktrees",
+          "description": "Put a worktree's space under the space of its main checkout, and keep Herdr's own order that way, so the number keys pick the space the row shows. Off: every space stays where Herdr has it.",
+          "type": "boolean",
+          "default": true
+        },
+        "ahead_behind": {
+          "title": "Ahead and behind",
+          "description": "How many commits a branch is ahead of its remote (↑) and behind it (↓).",
+          "enum": [
+            "selected",
+            "all",
+            "off"
+          ],
+          "x-labels": {
+            "selected": "Selected space",
+            "all": "Every space",
+            "off": "Hidden"
+          },
+          "default": "selected"
+        },
+        "show_repo": {
+          "title": "Repository beside the branch",
+          "description": "Put the repository's name before the branch, as repo · branch. Different: only when it isn't the space's own name, so a line never says it twice.",
+          "enum": [
+            "different",
+            "always",
+            "off"
+          ],
+          "x-labels": {
+            "different": "When it differs from the space",
+            "always": "Always",
+            "off": "Never"
+          },
+          "default": "different"
+        },
+        "row_agents": {
+          "title": "Agents on the space row",
+          "description": "At the right of a space: a spinner while any of its agents works and a red count of those that need you. Everything adds a dot for agents that finished while you weren't looking.",
+          "enum": [
+            "attention",
+            "all",
+            "off"
+          ],
+          "x-labels": {
+            "attention": "Working and needs you",
+            "all": "Everything",
+            "off": "Nothing"
+          },
+          "default": "attention"
+        },
+        "filter": {
+          "title": "Filter field",
+          "description": "A field over the list that keeps the spaces whose name, branch or repository hold every word typed. Esc empties it, Enter shows the first space left. The header's search button shows and hides it; hidden, it filters nothing. myazin-sidebar.filter in keys.json shows it and puts the keyboard there.",
+          "enum": [
+            "always",
+            "off"
+          ],
+          "x-labels": {
+            "always": "Shown",
+            "off": "Off, no button"
+          },
+          "default": "always"
+        },
+        "keys": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "next": {
+              "title": "Next space",
+              "description": "Show the next space as the list shows it: sorted, nested and filtered, unlike Herdr's own order.",
+              "type": "string",
+              "format": "key",
+              "x-action": "myazin-sidebar.next",
+              "default": "cmd-alt-down"
+            },
+            "prev": {
+              "title": "Previous space",
+              "description": "Show the previous space as the list shows it.",
+              "type": "string",
+              "format": "key",
+              "x-action": "myazin-sidebar.prev",
+              "default": "cmd-alt-up"
+            }
+          }
+        },
+        "agent_name": {
+          "title": "Agent names",
+          "description": "What each agent row is called: its tab's name, as Herdr's tab bar shows it, or the terminal's live title, which agents set to what they're doing. Either falls back to the other.",
+          "enum": [
+            "tab",
+            "title"
+          ],
+          "x-labels": {
+            "tab": "Tab name",
+            "title": "Terminal title"
+          },
+          "default": "tab"
+        }
+      }
+    }
+  }
+}

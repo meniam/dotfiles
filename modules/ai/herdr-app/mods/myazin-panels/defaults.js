@@ -1,0 +1,46 @@
+// The settings this mod ships with. mod.json's `settings` block holds only what the owner
+// changed; mod.schema.json describes each one for Myazin's Settings.
+export const DEFAULT_SETTINGS = {
+  header: {
+    dim_inactive: true,
+    dim_opacity: 0.45,
+    show_folder: true,
+    name_width: 260,
+    buttons: "hover",
+    show_branch: true,
+    show_origin: true,
+    jump_to_bottom: true,
+    copy_mode: true,
+  },
+  agent: {
+    enabled: true,
+    claude: true,
+    codex: true,
+    pi: true,
+    qwen: true,
+    claude_dir: "~/.claude",
+    codex_dir: "~/.codex",
+    pi_dir: "~/.pi/agent",
+    qwen_dir: "~/.qwen",
+    launchers: ["api.z.ai=glm"],
+    refresh: "5s",
+    session_chip: true,
+    context_meter: true,
+    context_window: 1000000,
+    context_warn: 80,
+    subagents: true,
+    fork: true,
+    side_chat: true,
+    brief: true,
+  },
+  keys: {
+    fork: "cmd-alt-f",
+    side: "cmd-alt-s",
+    brief: "cmd-alt-m",
+    subagents: "cmd-alt-a",
+    copy: "cmd-alt-c",
+  },
+  zoom: {
+    panel_width: 368,
+  },
+};

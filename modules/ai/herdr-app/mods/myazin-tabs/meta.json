@@ -1,0 +1,33 @@
+{
+  "name": "myazin-tabs",
+  "source": {
+    "type": "derived",
+    "from": [
+      {
+        "type": "herdr",
+        "name": "tabs",
+        "ref": "0.1.18",
+        "took": "полоса вкладок через myazin-tabs-calm: вкладки, прокрутка к активной, колесо, Files и Changes, панель на пространство, кнопки окна, команды panel:<id> и focus:<id>"
+      },
+      {
+        "type": "own",
+        "took": "myazin-close-tab: диалог «Close tab?», теперь views/close.js"
+      },
+      {
+        "type": "github",
+        "url": "https://github.com/munza/herdr-mods",
+        "path": "better-tabs/mods/better-tabs",
+        "ref": "3.3.0",
+        "took": "actions/names.js (авто-имена) почти без правок; из views/tab-bar.js и views/drags.js иконка программы, × на активной вкладке, перетаскивание с превью и линией, перенос строк с ростом полосы; views/ui.js; settings.js через myazin-panels"
+      }
+    ]
+  },
+  "installed": {
+    "at": "2026-11-28",
+    "by": "claude-code",
+    "method": "manual: myazin-tabs-calm и myazin-close-tab слиты в одну папку, добавлены части Better Tabs и настройки"
+  },
+  "version": "1.0.0",
+  "modified": true,
+  "notes": "Часть выбирает props().overlay: без него полоса вкладок (блок tabs в layouts/myazin.json), с ним диалог закрытия (mod.open:myazin-tabs на cmd-shift-w, или × вкладки через openOverlay с props.tab). Настройки в mod.schema.json: tabs.*, buttons.*, panel.*, close.confirm. Shared-ключ авто-имён myazin-tabs.names отдельный от better-tabs.names. Панель на пространство хранится в localStorage этого мода: запомненное в myazin-tabs-calm не перенеслось. Иконки file, changes, close, spinner скопированы из встроенных files, changes, pane, workspace-chrome; plus из myazin-sidebar. Ref Better Tabs записан версией из mod.json (3.3.0), коммит неизвестен. Обновление Better Tabs: переносить выборочно, names.js сверять целиком.\n\n2026-11-28 (claude-code): настройка tabs.middle_click_close (по умолчанию true): средняя кнопка мыши закрывает вкладку, через диалог, если close.confirm включён.\n\n2026-11-28 (claude-code): таймер авто-имён (300 мс) планирует имена только после render (флаг namesDirty) или пока переименование в пути. Замер за минуту: таймер 264 мс → 25 мс, render 3–5 раз по ≤0,46 мс."
+}

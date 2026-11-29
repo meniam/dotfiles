@@ -1,0 +1,448 @@
+// The tab bar: tabs, then +, the all-tabs and settled buttons, Files and Changes, and window
+// buttons where the system has none. Settled tabs (tab.settle) leave the bar, as they leave the
+// sidebar, and wait behind "N away" (tabs.hide_settled).
+// Tabs scroll sideways or wrap onto more lines (tabs.overflow). A tab drags after a short
+// press: a copy follows the pointer, a line shows where it lands, nothing moves until release.
+// keys.json: "myazin-tabs.panel:files" works like clicking Files; "myazin-tabs.focus:files"
+// opens that panel if needed and gives its mod the keyboard; "myazin-tabs.last" returns to the tab
+// shown before, "myazin-tabs.move-left" / "move-right" move the shown one, "myazin-tabs.list:all"
+// and "list:away" open those lists.
+// Dragging, icons, auto names and wrapping come from Better Tabs 3.3.0 (munza/herdr-mods).
+import { div } from "gpui-kit";
+import { h_flex, ScrollHandle } from "gpui-base";
+import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings, nextCommand } from "herdr";
+import { loadSettings, duration } from "../settings.js";
+import { DEFAULT_SETTINGS } from "../defaults.js";
+import { nameMethods, titleText } from "../actions/names.js";
+import { TEXT, Icon, IconButton, DropLine, TabIcon, StatusMark, panesByTab, iconSources } from "./ui.js";
+
+const TAB_HEIGHT = 29;
+const TAB_GAP = 3;
+const BAR_HEIGHT = 42;
+const BAR_PADDING = BAR_HEIGHT - TAB_HEIGHT;
+const DRAG_DISTANCE = 8; // A click may slip this far and stay a click.
+const CHAR_WIDTH = 8; // Roughly, to size the drag preview.
+const ALL_TABS_FROM = 6; // The all-tabs button shows from this many tabs.
+
+function find(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = find(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+// naming "title": a tab Herdr named (unnamed, or after its program) shows its agent's live
+// title without renaming it; a name the person gave stays.
+function liveLabel(tab, lead) {
+  const prog = lead?.program?.name;
+  const base = tab.named ? tab.name : prog ?? "Terminal";
+  if (!lead?.program?.agent) return base;
+  // The same test auto names use: no status glyph, path, host or bare program name.
+  const live = titleText(lead.title, lead);
+  return (tab.name === prog || !tab.named) && live && live !== prog ? live : base;
+}
+
+// Which of before/after the pointer is nearer, from a tab's own event.
+const afterMiddle = (event) => (event.local_position?.x ?? 0) > (event.bounds?.width ?? Infinity) / 2;
+
+// A before/after boundary as Herdr's one-based tab.move index; null when nothing moves.
+function tabMoveIndex(tabs, sourceID, targetID, after) {
+  const from = tabs.findIndex((tab) => tab.id === sourceID);
+  const target = tabs.findIndex((tab) => tab.id === targetID);
+  if (from < 0 || target < 0) return null;
+  const boundary = target + (after ? 1 : 0);
+  const destination = boundary - (from < boundary ? 1 : 0);
+  return destination === from ? null : destination + 1;
+}
+
+export class Bar {
+  init(_props, cx) {
+    this.settings = DEFAULT_SETTINGS;
+    cx.spawn(async (cx) => {
+      const { settings, problems } = await loadSettings("myazin-tabs", DEFAULT_SETTINGS);
+      for (const problem of problems) console.warn(`myazin-tabs mod.json settings: ${problem}`);
+      this.settings = settings;
+      this.settingsReady = true;
+      cx.notify();
+    });
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const command = await nextCommand();
+        if (command.startsWith("panel:")) this.togglePanel(command.slice(6));
+        else if (command.startsWith("focus:")) this.focusPanel(command.slice(6), cx);
+        else if (command.startsWith("list:")) this.openList(command.slice(5));
+        else if (command === "last") this.lastTab();
+        else if (command === "move-left" || command === "move-right") this.moveTab(command === "move-left" ? -1 : 1);
+      }
+    });
+    // Renames run from a timer, never in render.
+    cx.timer.every(300, () => this.nameTabs());
+    this.scroll = ScrollHandle.new();
+    try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
+    if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
+    this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
+    this.drag = null;
+    this.barHeight = BAR_HEIGHT;
+  }
+
+  // ── Wheel ────────────────────────────────────────────────────────────────
+
+  // One tab per wheel notch. A touchpad sends many small events per gesture: a short
+  // swipe switches one tab, a longer one keeps going a tab per 60 px, at most one every 100 ms.
+  wheel(e) {
+    if (!this.settings.tabs.wheel_switch) return;
+    if (e.delta_lines) {
+      if (e.delta_lines.y) this.step(e.delta_lines.y > 0 ? -1 : 1);
+      return;
+    }
+    const s = this.swipe, now = Date.now();
+    if (e.touch_phase === "started" || now - s.at > 250 || e.delta.y * s.acc < 0) Object.assign(s, { acc: 0, steps: 0 });
+    s.at = now;
+    s.acc += e.delta.y;
+    const need = s.steps ? 60 : 20;
+    if (Math.abs(s.acc) < need || now - s.last < 100) return;
+    s.acc -= Math.sign(s.acc) * need;
+    s.steps++;
+    s.last = now;
+    this.step(e.delta.y > 0 ? -1 : 1);
+  }
+
+  // The tabs the bar shows: settled ones wait behind "N away", except the shown tab, since
+  // showing a tab brings it back.
+  visibleTabs(all) {
+    return this.settings.tabs.hide_settled ? all.filter((tab) => !tab.settled || tab.active) : all;
+  }
+
+  // The shown space's tabs, the visible ones, and where the shown tab is among them.
+  visibleNow() {
+    const all = spaces().find((sp) => sp.active)?.tabs ?? [];
+    const shown = this.visibleTabs(all);
+    return { all, shown, from: shown.findIndex((tab) => tab.active) };
+  }
+
+  // The visible tab `by` places over, around the ends; tab.prev/next would step onto hidden ones.
+  step(by) {
+    const { shown, from } = this.visibleNow();
+    if (from < 0 || shown.length < 2) return;
+    run("tab.select", { id: shown[(from + by + shown.length) % shown.length].id });
+  }
+
+  // ── Side panel ───────────────────────────────────────────────────────────
+
+  // layout() read outside render lacks the panel's hidden flag, so the toggle uses what
+  // the last render saw (the same state the Files button shows).
+  togglePanel(id) {
+    const seen = this.panelSeen;
+    if (!seen?.ids.includes(id)) return;
+    if (!seen.hidden && seen.active === id) run("layout.hide", { id: "panel" });
+    else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
+  }
+
+  // Herdr hands "<mod>.focus" only to a shown copy, so the panel is shown first and the
+  // command follows once it has drawn.
+  focusPanel(id, cx) {
+    const seen = this.panelSeen;
+    if (!seen?.ids.includes(id)) return;
+    const mod = this.panelMods?.[id];
+    if (!mod) return;
+    if (!seen.hidden && seen.active === id) return run(`${mod}.focus`);
+    run("layout.select", { stack: "panel-body", child: id });
+    run("layout.show", { id: "panel" });
+    cx.timer.after(duration(this.settings.panel.focus_delay, 80), () => run(`${mod}.focus`));
+  }
+
+  // The side panel is remembered per space: switching shows that space's choice
+  // (closed if it never had one), and opening or closing it records it.
+  syncPanel(space, panel, body, enabled) {
+    if (!this.settings.panel.remember_per_space || !space || !panel) return;
+    const now = panel.hidden ? null : body?.active ?? null;
+    if (space.id !== this.space) {
+      const first = this.space === undefined;
+      this.space = space.id; this.pending = null;
+      if (!(first && !(space.id in this.panels))) {
+        const stored = this.panels[space.id] ?? null, want = enabled.includes(stored) ? stored : null;
+        if (want !== now) {
+          this.pending = { want, until: Date.now() + 1000 };
+          if (want) { run("layout.select", { stack: "panel-body", child: want }); run("layout.show", { id: "panel" }); }
+          else run("layout.hide", { id: "panel" });
+          return;
+        }
+      }
+    }
+    // Until the restore lands (or something else won), the old state isn't a choice.
+    if (this.pending) {
+      if (this.pending.want !== now && Date.now() < this.pending.until) return;
+      this.pending = null;
+    }
+    if (this.panels[space.id] === now) return;
+    this.panels[space.id] = now;
+    // Closed local spaces are forgotten; a remote one (machine/ id) may only be offline.
+    const open = new Set(spaces().map((sp) => sp.id));
+    for (const id of Object.keys(this.panels)) if (!open.has(id) && !id.includes("/")) delete this.panels[id];
+    localStorage.setItem("panels", JSON.stringify(this.panels));
+  }
+
+  // ── Dragging ─────────────────────────────────────────────────────────────
+
+  press(tab, event, cx) {
+    cx.stop_propagation();
+    if (event.click_count === 2 && this.settings.tabs.double_click_rename) {
+      this.drag = null;
+      return run("tab.rename", { id: tab.id });
+    }
+    const point = event.position ?? { x: 0, y: 0 };
+    this.drag = { id: tab.id, label: tab.name, space: spaces().find((s) => s.active)?.id, start: point, point, at: Date.now(), active: false, target: null };
+  }
+
+  // A press has to last before it drags, so a click that slips stays a click.
+  ready(drag, point) {
+    if (!this.settings.tabs.drag_reorder) return false;
+    const far = Math.hypot(point.x - drag.start.x, point.y - drag.start.y) >= DRAG_DISTANCE;
+    return far && Date.now() - drag.at >= duration(this.settings.tabs.drag_delay, 250);
+  }
+
+  hover(tab, event, cx) {
+    if (!this.drag) return;
+    const point = event.position ?? this.drag.point;
+    this.drag.point = point;
+    this.drag.active ||= this.ready(this.drag, point);
+    if (!this.drag.active) return;
+    // The bar's own on_mouse_move gets this event next and redraws.
+    this.drag.target = { id: tab.id, after: afterMiddle(event) };
+  }
+
+  release(tab, event, cx) {
+    if (!this.drag) return;
+    cx.stop_propagation();
+    this.hover(tab, event, cx);
+    this.commit(cx, tab.id);
+  }
+
+  commit(cx, clicked = null) {
+    const drag = this.drag;
+    this.drag = null;
+    if (!drag) return;
+    const space = spaces().find((s) => s.active);
+    if (space?.id === drag.space) {
+      if (drag.active && drag.target) {
+        const index = tabMoveIndex(space.tabs ?? [], drag.id, drag.target.id, drag.target.after);
+        if (index !== null) run("tab.move", { id: drag.id, index });
+        this.ignoreClickUntil = Date.now() + 300;
+      } else if (!drag.active && drag.id === clicked) run("tab.select", { id: clicked });
+    }
+    cx.notify();
+  }
+
+  cancel(cx) {
+    if (!this.drag) return;
+    this.drag = null;
+    cx.notify();
+  }
+
+  preview(t) {
+    const drag = this.drag;
+    if (!drag?.active) return null;
+    const width = Math.min(200, Math.max(90, String(drag.label).length * CHAR_WIDTH + 32));
+    const x = drag.point.x - (this.bounds?.x ?? 0);
+    // Beside the pointer, so it never covers the tab under it.
+    const left = x + width + 12 < (this.width ?? 1200) ? x + 12 : Math.max(0, x - width - 12);
+    return h_flex().id("drag-preview").absolute().left(left).top(BAR_PADDING / 2).h(TAB_HEIGHT).w(width).px(9).items_center()
+      .rounded(7).border(1).border_color(t.accent).bg(t.raised).text_color(t.foreground).opacity(0.95)
+      .child(div().min_w(0).truncate().child(drag.label));
+  }
+
+  // ── Drawing ──────────────────────────────────────────────────────────────
+
+  // ── Keys and lists ───────────────────────────────────────────────────────
+
+  // The tab shown before this one, like cd -: in another space, that space is shown first.
+  lastTab() {
+    const space = spaces().find((sp) => (sp.tabs ?? []).some((tab) => tab.id === this.previousTab));
+    if (!space) return;
+    if (!space.active) run("space.select", { id: space.id });
+    run("tab.select", { id: this.previousTab });
+  }
+
+  // The shown tab past its visible neighbour, around the ends. tab.move {by} counts hidden
+  // settled tabs too and could swap with one, which shows no change.
+  moveTab(by) {
+    const { all, shown, from } = this.visibleNow();
+    if (from < 0 || shown.length < 2) return;
+    const to = (from + by + shown.length) % shown.length;
+    const index = tabMoveIndex(all, shown[from].id, shown[to].id, to > from);
+    if (index !== null) run("tab.move", { id: shown[from].id, index });
+  }
+
+  // "all": every tab of the shown space; "away": its settled ones.
+  openList(kind) {
+    const space = spaces().find((sp) => sp.active);
+    const rows = (space?.tabs ?? []).filter((tab) => kind !== "away" || tab.settled);
+    if (!rows.length || (kind !== "all" && kind !== "away")) return;
+    openOverlay({ mod: "myazin-tabs", kind: "popup", width: 300, height: Math.min(420, 31 * rows.length + 40), props: { list: kind, space: space.id } });
+  }
+
+  closeTab(id) {
+    if (!this.settings.close.confirm) return run("tab.close", { id });
+    openOverlay({ mod: "myazin-tabs", kind: "dialog", width: 380, height: 150, props: { tab: id } });
+  }
+
+  // A button that ignores the click a drag's release can leave behind.
+  button(id, content, label, action) {
+    return IconButton({ id, content, label, onClick: (e, cx) => { if (!(Date.now() < this.ignoreClickUntil)) action(e, cx); } });
+  }
+
+  tab(c, i, space, mine, sources, active, t) {
+    const s = this.settings.tabs;
+    const name = s.naming === "title" ? liveLabel(c, mine.find((p) => p.program?.agent) ?? mine[0]) : c.name;
+    const icon = s.show_icon ? TabIcon(mine, t, sources) : null;
+    const mark = s.show_status ? StatusMark(c.status, t) : null;
+    const drag = this.drag;
+    return h_flex().id(`tab-${c.id}`).relative().h(TAB_HEIGHT).px(10).gap(7).rounded(7).items_center().flex_none().text_size(TEXT.tab)
+      // A rename or status dot on this or an earlier tab can push the active one out.
+      .when(s.overflow === "scroll" && i <= active, (el) => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
+      .border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)
+      .hover((st) => st.bg(t.hover))
+      .when(drag?.active && drag.id === c.id, (el) => el.opacity(0.35))
+      .on_mouse_down("left", (e, cx) => this.press(c, e, cx))
+      .on_mouse_move((e, cx) => this.hover(c, e, cx))
+      .on_mouse_up("left", (e, cx) => this.release(c, e, cx))
+      // Middle click closes, through the same question as × when close.confirm is on.
+      .when(s.middle_click_close, (el) => el.on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); this.cancel(cx); this.closeTab(c.id); }))
+      .on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation();
+        this.cancel(cx);
+        openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } });
+      })
+      .when(Boolean(icon), (el) => el.child(icon))
+      .child(div().max_w(s.max_width).truncate().tooltip(name).child(c.zoomed ? `${name} Z` : name))
+      .when(Boolean(mark), (el) => el.child(mark))
+      .when(s.close_button && c.active, (el) =>
+        el.child(this.button(`close-${c.id}`, Icon("close", 12), "Close tab", (_e, cx) => { this.cancel(cx); this.closeTab(c.id); })
+          .size(18).on_mouse_up("left", (_e, cx) => cx.stop_propagation())))
+      .when(drag?.active && drag.target?.id === c.id, (el) => el.child(DropLine(drag.target.after)));
+  }
+
+  // Wrapped tabs can only grow the bar through the layout. Sizes reach us scaled by zoom,
+  // layout sizes are written as at zoom 1.
+  fitHeight(height) {
+    if (height === this.barHeight) return;
+    this.barHeight = height;
+    run("layout.resize", { id: "tabs", px: height });
+  }
+
+  // Layout commands wait until the render that asked for them is over: the latest request
+  // runs once, right after it.
+  afterRender(cx, work) {
+    this.afterWork = work;
+    if (this.afterQueued) return;
+    this.afterQueued = true;
+    cx.timer.after(0, () => {
+      this.afterQueued = false;
+      const run = this.afterWork;
+      this.afterWork = null;
+      run?.();
+    });
+  }
+
+  render(cx) {
+    // Whatever woke this render may give a tab a new name; the timer plans it, never render.
+    this.namesDirty = true;
+    const t = theme();
+    const s = this.settings;
+    const wrap = s.tabs.overflow === "wrap";
+    const space = spaces().find((p) => p.active);
+    const all = space?.tabs ?? [];
+    const shown = this.visibleTabs(all);
+    const away = all.length - shown.length;
+    const byTab = panesByTab(panes());
+    const sources = iconSources();
+    const active = shown.findIndex((tab) => tab.active);
+    const current = all.find((tab) => tab.active)?.id;
+    if (current && current !== this.currentTab) { this.previousTab = this.currentTab; this.currentTab = current; }
+    const selected = shown[active]?.id;
+    if (!wrap && (selected !== this.selected || active !== this.selectedIndex)) {
+      this.selected = selected;
+      this.selectedIndex = active;
+      if (active >= 0) this.scroll.scroll_to_item(active);
+    }
+    const stop = (_e, cx) => cx.stop_propagation();
+    const root = layout(), sidebar = find(root, "sidebar"), w = window();
+    // Old saved rails and a dragged-narrow sidebar can be smaller than the window buttons.
+    const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
+      ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
+      : 10;
+    const panel = find(root, "panel"), body = find(root, "panel-body");
+    const enabled = (shared("workspace.panels") ?? ["files", "changes"]).filter((id) => s.buttons[id] !== false);
+    // The panel restore reads what this render saw; layout() outside render lacks hidden.
+    this.afterRender(cx, () => {
+      this.syncPanel(space, panel, body, enabled);
+      // Back from wrap, the bar returns to one line.
+      if (!wrap && this.settingsReady && this.barHeight !== BAR_HEIGHT) this.fitHeight(BAR_HEIGHT);
+    });
+    this.panelSeen = panel && { hidden: Boolean(panel.hidden), active: body?.active ?? null, ids: (body?.children ?? []).map((c) => c.id) };
+    this.panelMods = Object.fromEntries((body?.children ?? []).map((c) => [c.id, c.content?.mod]));
+    const panelButton = (id, label, icon) => {
+      const on = panel && !panel.hidden && body?.active === id;
+      return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
+        .text_size(TEXT.button).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
+        .hover((st) => st.bg(t.hover)).on_mouse_down("left", stop)
+        .on_click(() => this.togglePanel(id)).child(Icon(icon, 14)).child(label);
+    };
+    // Buttons that open a list get no tooltip: it would sit over the list.
+    const listButton = (kind, icon, label) => h_flex().id(`list-${kind}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
+      .text_size(TEXT.button).bg(t.chrome).text_color(t.muted).hover((st) => st.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", stop).on_click(() => this.openList(kind)).child(Icon(icon, 14)).child(label);
+    // Dropping a tab on the + puts it last.
+    const asLast = (e) => ({ ...e, local_position: { x: Infinity } });
+    const plus = this.button("tab-new", Icon("plus", 14), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))
+      .on_mouse_move((e, cx) => { if (shown.length) this.hover(shown.at(-1), asLast(e), cx); })
+      .on_mouse_up("left", (e, cx) => { if (this.drag && shown.length) this.release(shown.at(-1), asLast(e), cx); });
+    const tabs = h_flex().id("tab-scroll").flex_1().min_w(0).items_center().gap(TAB_GAP)
+      .when(wrap, (el) => el.flex_wrap().on_size_change((size) =>
+        this.fitHeight(Math.max(BAR_HEIGHT, Math.round(size.height / (settings().zoom || 1)) + BAR_PADDING))))
+      .when(!wrap, (el) => el.h_full().overflow_x_scrollbar().track_scroll(this.scroll)
+        .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } }))
+      .children(shown.map((c, i) => this.tab(c, i, space, byTab.get(c.id) ?? [], sources, active, t)))
+      // Wrapped, the + follows the last tab; scrolling, it stays outside so it never scrolls away.
+      .when(wrap && s.buttons.new_tab, (el) => el.child(plus));
+    const bar = h_flex().id("myazin-tabs-root").relative().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).bg(t.chrome).border_b(1).border_color(t.border)
+      .when(wrap, (el) => el.items_start().pt(BAR_PADDING / 2))
+      .when(!wrap, (el) => el.items_center())
+      .on_size_change((size, cx) => { if (this.width !== size.width) { this.width = size.width; cx.notify(); } })
+      .on_mouse_move((e, cx) => {
+        if (e.bounds) this.bounds = e.bounds;
+        if (!this.drag) return;
+        this.drag.point = e.position ?? this.drag.point;
+        this.drag.active ||= this.ready(this.drag, this.drag.point);
+        if (this.drag.active) cx.notify();
+      })
+      .on_mouse_up("left", (_e, cx) => this.commit(cx))
+      .on_mouse_down_out((_e, cx) => this.cancel(cx))
+      .on_hover((on, cx) => { if (!on) this.cancel(cx); })
+      .on_scroll_wheel((e) => this.wheel(e))
+      .child(tabs)
+      .when(!wrap && s.buttons.new_tab, (el) => el.child(plus))
+      .child(h_flex().h(TAB_HEIGHT).flex_none().items_center().gap(3)
+        .when(s.buttons.all_tabs && all.length >= ALL_TABS_FROM, (el) => el.child(listButton("all", "layers", String(all.length))))
+        .when(away > 0, (el) => el.child(listButton("away", "archive", `${away} away`)))
+        .when(enabled.includes("files"), (el) => el.child(panelButton("files", "Files", "file")))
+        .when(enabled.includes("changes"), (el) => el.child(panelButton("changes", "Changes", "changes")))
+        .when(Boolean(w?.buttons), (el) => el.children(this.windowButtons(w))));
+    const ghost = this.preview(t);
+    return ghost ? bar.child(ghost) : bar;
+  }
+
+  // Windows and Linux draw their own window controls.
+  windowButtons(w) {
+    const windows = w.platform === "windows";
+    return [
+      this.button("minimize", windows ? Icon("win-min", 16) : "−", "Minimize", () => run("window.minimize")),
+      this.button("maximize", windows ? Icon(w.maximized ? "win-restore" : "win-max", 16) : "□", "Maximize", () => run("window.maximize")),
+      this.button("close-window", Icon("close", 13), "Close window", () => run("window.close")),
+    ];
+  }
+}
+
+Object.assign(Bar.prototype, nameMethods);
