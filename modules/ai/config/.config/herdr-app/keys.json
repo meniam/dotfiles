@@ -104,9 +104,6 @@
     "cmd-shift-g": "myazin-tabs.focus:files:changes",
     "cmd-shift-9": "myazin-tabs.panel:files"
   },
-  "layout:better": {
-    "cmd-shift-enter": "myazin-panels.toggle"
-  },
   "mod:myazin-sentry": {
     "escape": "myazin-sentry.escape"
   }
