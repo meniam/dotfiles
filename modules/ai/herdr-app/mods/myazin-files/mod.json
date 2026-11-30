@@ -1,6 +1,6 @@
 {
   "$schema": "./mod.schema.json",
-  "version": "1.13.1",
+  "version": "2.2.3",
   "place": "none",
   "title": "Myazin's Files",
   "link_handlers": [
@@ -8,5 +8,13 @@
       "kind": "file",
       "pattern": "."
     }
-  ]
+  ],
+  "settings": {
+    "git": {
+      "dates": {
+        "commit": "weekday-relative",
+        "locale": "ru"
+      }
+    }
+  }
 }

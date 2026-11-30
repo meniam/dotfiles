@@ -1,5 +1,7 @@
-// Myazin Git: a Git sidebar, and the diff tab it opens in the centre. One
-// class plays both roles; shared("myazin-git.*") connects the copies.
+// Myazin Files' Git half (it was the myazin-git mod): a Git sidebar, and the diff tab it
+// opens in the centre. Myazin Files' main.js hands it the copies whose props ask for Git
+// (view: changes, mode: diff, a pane header, a panel key). shared("myazin-git.*") keeps its
+// old name and connects the copies.
 // The class is built from separate files, so a method used here may live in any of:
 //   git/repository.js   following the repository, the index, history, commit and amend
 //   views/sidebar.js    the tabs, options menu, file groups and commit views
@@ -11,9 +13,10 @@ import { View } from "gpui-kit";
 import { TextareaState } from "gpui-base";
 import { props, shared, setShared, nextCommand, layout, run, notify, closeOverlay, checking } from "herdr";
 import { readRadar, announce } from "./git/github.js";
-import { loadSettings, duration } from "./settings.js";
+import { loadSettings, duration } from "../settings.js";
 import { followFileIcons } from "./file-icons.js";
 import { panelCommands } from "./panel.js";
+import { claimDiffTab } from "./tabs.js";
 import { gitMethods } from "./git/repository.js";
 import { sidebarMethods } from "./views/sidebar.js";
 import { diffMethods } from "./views/diff.js";
@@ -27,6 +30,7 @@ const DEFAULT_SETTINGS = {
   refresh: { status: "10s" },
   limits: { files: 1000, diff_lines: 1500, line_length: 4000, commits_per_page: 50 },
   default: { view: "tree", diff: "inline" },
+  dates: { list: "relative", commit: "short-relative", locale: "en" },
   panel: { toggle: false },
 };
 
@@ -37,6 +41,13 @@ function savedCollapsed() {
   } catch {
     return [];
   }
+}
+
+// The Git settings live under `settings.git` of Myazin Files' mod.json. The rest of that
+// object is Files' own, so only problems inside `git` are reported here.
+async function loadGitSettings() {
+  const { settings, problems } = await loadSettings("myazin-files", { git: DEFAULT_SETTINGS });
+  return { settings: settings.git, problems: problems.filter((p) => p.startsWith("git")) };
 }
 
 class MyazinGit extends View {
@@ -57,7 +68,7 @@ class MyazinGit extends View {
     this.diffSpace = p.space;
     this.source = p.source;
     this.settings = DEFAULT_SETTINGS;
-    this.tab = localStorage.getItem("tab") === "commit" ? "commit" : "changes";
+    this.tab = ["commit", "prs"].includes(localStorage.getItem("tab")) ? localStorage.getItem("tab") : "changes";
     this.view = localStorage.getItem("view") === "flat" ? "flat" : "tree";
     this.diffLayout =
       shared("myazin-git.diff-layout") ??
@@ -76,17 +87,14 @@ class MyazinGit extends View {
 
     if (checking()) return;
     this.restoreDiffSelection(p);
-    // Myazin Tabs draws this on the diff tab.
-    setShared("mod-icons", {
-      ...(shared("mod-icons") ?? {}),
-      "myazin-git": "mods/myazin-git/icons/file.svg",
-    });
     followFileIcons(this, cx);
     cx.timer.every(CONTEXT_POLL_MS, (cx) => this.follow(cx));
     this.applySettings(cx);
-    cx.spawn(async (cx) => {
-      for (;;) this.command(await nextCommand(), cx);
-    });
+    // Inside Myazin Files' panel, its loop takes the commands and hands Git its own.
+    if (!this.hostFiles)
+      cx.spawn(async (cx) => {
+        for (;;) this.command(await nextCommand(), cx);
+      });
     this.refresh(cx);
     if (this.mode === "sidebar") this.startRadar(cx);
   }
@@ -108,6 +116,7 @@ class MyazinGit extends View {
           for (const toast of toasts) notify({ ...toast, timeout: 15000 });
           this.radar = radar;
           this.radarError = null;
+          if (this.tab === "prs" && !this.prs) this.loadPRs(cx);
         } catch (error) {
           this.radarError = String(error?.message ?? error);
         }
@@ -127,8 +136,8 @@ class MyazinGit extends View {
   runPanelKey(overlay, cx) {
     cx.spawn(async () => {
       try {
-        const { settings } = await loadSettings("myazin-git", DEFAULT_SETTINGS);
-        const commands = panelCommands(layout(), "myazin-git", settings.panel.toggle);
+        const { settings } = await loadGitSettings();
+        const commands = panelCommands(layout(), "myazin-files", settings.panel.toggle, "changes");
         if (commands) for (const [name, args] of commands) run(name, args);
         else notify({ title: "Myazin's Git isn't in this layout" });
       } finally {
@@ -168,8 +177,8 @@ class MyazinGit extends View {
   // The view and diff defaults apply only where nothing was chosen before.
   applySettings(cx) {
     cx.spawn(async (cx) => {
-      const { settings, problems } = await loadSettings("myazin-git", DEFAULT_SETTINGS);
-      for (const problem of problems) console.warn(`myazin-git mod.json settings: ${problem}`);
+      const { settings, problems } = await loadGitSettings();
+      for (const problem of problems) console.warn(`myazin-files mod.json settings: ${problem}`);
       // A limit of zero would empty the panel, so it falls back like a bad value.
       for (const key of Object.keys(settings.limits))
         if (!(settings.limits[key] > 0)) settings.limits[key] = DEFAULT_SETTINGS.limits[key];
@@ -195,7 +204,7 @@ class MyazinGit extends View {
   // `myazin-git.<command>`, for keys.
   command(command, cx) {
     if (command === "refresh") this.refreshAll(cx);
-    if (command === "changes" || command === "commit") this.setTab(command, cx);
+    if (["changes", "commit", "prs"].includes(command)) this.setTab(command, cx);
     if (command === "flat" || command === "tree") this.setView(command, cx);
     if (command === "inline" || command === "split") this.setDiffLayout(command, cx);
     if (command.startsWith("open:")) {
@@ -213,7 +222,12 @@ class MyazinGit extends View {
       cx.notify();
     }
     if (this.contextKey() !== this.context) this.refresh(cx);
+    else if (this.stale && !this.hidden()) {
+      this.stale = false;
+      this.refresh(cx);
+    }
     if (this.mode === "diff") {
+      claimDiffTab(this.diffSpace);
       this.syncSelection(cx);
       if (this.root && this.path && this.shownFull !== this.fullFile()) this.loadDiff(cx);
       this.publishHead();

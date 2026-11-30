@@ -143,7 +143,18 @@ export function colAtVisual(text, target, tabSize) {
 
 export function expandTabs(text, tabSize) {
   if (!text.includes("\t")) return text;
-  let out = "";
-  for (let i = 0; i < text.length; i++) out += text[i] === "\t" ? " ".repeat(tabSize - (out.length % tabSize)) : text[i];
-  return out;
+  // Pieces between tabs, joined once: QuickJS copies the string on every `+=`.
+  const parts = text.split("\t");
+  const out = [];
+  let length = 0;
+  for (let i = 0; i < parts.length; i++) {
+    out.push(parts[i]);
+    length += parts[i].length;
+    if (i < parts.length - 1) {
+      const n = tabSize - (length % tabSize);
+      out.push(" ".repeat(n));
+      length += n;
+    }
+  }
+  return out.join("");
 }

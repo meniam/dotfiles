@@ -90,7 +90,7 @@ export const keyMethods = {
         this.activateRow(row, cx);
         break;
       case "/":
-        this.filter.focus();
+        this.openFilter(cx);
         break;
       case ".":
         this.toggleDotfiles(cx);

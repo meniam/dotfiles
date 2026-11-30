@@ -29,12 +29,17 @@ dotfiles. Новый мод перенеси туда же и добавь сс�
   markdown есть живой режим без разметки (`editor/layout.js`, `views/live.js`);
   `vendor/lezer.js` пересобирает `modules/ai/herdr-app/build/lezer/build.sh`.
   Основа: Better Files.
-- `myazin-git` (Myazin's Git): панель Git. Вид в `props.view`: сейчас только
-  `changes` (индекс, коммит и amend, история с графом, дифф во вкладке, стэши,
-  Pull/Push/Publish, отметки Viewed, группа Pull requests с радаром и тостами;
-  shared `myazin-git.*`), в планах `prs` и `issues`. `git` и `gh` идут через PATH
-  login-shell (`git/shell.js`). В него отдаёт диффы `myazin-files`. Основа: Better
-  Changes, идеи из git-graph, git-changes, commit-review, pr-radar.
+  Git живёт в том же моде, папка `changes/` (раньше мод `myazin-git`). В панели
+  Files одна полоска вкладок: Files, Changes, Commits, PRs; копия панели держит
+  вложенный `MyazinGit` (`this.git`, `hostFiles`) и показывает половину по
+  `this.part`. Отдельный блок `{"mod":"myazin-files","props":{"view":"changes"}}` тоже
+  работает. `main.js` отдаёт копии Git (`view: changes`, `mode: diff`, `pane`,
+  `overlay` без `mode`) классу `changes/main.js`. Индекс, коммит и amend, история с графом, дифф во вкладке,
+  стэши, Pull/Push/Publish, отметки Viewed, вкладка PRs и радар с тостами; shared
+  `myazin-git.*`. Вкладку диффа от вкладок просмотра отличает учёт в
+  `changes/tabs.js`. Настройки Git в `settings.git`. `git` и `gh` идут через PATH
+  login-shell (`changes/git/shell.js`). Основа: Better Changes, идеи из git-graph,
+  git-changes, commit-review, pr-radar.
 - `myazin-icons` (Myazin's Icons): иконки Material Icon Theme для остальных модов,
   блок в раскладке не нужен. `build.py` пересобирает их из VS Code.
 - `myazin-menu` (Myazin's Menu): контекстные меню пан, вкладок и пространств,
@@ -46,6 +51,11 @@ dotfiles. Новый мод перенеси туда же и добавь сс�
 - `myazin-search` (Myazin's Search): попап поиска на `cmd-p`: вкладки, агенты (`@`),
   команды (`>`), файлы (`/`), пространства (`~`), вывод агентов (`?`), PR (`#`),
   задачи (`$`). Основа: Better Search.
+- `myazin-sentry` (Myazin's Sentry): попап Sentry на `cmd-shift-s`: нерешённые,
+  новые и мои issues, экран issue (исключение, стек, теги), смена статуса, «взять»,
+  агент на issue во вкладке с папкой проекта (`settings.folders`). Подключение из
+  профиля скилла expert-sentry (`settings.connection`), токен читает только shell.
+  Основа: shoobah/herdr-sentry.
 - `myazin-settings` (Myazin's Settings): один диалог с настройками всех модов на
   `cmd-alt-,`; значения пишет в `settings` их `mod.json`. Основа: Better Config.
 - `myazin-sidebar` (Myazin's Sidebar): левая колонка: бренд, пространства, агенты,

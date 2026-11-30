@@ -1,8 +1,14 @@
 // The mod's Git state: following the repository, changing the index, history,
 // commit and amend. The reads themselves are in git-reads.js.
-import { spaces, panes, focused, watchFolder, shared, setShared, checking, notify } from "herdr";
+import { spaces, panes, focused, watchFolder, shared, setShared, checking, notify, layout, window as appWindow } from "herdr";
+import { panelShown } from "../panel.js";
+import { diffTabIn } from "../tabs.js";
+
+// How often the open pull requests are read while their tab is closed.
+const PRS_MS = 120000;
 import { run, WRITE_TIMEOUT } from "./shell.js";
 import { markViewed, checkViewed } from "./viewed.js";
+import { readRepoPRs } from "./github.js";
 import {
   readStatus,
   readBranchAndRepo,
@@ -32,7 +38,7 @@ function activeLocation() {
   const space = spaces().find((s) => s.active);
   const tab = space?.tabs?.find((t) => t.active)?.id;
   const candidates = panes().filter((p) => p.tab === tab && p.cwd);
-  if (!candidates.length && panes().some((p) => p.tab === tab && p.mod === "myazin-git")) {
+  if (!candidates.length && tab && diffTabIn(space) === tab) {
     const source = (shared("myazin-git.diff-tabs") ?? {})[space?.id]?.source;
     if (source) return source;
   }
@@ -78,8 +84,23 @@ export const gitMethods = {
     return context === this.contextKey();
   },
 
+  // The side panel reads Git only while someone can see it: hidden in the layout, or the
+  // window minimized or covered, a refresh is only noted, and follow() runs it on return.
+  hidden() {
+    if (this.mode !== "sidebar") return false;
+    // Inside Myazin Files' panel, Git is hidden while its Files tab shows.
+    if (this.hostFiles)
+      return this.hostFiles.part !== "git" || !panelShown(layout(), "myazin-files") || appWindow()?.visible === false;
+    return !panelShown(layout(), "myazin-files", "changes") || appWindow()?.visible === false;
+  },
+
   refresh(cx) {
     if (checking() || this.loading || this.busy) return;
+    if (this.hidden()) {
+      this.stale = true;
+      return;
+    }
+    this.stale = false;
     const { cwd, on } = this.location();
     const context = this.contextKey();
     if (context !== this.context) this.startNewContext(context);
@@ -108,6 +129,10 @@ export const gitMethods = {
     this.sync = null;
     this.stashes = [];
     this.viewed = new Set();
+    this.prs = null;
+    this.prsError = null;
+    this.prsAt = 0;
+    this.prsToken = (this.prsToken ?? 0) + 1;
     this.path = null;
     this.rows = [];
     this.closed = new Set();
@@ -186,6 +211,14 @@ export const gitMethods = {
     this.branch = branch;
     this.repo = repo;
     if (this.tab === "commit") this.loadCommits(cx);
+    // With each refresh while the tab shows; otherwise every PRS_MS, so the tab
+    // appears when a pull request is opened.
+    if (
+      this.shownTab() === "prs" ||
+      (this.prs === null && !this.prsError) ||
+      Date.now() - (this.prsAt ?? 0) > PRS_MS
+    )
+      this.loadPRs(cx);
   },
 
   // Remote repositories rely on the poll: watchFolder is local only.
@@ -269,13 +302,23 @@ export const gitMethods = {
         this.reload = Date.now();
         setShared("myazin-git.reload", { root, on: on ?? null, at: this.reload });
       } catch (error) {
-        this.note = `${action === "stage" ? "Stage" : "Unstage"} failed: ${error.message}`;
+        this.failWrite(action === "stage" ? "Stage" : "Unstage", error);
       } finally {
         this.busy = false;
         this.refresh(cx);
         cx.notify();
       }
     });
+  },
+
+  // A write failed: the whole message goes above the commit field (shown on every tab),
+  // and a toast carries its gist, git's last line without the "hint:" lines.
+  failWrite(label, error) {
+    const text = String(error?.message ?? error ?? "");
+    this.note = `${label} failed: ${text}`;
+    this.noteCopied = false;
+    const lines = text.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("hint:"));
+    notify({ title: `${label} failed`, body: lines.at(-1) ?? "", level: "error", timeout: 10000 });
   },
 
   // Runs commands that change the repository, one after another, then reads it again.
@@ -297,11 +340,41 @@ export const gitMethods = {
         setShared("myazin-git.reload", { root, on: on ?? null, at: this.reload });
         if (done) notify({ title: done, level: "success", timeout: 3000 });
       } catch (error) {
-        if (this.isCurrent(context)) this.note = `${label} failed: ${error.message}`;
+        if (this.isCurrent(context)) this.failWrite(label, error);
       } finally {
         this.busy = false;
         this.operation = null;
         this.refresh(cx);
+        cx.notify();
+      }
+    });
+  },
+
+  // The repository's open pull requests, for the PRs tab (git/github.js). Read when the
+  // tab shows and with each refresh while it does; the list stays while a new one loads.
+  loadPRs(cx) {
+    if (!this.repo || this.prsLoading) {
+      if (!this.repo && this.root) this.prsError = "Not a GitHub repository";
+      return;
+    }
+    const { repo, context } = this;
+    const token = ++this.prsToken;
+    this.prsLoading = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const prs = await readRepoPRs(repo, this.radar?.me);
+        if (token !== this.prsToken || !this.isCurrent(context)) return;
+        this.prs = prs;
+        this.prsError = null;
+        this.prsAt = Date.now();
+      } catch (error) {
+        if (token === this.prsToken) {
+          this.prsError = String(error?.message ?? error);
+          this.prsAt = Date.now(); // A failing gh is retried on the same clock.
+        }
+      } finally {
+        if (token === this.prsToken) this.prsLoading = false;
         cx.notify();
       }
     });
@@ -463,7 +536,8 @@ export const gitMethods = {
       !this.message.trim() ||
       !this.root ||
       this.busy ||
-      this.loading ||
+      // Not `this.loading`: a refresh only reads (with --no-optional-locks), and
+      // greying the button for every one made it blink.
       this.conflicts ||
       this.contextKey() !== this.context
     )
@@ -523,8 +597,7 @@ export const gitMethods = {
           this.amendHead = null;
         }
       } catch (error) {
-        if (this.isCurrent(context))
-          this.note = `${amend ? "Amend" : "Commit"} failed: ${error.message}`;
+        if (this.isCurrent(context)) this.failWrite(amend ? "Amend" : "Commit", error);
       } finally {
         this.busy = false;
         this.operation = null;

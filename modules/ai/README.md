@@ -41,12 +41,12 @@ module payload, so an edit on either side is an edit in this repository.
 | `AGENTS.local.md` | The owner's notes on the setup, read by agents together with Herdr's `AGENTS.md`. |
 | `mods/AGENTS.md` | Rules for working on mods and a summary of each `myazin-*` mod. |
 | `mods/myazin-alerts/` | Agent alerts: sound, in-window alert, system notification, Dock badge; also the layout's toast mod. |
-| `mods/myazin-files/` | File tree and viewer with VS Code style Git colors; opens file paths Cmd-clicked in a terminal. |
-| `mods/myazin-git/` | Git panel: Changes view with staging, commit and amend, history, and a diff tab. Pull requests and GitHub issues views are planned. |
+| `mods/myazin-files/` | File tree and viewer with VS Code style Git colors; opens file paths Cmd-clicked in a terminal. Its `changes/` part adds Changes, Commits and PRs tabs beside Files in the same panel: staging, commit and amend, history, pull requests and a diff tab. |
 | `mods/myazin-icons/` | Material Icon Theme file icons for the other mods; `build.py` rebuilds them from VS Code. |
 | `mods/myazin-menu/` | Context menus for panes, tabs, and spaces, with space colors. |
 | `mods/myazin-panels/` | Pane header with agent details (conversation, context meter, fork, side chat, sub-agents, copy mode) and the `zoom` view for the Files or Changes panel. For an exact Pi session, link `integrations/pi.ts` into `~/.pi/agent/extensions/`. |
 | `mods/myazin-search/` | Search popup on `cmd-p` for tabs, agents, commands, files, spaces, agent output, pull requests, and issues. |
+| `mods/myazin-sentry/` | Sentry popup on `cmd-shift-s`: unresolved, new and assigned issues, an issue's exception, stack and tags, status changes, and an agent started on an issue. Connects through the expert-sentry skill's profile. |
 | `mods/myazin-settings/` | One dialog for every mod's settings, on `cmd-alt-,`. |
 | `mods/myazin-sidebar/` | Left column: brand line, spaces, agents, footer, right panel toggle. |
 | `mods/myazin-tabs/` | Tab bar with auto names, program icons, drag to reorder, Files and Changes buttons, window controls, close confirmation, and a list of all tabs. |

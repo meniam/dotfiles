@@ -14,7 +14,15 @@
 //   rows:  [{ start, end }] cell ranges, one per screen row
 export function layoutLine(text, marks = [], wrap = Infinity, tabSize = 4) {
   const xs = new Array(text.length + 1);
-  let shown = "";
+  // The text comes in pieces, joined once: QuickJS, which runs the mod, copies a string on
+  // every `+=`, and a long line done a character at a time took seconds.
+  const parts = [];
+  let length = 0;
+  let plain = -1;
+  const flush = (to) => {
+    if (plain >= 0 && to > plain) parts.push(text.slice(plain, to));
+    plain = -1;
+  };
   const src = [];
   const kinds = [];
   let m = 0;
@@ -22,15 +30,17 @@ export function layoutLine(text, marks = [], wrap = Infinity, tabSize = 4) {
   while (col <= text.length) {
     const mark = marks[m];
     if (mark && mark.from === col && mark.to > col) {
+      flush(col);
       // Inside a hidden or replaced part the cursor sits where the part starts.
-      for (let c = col; c < mark.to; c++) xs[c] = shown.length;
+      for (let c = col; c < mark.to; c++) xs[c] = length;
       // A rule runs across the row.
       const repl = mark.rule ? mark.text.repeat(Math.max(3, Math.min(Number.isFinite(wrap) ? wrap : 60, 60))) : mark.text;
       for (let i = 0; i < repl.length; i++) {
         src.push(-1);
         kinds.push(mark.kind ?? "meta");
       }
-      shown += repl;
+      parts.push(repl);
+      length += repl.length;
       col = mark.to;
       m++;
       continue;
@@ -39,22 +49,27 @@ export function layoutLine(text, marks = [], wrap = Infinity, tabSize = 4) {
       m++;
       continue;
     }
-    xs[col] = shown.length;
+    xs[col] = length;
     if (col === text.length) break;
-    if (text[col] === "\t") {
-      const n = tabSize - (shown.length % tabSize);
+    if (text.charCodeAt(col) === 9) {
+      flush(col);
+      const n = tabSize - (length % tabSize);
       for (let i = 0; i < n; i++) {
         src.push(col);
         kinds.push(null);
       }
-      shown += " ".repeat(n);
+      parts.push(" ".repeat(n));
+      length += n;
     } else {
+      if (plain < 0) plain = col;
       src.push(col);
       kinds.push(null);
-      shown += text[col];
+      length++;
     }
     col++;
   }
+  flush(Math.min(col, text.length));
+  const shown = parts.join("");
   return { shown, src, kinds, xs, rows: wrapRows(shown, wrap) };
 }
 

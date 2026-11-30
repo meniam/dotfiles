@@ -2,11 +2,13 @@
 //   the sidebar        the tree, and the box for a prompt to an agent
 //   a viewer           a file in a centre tab, which Edit turns into an editor
 //   the menu           a popup at the pointer on right-click
-// shared("myazin-files.*") connects them. The class is built from:
+// shared("myazin-files.*") connects them. Git's copies (the Changes panel, the diff tab)
+// are another class, changes/main.js, once the myazin-git mod; init below hands them over.
+// The class is built from:
 //   files/reads.js        the folder tree and Git's view of it
 //   files/file-icons.js   Myazin Icons' pictures, when it's installed
 //   files/filter.js       what the filter matches, from a list of every file
-//   actions/open.js       opening tabs, and handing a file to Myazin Git
+//   actions/open.js       opening tabs, and handing a file to the diff tab (changes/)
 //   link.js               Cmd/Ctrl-clicked paths in terminals, opened here
 //   actions/outside.js    code editors, Finder/Explorer/the file manager
 //   actions/agents.js     sending a file to an agent
@@ -16,7 +18,9 @@
 //   views/editor.js       the viewer's edit mode, over editor/core.js (edits) and
 //                         editor/language.js (Lezer's colours, vendor/lezer.js)
 // files/model.js says what the data means; views/ui.js holds every look but the token
-// colours: syntax.js colours the file view's code, and Myazin Git has the same file.
+// colours: syntax.js colours the file view's code, and changes/syntax.js is a copy.
+import { arm } from "./views/motion.js";
+import MyazinGit from "./changes/main.js";
 import { View } from "gpui-kit";
 import { InputState, ScrollHandle, TextareaState, VirtualListScrollHandle } from "gpui-base";
 import { appHome, checking, exec, nextCommand, props, setShared, shared, spaces, window } from "herdr";
@@ -51,9 +55,22 @@ let cleanupWorker = null;
 const cacheOwners = new Set();
 const cleanupProtectedOwners = new Set();
 
+// Copies that are Git's (changes/main.js, once the myazin-git mod): the Changes panel
+// (props.view "changes"), the diff tab (mode "diff"), a pane header (Herdr's props.pane) and
+// a panel key's overlay (props.overlay without a mode; Files' own menu has mode "menu").
+const PART = "myazin-files.part";
+const isGitCopy = (p) =>
+  p.view === "changes" || p.mode === "diff" || Boolean(p.pane) || Boolean(p.overlay && !p.mode);
+
 class BetterFiles extends View {
   init(given, cx) {
     const p = props() ?? given ?? {};
+    // One mod, two classes: a Git copy becomes a MyazinGit, both being Views, and runs
+    // that class's init and methods from here on.
+    if (isGitCopy(p)) {
+      Object.setPrototypeOf(this, MyazinGit.prototype);
+      return MyazinGit.prototype.init.call(this, given, cx);
+    }
     this.mode = p.mode ?? "sidebar";
     if (this.mode === "menu") {
       this.menuTarget = p.target;
@@ -122,6 +139,14 @@ class BetterFiles extends View {
     this.marks = {};
     this.editor = TextareaState.new({ placeholder: "What should it do with this?", rows: 3 });
     this.editor.on("change", (_e, cx) => cx.notify());
+    this.editor.on("focus", (_e, cx) => {
+      this.editorFocused = true;
+      cx.notify();
+    });
+    this.editor.on("blur", (_e, cx) => {
+      this.editorFocused = false;
+      cx.notify();
+    });
     this.filter = InputState.new({ placeholder: "Filter files" });
     this.filter.on("change", (_e, cx) => {
       // New words, new matches: the arrows start again from the top.
@@ -136,12 +161,24 @@ class BetterFiles extends View {
     });
     this.filter.on("blur", (_e, cx) => {
       this.filterFocused = false;
+      // With neither the keyboard nor words, the filter row hides (views/filter.js).
+      if (!this.filterText() && this.filterOpen) {
+        this.filterOpen = false;
+        this.filterClosedAt = Date.now();
+      }
       cx.notify();
     });
     this.treeScroll = ScrollHandle.new();
     this.treeFocus = cx.focus_handle();
     this.dotfiles = savedDotfiles();
     if (checkingOnly) return;
+    // The panel's Git half: a MyazinGit made by hand, sharing this copy's context. Its tabs
+    // (Changes, Commits, PRs) sit beside Files in one strip; `part` says which half shows.
+    this.part = localStorage.getItem(PART) === "git" ? "git" : "files";
+    const git = Object.create(MyazinGit.prototype);
+    git.hostFiles = this;
+    MyazinGit.prototype.init.call(git, {}, cx);
+    this.git = git;
     this.refresh(cx);
     this.findMyazinGit(cx);
     this.findNewAgents(this.on, cx);
@@ -158,8 +195,16 @@ class BetterFiles extends View {
       // "focus" gives the tree the keyboard, for a key bound to myazin-files.focus.
       for (;;) {
         const command = await nextCommand();
-        if (command === "refresh") this.refresh(cx);
-        else if (command === "focus") this.focusTree(cx);
+        if (command === "focus") {
+          this.showPart("files", cx);
+          this.focusTree(cx);
+        } else if (command === "refresh") {
+          if (this.part === "git") this.git?.command("refresh", cx);
+          else this.refresh(cx);
+        } else if (["changes", "commit", "prs"].includes(command)) {
+          this.showPart("git", cx);
+          this.git?.command(command, cx);
+        } else this.git?.command(command, cx);
       }
     });
   }
@@ -169,6 +214,7 @@ class BetterFiles extends View {
   // they're downloaded again after a day.
   async close() {
     this.closed = true;
+    this.git?.close();
     // Unsaved edits wait as a draft for the next time this file is edited.
     if (this.ed?.dirty) await this.writeDraft().catch(() => {});
     if (cleanupWorker?.owner === this) cleanupWorker = null;
@@ -310,6 +356,12 @@ class BetterFiles extends View {
   // Keeps up with the focused pane, tabs closing, and questions left by the menu.
   follow(cx) {
     this.retryCleanup(cx);
+    const space = spaces().find((s) => s.active)?.id ?? null;
+    if (space !== this.filterSpace) {
+      this.swapFilter(space, cx);
+      // Another space: the panel's content fades in (views/motion.js).
+      arm("panel-body", cx);
+    }
     if (this.stale && this.shown()) {
       this.stale = false;
       this.refresh(cx);
@@ -326,9 +378,19 @@ class BetterFiles extends View {
     this.syncCompose(cx);
   }
 
+  // Files or Git in the panel, from its tab strip.
+  showPart(part, cx) {
+    if (!this.git || this.part === part) return;
+    this.part = part;
+    localStorage.setItem(PART, part);
+    arm("panel-body", cx);
+    cx.notify();
+  }
+
   render() {
     if (this.mode === "menu") return this.menuView();
     if (this.mode === "viewer") return this.viewerView();
+    if (this.part === "git" && this.git) return this.git.render();
     return this.sidebarView();
   }
 }

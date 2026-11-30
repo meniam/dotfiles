@@ -1,6 +1,6 @@
 // The header row above each pane, as Herdr's own `pane` mod draws it, with one
 // addition: a Myazin Git diff shows the file instead of the mod's name.
-// A layout turns it on with { "header": { "content": { "mod": "myazin-git" } } }.
+// A layout turns it on with { "header": { "content": { "mod": "myazin-files" } } }.
 import { div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, theme, home, shared } from "herdr";
@@ -30,7 +30,7 @@ export const paneHeaderMethods = {
         cx.stop_propagation();
         run(command, args);
       })
-      .child(svg(`mods/myazin-git/icons/${icon}.svg`).size(14));
+      .child(svg(`mods/myazin-files/changes/icons/${icon}.svg`).size(14));
   },
 
   renderPaneHeader() {
@@ -114,7 +114,7 @@ export const paneHeaderMethods = {
       .when(p.status === "done", (el) => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
       .when(Boolean(this.hovered), (el) =>
         el
-          .when(p.mod === "myazin-git", (el) => el.child(this.FullFileButton()))
+          .when(p.mod === "myazin-files", (el) => el.child(this.FullFileButton()))
           .child(
             this.paneButton(t, `ph-r-${pane}`, "split-right", "pane.split", {
               direction: "right",

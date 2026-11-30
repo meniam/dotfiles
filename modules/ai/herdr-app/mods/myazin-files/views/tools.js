@@ -1,6 +1,5 @@
-// The tree's tools, beside the filter: dotfiles and collapse all.
+// The tree's tools, in the panel's "⋯" menu (views/tree.js folderMenu): dotfiles and collapse all.
 import { foldersTo } from "../files/filter.js";
-import { IconButton } from "./ui.js";
 
 const DOTFILES = "myazin-files.dotfiles";
 
@@ -33,26 +32,5 @@ export const toolMethods = {
     this.allocateEntries();
     if (this.cursor?.includes("/")) this.cursor = foldersTo(this.cursor, false)[0];
     cx.notify();
-  },
-
-  toolButtons() {
-    const filtering = Boolean(this.filterText());
-    return [
-      IconButton({
-        id: "files-tool-dotfiles",
-        icon: this.dotfiles ? "eye" : "eye-off",
-        label: this.dotfiles ? "Hide dotfiles" : "Show dotfiles",
-        small: true,
-        onClick: (cx) => this.toggleDotfiles(cx),
-      }),
-      IconButton({
-        id: "files-tool-collapse",
-        icon: "chevrons-down-up",
-        label: "Collapse all",
-        small: true,
-        disabled: filtering || this.folders.size === 0,
-        onClick: (cx) => this.collapseAll(cx),
-      }),
-    ];
   },
 };

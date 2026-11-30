@@ -7,8 +7,7 @@ dependencies, and profiles for common machine roles.
 Machine-specific values and secrets are intentionally excluded.
 
 ## Features
-
-- Interactive or explicit module selection
+- Interactive or explicit module selection 
 - Dependency resolution with cycle and unknown-module checks
 - Profiles for macOS, Linux, language toolchains, and container environments
 - Homebrew bootstrap, formula, and cask manifests on macOS

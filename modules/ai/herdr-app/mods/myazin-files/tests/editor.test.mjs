@@ -275,7 +275,7 @@ const marksFor = (text) => {
   const syntax = new Syntax(parserFor("markdown"));
   syntax.edit([], core.doc.input());
   syntax.ensure(core.doc.length, 1000);
-  return { core, marks: syntax.markdownMarks(core.doc) };
+  return { core, syntax, marks: syntax.markdownMarks(core.doc), info: syntax.markdown(core.doc).info };
 };
 
 test("live markdown hides the markup", () => {
@@ -332,4 +332,62 @@ test("a table's columns fit what shows: code and links lose their markup", () =>
   assert.equal(shown(0), "│ Module │ Purpose     │");
   assert.equal(shown(1), "├────────┼─────────────┤");
   assert.equal(shown(2), "│ ai     │ Claude docs │");
+});
+
+test("`@path`, as CLAUDE.md includes a file, is a link outside code", () => {
+  const core = new EditorCore("Read @AGENTS.md now.\n@~/.agents/AGENTS.md\n`@code.md` and @someone\n");
+  const syntax = new Syntax(parserFor("markdown"));
+  syntax.edit([], core.doc.input());
+  syntax.ensure(core.doc.length, 1000);
+  const links = (i) =>
+    syntax.lineRuns(core.doc, 0, 2)[i].filter((r) => r.kind === "link").map((r) => core.doc.line(i).slice(r.from, r.to));
+  assert.deepEqual(links(0), ["@AGENTS.md"]);
+  assert.deepEqual(links(1), ["@~/.agents/AGENTS.md"]);
+  assert.deepEqual(links(2), []);
+  assert.equal(syntax.linkAt(core.doc, 7), "AGENTS.md");
+  assert.equal(syntax.linkAt(core.doc, core.doc.lineStart(1) + 3), "~/.agents/AGENTS.md");
+});
+
+test("frontmatter is a YAML block, not a rule and a heading", () => {
+  const { core, marks, info } = marksFor("---\nname: x\ndescription: y\n---\n\nText\n");
+  const shown = (i) => layoutLine(core.doc.line(i), marks.get(i) ?? [], Infinity).shown;
+  assert.equal(shown(0), "");
+  assert.equal(shown(3), "");
+  assert.equal(info.get(1).heading, undefined);
+  assert.ok(info.get(1).front && info.get(2).code);
+  // A lone `---` at the top, with nothing closing it, stays a rule.
+  assert.equal(marksFor("---\nText\n").info.get(0)?.front, undefined);
+});
+
+test("Obsidian's callouts, wiki links and footnotes", () => {
+  const text = "> [!warning] Careful\n> body\n\nSee [[Note#H|shown]] and [^1].\n\n[^1]: The note.\n<!-- c -->\n";
+  const { core, marks, info, syntax } = marksFor(text);
+  const shown = (i) => layoutLine(core.doc.line(i), marks.get(i) ?? [], Infinity).shown;
+  assert.equal(shown(0), "  Careful");
+  assert.equal(shown(1), "body");
+  assert.deepEqual(info.get(0).callout, { color: "yellow", icon: "triangle-alert", head: true, fold: "", last: 1 });
+  assert.ok(info.get(1).callout.end);
+  assert.equal(shown(3), "See shown and ¹.");
+  assert.equal(shown(5), "¹ The note.");
+  assert.ok(info.get(6).bare);
+  assert.equal(syntax.linkAt(core.doc, text.indexOf("shown")), "wiki:Note#H");
+  assert.equal(syntax.linkAt(core.doc, text.indexOf("[^1]")), "footnote:1");
+  assert.equal(syntax.footnoteAt(core.doc, "1"), text.indexOf("[^1]:"));
+  assert.equal(syntax.footnoteAt(core.doc, "1", true), text.indexOf("[^1]"));
+});
+
+test("a footnote goes on over indented lines; a callout knows its fold", () => {
+  const { core, marks, info } = marksFor("> [!note]- Folded\n> body\n\n[^1]: First\n    goes on\n\n    second\n\nEnd\n");
+  const shown = (i) => layoutLine(core.doc.line(i), marks.get(i) ?? [], Infinity).shown;
+  assert.deepEqual(info.get(0).callout, { color: "blue", icon: "pencil", head: true, fold: "-", last: 1 });
+  assert.equal(info.get(1).callout.of, 0);
+  assert.equal(info.get(3).join, 4);
+  assert.equal(shown(6), "second");
+  assert.equal(shown(8), "End");
+});
+
+test("Obsidian's picture embeds are pictures; a note embed isn't", async () => {
+  const { imageLine } = await import("../files/model.js");
+  assert.deepEqual(imageLine("![[cat.png|300]]", new Map(), "/n").items, [{ alt: "", path: "/n/cat.png", href: null, width: 300, height: undefined }]);
+  assert.equal(imageLine("![[Note]]", new Map(), "/n"), null);
 });

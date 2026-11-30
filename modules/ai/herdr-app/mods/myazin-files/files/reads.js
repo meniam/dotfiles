@@ -1,5 +1,6 @@
 // Tree behavior follows Herdr 0.1.16's Files mod, with Myazin Files'
 // centre-tab location, filter, per-folder settings, and refillable row limit.
+import { arm } from "../views/motion.js";
 import { spaces, panes, focused, exec, watchFolder, window, layout } from "herdr";
 import { PER_FOLDER, TOTAL_ROWS, parseStatus, sortEntries } from "./model.js";
 import { pickIndex, pickListing } from "./shell.js";
@@ -389,6 +390,8 @@ export const readMethods = {
       cx.spawn(async (cx) => {
         try {
           await this.loadFolder(path, root, on, context);
+          // Its rows fade in once they're there (views/motion.js).
+          arm(`open:${path}`, cx);
         } catch (e) {
           if (this.current(context)) this.treeError = e.message ?? String(e);
         }

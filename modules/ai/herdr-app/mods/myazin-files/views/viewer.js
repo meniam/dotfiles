@@ -1,8 +1,9 @@
 // A file in the centre pane, read-only, following the file as it changes on disk. Editing
 // belongs in the code editor it can open.
+import { diffTabs } from "../changes/tabs.js";
 import { div, image } from "gpui-kit";
 import { h_flex, v_flex, Editor, EditorState, Scrollbar, v_virtual_list } from "gpui-base";
-import { appHome, exec, focused, layout, panes, readTextFile, settings, setShared, shared, theme, window } from "herdr";
+import { appHome, exec, focused, home, layout, panes, readTextFile, settings, setShared, shared, theme, window } from "herdr";
 import {
   baseName,
   buildRows,
@@ -10,6 +11,8 @@ import {
   hunkKey,
   isImage,
   isMarkdown,
+  headingAnchor,
+  headingLine,
   REFERENCE,
   languageOf,
   markdownBlocks,
@@ -21,7 +24,8 @@ import {
 import { WHOLE_FILE_LINES, fenceLanguage, languageOf as lexerLanguage, syntaxColors, tokenizeLine } from "../syntax.js";
 import { JUMP, viewerEntries } from "../actions/open.js";
 import { BUSY, pickCopyImage, pickFetchImage, pickRm } from "../files/shell.js";
-import { editorId, foundEditors } from "../actions/outside.js";
+import { editorId, foundEditors, foundMicro } from "../actions/outside.js";
+import { LIVE_MAX_CHARS } from "./live.js";
 import { fileIcon, isLight } from "../files/file-icons.js";
 import { GUTTER_COLORS, TEXT, FileIcon, IconButton, Markdown, Message, MenuButton, TextButton, codeFont, codeSize } from "./ui.js";
 
@@ -71,6 +75,8 @@ export const viewerMethods = {
     const space = entry?.space ?? this.viewerSpace;
     const tab = focused()?.tab;
     if (!tab || !panes().some((p) => p.tab === tab && p.mod === "myazin-files")) return;
+    // Since Git joined this mod, the diff tab is one of its tabs too, and isn't a viewer's.
+    if (diffTabs().has(tab)) return;
     // Focus can sit in another space while this tab opens; that space's tab isn't this one.
     if ((where.get(tab) ?? space) !== space) return;
     const rest = Object.entries(viewerEntries()).filter(([id]) => id !== this.viewerId).map(([, other]) => other);
@@ -257,7 +263,7 @@ export const viewerMethods = {
   headerShowsTitle() {
     const find = (node) =>
       node?.content?.pane?.header?.content?.mod ?? (node?.children ?? []).map(find).find(Boolean);
-    return find(layout()) === "myazin-git";
+    return find(layout()) === "myazin-files";
   },
 
   // The file as rows, the way Myazin Git draws a diff. Herdr's editor can't mark a line,
@@ -323,7 +329,9 @@ export const viewerMethods = {
 
   // Split once per version of the file: rows are drawn on every scroll.
   fileLines() {
-    if (this.linesOf !== this.text) {
+    // `!this.lines` too: before the first read `linesOf` and `text` are both undefined, and
+    // equal, so nothing was made yet.
+    if (this.linesOf !== this.text || !this.lines) {
       this.linesOf = this.text;
       this.lines = fileLinesOf(this.text ?? "");
     }
@@ -548,7 +556,8 @@ export const viewerMethods = {
   showsPreview() {
     if (!this.file || !isMarkdown(this.file.path) || this.ed) return false;
     const view = this.markdownView();
-    return view === "rich" || (view === "preview" && (Boolean(this.file.on) || this.editable === false));
+    // Too big for the live preview (views/live.js LIVE_MAX_CHARS): Rich shows it.
+    return view === "rich" || (view === "preview" && (this.editable === false || (this.text ?? "").length > LIVE_MAX_CHARS));
   },
 
   // Preview is opening the file in the editor: nothing to show for a moment.
@@ -633,6 +642,8 @@ export const viewerMethods = {
   // and `#anchor` scrolls to the heading it names. Other schemes do nothing.
   followLink(url, cx) {
     if (/^https?:\/\//i.test(url)) return cx.open_url(url);
+    // A bare e-mail address, as GitHub's markdown links one.
+    if (/^[^\s/@]+@[^\s/@]+\.[a-z]{2,}$/i.test(url)) return cx.open_url(`mailto:${url}`);
     if (url.startsWith("#")) {
       let anchor = url.slice(1);
       try {
@@ -646,10 +657,40 @@ export const viewerMethods = {
       return;
     }
     const file = this.file;
+    if (url.startsWith("wiki:")) return this.followWiki(url.slice(5), cx);
+    // `~/` is the home folder, as in a CLAUDE.md's `@~/.agents/AGENTS.md`.
+    if (url === "~" || url.startsWith("~/")) url = `${home()}${url.slice(1)}`;
     const path = resolvePath(parentOf(file.path), url);
     if (!path || path === file.path) return;
     const root = path.startsWith(`${file.root}/`) ? file.root : parentOf(path);
     this.openFile({ path, root, on: file.on ?? null }, cx);
+  },
+
+  // `[[Note]]`, as Obsidian finds it: `Note.md` beside this file, else the first by that name
+  // anywhere under the file's root, hidden folders skipped. `#Heading` after it scrolls there.
+  followWiki(target, cx) {
+    const file = this.file;
+    let name = target.split("#")[0].trim();
+    const heading = target.includes("#") ? target.slice(target.indexOf("#") + 1).trim() : "";
+    // `[[#Heading]]`: a heading in this note.
+    if (!name) return heading && this.ed ? this.liveFollow(`#${headingAnchor(heading)}`, cx) : undefined;
+    if (!/\.[A-Za-z0-9]+$/.test(name)) name += ".md";
+    const near = resolvePath(parentOf(file.path), name);
+    const base = name.split("/").pop();
+    const script = 'if [ -e "$1" ]; then printf %s "$1"; else find "$2" -path "*/.*" -prune -o -name "$3" -type f -print 2>/dev/null | head -n 1; fi';
+    cx.spawn(async (cx) => {
+      const found = await exec("/bin/sh", ["-c", script, "wiki", near, file.root, base], { on: file.on }).catch(() => null);
+      const path = found?.stdout.trim();
+      if (!path) return this.flash(`${target}: no such note.`, cx);
+      if (this.file !== file) return;
+      if (heading) {
+        const text = path === file.path ? null : await readTextFile(path, { on: file.on }).catch(() => null);
+        if (path === file.path) return this.ed ? this.liveFollow(`#${headingAnchor(heading)}`, cx) : undefined;
+        const line = text ? headingLine(text, heading) : 0;
+        if (line) setShared(JUMP, { path, line, at: Date.now() });
+      }
+      this.openFile({ path, root: path.startsWith(`${file.root}/`) ? file.root : parentOf(path), on: file.on ?? null }, cx);
+    });
   },
 
   // One picture. In a row (`small`), one that's loading or missing shows its name in small
@@ -951,7 +992,9 @@ export const viewerMethods = {
   viewerActions() {
     const file = this.file;
     const preview = this.viewerEntry()?.preview;
-    const editors = file?.on ? [] : foundEditors();
+    // Typora and Micro are for markdown only.
+    const md = Boolean(file && isMarkdown(file.path));
+    const editors = file?.on ? [] : [...foundEditors().filter((e) => !e.markdown || md), ...(md && foundMicro() ? [{ name: "Micro", micro: true }] : [])];
     const markdown = Boolean(file && isMarkdown(file.path)) && (!this.ed || this.edReadOnly);
     const previewing = this.showsPreview();
     const view = this.markdownView();
@@ -1011,8 +1054,9 @@ export const viewerMethods = {
             accessibilityLabel: "Open in an editor",
             width: 200,
             trigger: MenuButton({ id: "viewer-open-in-trigger", label: "Open in" }),
-            choices: editors.map((e) => ({ id: editorId(e), label: e.name })),
+            choices: editors.map((e) => ({ id: e.micro ? "micro" : editorId(e), icon: "code", label: e.name })),
             onChoose: (id) => {
+              if (id === "micro") return this.openInMicro(file.path, this.viewerEntry()?.space ?? this.viewerSpace);
               this.openInEditor(editors.find((e) => editorId(e) === id), file.path);
             },
           }),

@@ -152,16 +152,6 @@
                       "content": {
                         "mod": "myazin-files"
                       }
-                    },
-                    {
-                      "id": "changes",
-                      "type": "block",
-                      "content": {
-                        "mod": "myazin-git",
-                        "props": {
-                          "view": "changes"
-                        }
-                      }
                     }
                   ],
                   "active": "files"

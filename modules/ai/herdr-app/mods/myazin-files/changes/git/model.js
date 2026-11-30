@@ -73,20 +73,27 @@ export function changedFiles(status, numstats) {
 }
 
 /** Build directory-first display rows, omitting descendants of closed folders. */
-export function fileTree(files, closed = new Set()) {
+// `stats(file)` -> { add, del } gives each folder the sum of the files under it;
+// `tint(file)` -> colour or null gives it the colour of the first file inside that has one.
+export function fileTree(files, closed = new Set(), stats = () => null, tint = () => null) {
   const root = { dirs: new Map(), files: [] };
   for (const file of files) {
     const parts = file.path.split("/");
     parts.pop(); // The final component is the filename, not a directory.
     let node = root;
     let path = "";
+    const own = stats(file);
+    const color = tint(file);
 
     for (const part of parts) {
       path = path ? `${path}/${part}` : part;
       if (!node.dirs.has(part)) {
-        node.dirs.set(part, { path, dirs: new Map(), files: [] });
+        node.dirs.set(part, { path, dirs: new Map(), files: [], add: 0, del: 0, color: null });
       }
       node = node.dirs.get(part);
+      node.add += own?.add || 0;
+      node.del += own?.del || 0;
+      node.color ??= color;
     }
     node.files.push(file);
   }
@@ -95,7 +102,7 @@ export function fileTree(files, closed = new Set()) {
   function walk(node, depth) {
     const directories = [...node.dirs].sort(([a], [b]) => a.localeCompare(b));
     for (const [name, directory] of directories) {
-      rows.push({ kind: "folder", name, path: directory.path, depth });
+      rows.push({ kind: "folder", name, path: directory.path, depth, add: directory.add, del: directory.del, color: directory.color });
       if (!closed.has(directory.path)) walk(directory, depth + 1);
     }
     for (const file of node.files) {
@@ -337,7 +344,32 @@ export function commitFiles(numstat, nameStatus) {
     });
 }
 
-export function timeAgo(at, now = Date.now() / 1000) {
+// Date words per language. Herdr's JavaScript has no Intl, so they are written out;
+// a language is added here and in the `dates.locale` enum of mod.schema.json.
+const LOCALES = {
+  en: {
+    months: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+    monthsLong: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+    days: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+    daysLong: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
+    units: { y: "y", mo: "mo", w: "w", d: "d", h: "h", m: "m" },
+    ago: (n, unit) => `${n}${unit} ago`,
+    now: "just now",
+  },
+  ru: {
+    months: ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"],
+    monthsLong: ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"],
+    days: ["вс", "пн", "вт", "ср", "чт", "пт", "сб"],
+    daysLong: ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"],
+    units: { y: "г.", mo: "мес.", w: "нед.", d: "дн.", h: "ч", m: "мин" },
+    ago: (n, unit) => `${n} ${unit} назад`,
+    now: "только что",
+  },
+};
+const words = (locale) => LOCALES[locale] ?? LOCALES.en;
+
+export function timeAgo(at, now = Date.now() / 1000, locale = "en") {
+  const w = words(locale);
   const seconds = Math.max(0, now - at);
   for (const [unit, size] of [
     ["y", 31536000],
@@ -347,8 +379,50 @@ export function timeAgo(at, now = Date.now() / 1000) {
     ["h", 3600],
     ["m", 60],
   ])
-    if (seconds >= size) return `${Math.floor(seconds / size)}${unit} ago`;
-  return "just now";
+    if (seconds >= size) return w.ago(Math.floor(seconds / size), w.units[unit]);
+  return w.now;
+}
+
+// A commit body as paragraphs: git wraps lines at about 72 columns, which a wide panel
+// would show as a narrow column. Lines of a paragraph are joined; blank lines, list items
+// ("- ", "* ", "1. "), indented lines and trailers ("Key: value") keep their own line.
+export function unwrapBody(body) {
+  const keeps = (line) => /^\s/.test(line) || /^([-*+]|\d+[.)])\s/.test(line) || /^[\w-]+: \S/.test(line);
+  const out = [];
+  for (const line of body.split("\n")) {
+    const last = out.length - 1;
+    if (line.trim() && last >= 0 && out[last].trim() && !keeps(line) && !/^\s{4}/.test(out[last]))
+      out[last] = `${out[last].trimEnd()} ${line.trim()}`;
+    else out.push(line);
+  }
+  return out.join("\n");
+}
+
+const pad = (n) => String(n).padStart(2, "0");
+
+// A date in one of the styles the `dates` settings offer (mod.schema.json), in the
+// words of `locale`. Short styles leave out this year's year.
+export function formatDate(at, style, locale = "en", now = new Date()) {
+  const w = words(locale);
+  const d = new Date(at * 1000);
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const year = d.getFullYear() === now.getFullYear() ? "" : ` ${d.getFullYear()}`;
+  const short = `${d.getDate()} ${w.months[d.getMonth()]}${year}, ${time}`;
+  const weekday = `${d.getDate()} ${w.months[d.getMonth()]}${year}, ${w.days[d.getDay()]} · ${time}`;
+  const iso = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`;
+  const long = `${w.daysLong[d.getDay()]}, ${d.getDate()} ${w.monthsLong[d.getMonth()]} ${d.getFullYear()}, ${time}`;
+  const ago = timeAgo(at, now.getTime() / 1000, locale);
+  const styles = {
+    relative: ago,
+    short,
+    "short-relative": `${short} · ${ago}`,
+    weekday,
+    "weekday-relative": `${weekday} · ${ago}`,
+    iso,
+    "iso-relative": `${iso} · ${ago}`,
+    long,
+  };
+  return styles[style] ?? styles["short-relative"];
 }
 
 // "owner/repo" for a GitHub remote URL (https, git@, or ssh), else null.

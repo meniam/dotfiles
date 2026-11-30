@@ -1,4 +1,5 @@
 // The diff: opening a file in the centre tab, reading it, and drawing it.
+import { diffTabIn } from "../tabs.js";
 import { div } from "gpui-kit";
 import { h_flex, Scrollbar, v_virtual_list } from "gpui-base";
 import { spaces, panes, readTextFile, theme, shared, setShared, run, layout } from "herdr";
@@ -40,8 +41,7 @@ export const diffMethods = {
   // ── Opening a file in the centre ──────────────────────────────────────────
 
   diffTab(space = this.diffSpace) {
-    const ids = new Set((spaces().find((s) => s.id === space)?.tabs ?? []).map((t) => t.id));
-    return panes().find((p) => p.mod === "myazin-git" && ids.has(p.tab))?.tab;
+    return diffTabIn(space);
   },
 
   pick(file, scope, cx) {
@@ -87,7 +87,7 @@ export const diffMethods = {
       run("tab.new", {
         space: space.id,
         name,
-        mod: "myazin-git",
+        mod: "myazin-files",
         props: { mode: "diff", space: space.id, source, selection: selected },
       });
     }
@@ -314,7 +314,7 @@ export const diffMethods = {
       title,
       detail: [parts.join("/"), scope].filter(Boolean).join(" · "),
       // color: a full-colour picture, which the pane header draws untinted.
-      ...(picture ? { icon: picture, color: true } : { icon: "mods/myazin-git/icons/file.svg" }),
+      ...(picture ? { icon: picture, color: true } : { icon: "mods/myazin-files/changes/icons/file.svg" }),
       add: file?.add ?? 0,
       del: file?.del ?? 0,
     };
@@ -322,7 +322,7 @@ export const diffMethods = {
 
   // Shown in the pane's own header when the layout uses ours, so there's one row.
   publishHead() {
-    const pane = panes().find((p) => p.mod === "myazin-git" && p.tab === this.diffTab())?.pane;
+    const pane = panes().find((p) => p.mod === "myazin-files" && p.tab === this.diffTab())?.pane;
     if (!pane) return;
     const head = this.head();
     const heads = shared("pane-heads") ?? {};
@@ -333,7 +333,7 @@ export const diffMethods = {
   layoutUsesOurHeader() {
     const find = (node) =>
       node?.content?.pane?.header?.content?.mod ?? (node?.children ?? []).map(find).find(Boolean);
-    return find(layout()) === "myazin-git";
+    return find(layout()) === "myazin-files";
   },
 
   renderDiff() {

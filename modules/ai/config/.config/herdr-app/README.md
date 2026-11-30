@@ -69,6 +69,7 @@ records the source, what changed since, and how to update.
 | `myazin-menu` | Context menus for panes, tabs and spaces; picks a space's color. |
 | `myazin-panels` | The pane header: program icon, name, folder, branch, agent status and buttons. For an agent it adds the conversation name, a context meter, sub-agents, fork, side chat, brief and copy mode. Its `zoom` view widens the Files or Changes panel. |
 | `myazin-search` | Search popup for tabs, agents, commands, files, spaces, agent output, pull requests and issues. |
+| `myazin-sentry` | Sentry popup: unresolved, new and assigned issues, an issue's exception, stack and tags; resolve, archive or take it; one key starts an agent on it in its project's folder. The server, organization and token come from a profile in `~/.config/expert-sentry/config.json`. |
 | `myazin-settings` | One dialog for the settings of every mod. Writes the values into each mod's `mod.json`. |
 | `myazin-sidebar` | The left column: brand line, spaces, agents, footer, right panel toggle. |
 | `myazin-tabs` | Tab bar with auto names, program icons, drag to reorder, Files and Changes buttons and window buttons. Also the close confirmation and a list of all tabs. |
@@ -117,6 +118,7 @@ The bindings that differ from a plain terminal app. The full list is in
 | `cmd-p` | Search |
 | `cmd-shift-p` | Herdr's command palette |
 | `cmd-shift-a` | List of all tabs |
+| `cmd-shift-s` | Sentry issues |
 
 ### Tabs, panes, spaces
 

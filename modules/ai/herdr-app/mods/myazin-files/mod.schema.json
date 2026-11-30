@@ -158,6 +158,187 @@
               ]
             }
           }
+        },
+        "git": {
+          "type": "object",
+          "title": "Git",
+          "description": "The Changes panel and its diff tab.",
+          "additionalProperties": false,
+          "properties": {
+            "refresh": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "status": {
+                  "title": "Git refresh",
+                  "description": "How often Git is read for changes.",
+                  "type": [
+                    "string",
+                    "integer"
+                  ],
+                  "format": "duration",
+                  "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m|h)\\s*$",
+                  "default": "10s"
+                }
+              }
+            },
+            "limits": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "files": {
+                  "title": "Files shown",
+                  "description": "The most files a list shows.",
+                  "type": "integer",
+                  "minimum": 1,
+                  "x-step": 100,
+                  "default": 1000
+                },
+                "diff_lines": {
+                  "title": "Diff lines",
+                  "description": "The most lines a diff shows, Full file included.",
+                  "type": "integer",
+                  "minimum": 1,
+                  "x-step": 100,
+                  "default": 1500
+                },
+                "line_length": {
+                  "title": "Line length",
+                  "description": "Longer lines in a diff are cut here.",
+                  "type": "integer",
+                  "minimum": 1,
+                  "x-step": 500,
+                  "default": 4000
+                },
+                "commits_per_page": {
+                  "title": "Commits per page",
+                  "description": "How many commits load at a time.",
+                  "type": "integer",
+                  "minimum": 1,
+                  "x-step": 10,
+                  "default": 50
+                }
+              }
+            },
+            "default": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "view": {
+                  "title": "File list",
+                  "description": "How file lists start, until you choose in the ⋮ menu.",
+                  "type": "string",
+                  "enum": [
+                    "tree",
+                    "flat"
+                  ],
+                  "x-labels": {
+                    "tree": "Tree",
+                    "flat": "Flat"
+                  },
+                  "default": "tree"
+                },
+                "diff": {
+                  "title": "Diff",
+                  "description": "How diffs start, until you choose in the ⋮ menu.",
+                  "type": "string",
+                  "enum": [
+                    "inline",
+                    "split"
+                  ],
+                  "x-labels": {
+                    "inline": "Inline",
+                    "split": "Side by side"
+                  },
+                  "default": "inline"
+                }
+              }
+            },
+            "dates": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "list": {
+                  "title": "Dates in history",
+                  "description": "How a commit's date reads in the Commits list.",
+                  "type": "string",
+                  "enum": [
+                    "relative",
+                    "short",
+                    "short-relative",
+                    "weekday",
+                    "weekday-relative",
+                    "iso",
+                    "iso-relative",
+                    "long"
+                  ],
+                  "x-labels": {
+                    "relative": "1d ago",
+                    "short": "29 Nov, 20:14",
+                    "short-relative": "29 Nov, 20:14 · 1d ago",
+                    "weekday": "29 Nov, Sun · 20:14",
+                    "weekday-relative": "29 Nov, Sun · 20:14 · 1d ago",
+                    "iso": "2026-11-29 20:14",
+                    "iso-relative": "2026-11-29 20:14 · 1d ago",
+                    "long": "Sunday, 29 November 2026, 20:14"
+                  },
+                  "default": "relative"
+                },
+                "commit": {
+                  "title": "Date of an open commit",
+                  "description": "How the date reads above an open commit's message.",
+                  "type": "string",
+                  "enum": [
+                    "relative",
+                    "short",
+                    "short-relative",
+                    "weekday",
+                    "weekday-relative",
+                    "iso",
+                    "iso-relative",
+                    "long"
+                  ],
+                  "x-labels": {
+                    "relative": "1d ago",
+                    "short": "29 Nov, 20:14",
+                    "short-relative": "29 Nov, 20:14 · 1d ago",
+                    "weekday": "29 Nov, Sun · 20:14",
+                    "weekday-relative": "29 Nov, Sun · 20:14 · 1d ago",
+                    "iso": "2026-11-29 20:14",
+                    "iso-relative": "2026-11-29 20:14 · 1d ago",
+                    "long": "Sunday, 29 November 2026, 20:14"
+                  },
+                  "default": "short-relative"
+                },
+                "locale": {
+                  "title": "Date language",
+                  "description": "The language of month and weekday names and of \"ago\".",
+                  "type": "string",
+                  "enum": [
+                    "en",
+                    "ru"
+                  ],
+                  "x-labels": {
+                    "en": "English",
+                    "ru": "Русский"
+                  },
+                  "default": "en"
+                }
+              }
+            },
+            "panel": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "toggle": {
+                  "title": "Key closes the panel",
+                  "description": "Lets the panel key close an open panel, instead of leaving it alone.",
+                  "type": "boolean",
+                  "default": false
+                }
+              }
+            }
+          }
         }
       }
     },

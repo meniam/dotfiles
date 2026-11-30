@@ -15,6 +15,44 @@ export const filterMethods = {
     cx.notify();
   },
 
+  // The filter row hides until the header's search button or "/" asks for it, and goes
+  // again from the same button, Escape on an empty field, or losing the keyboard while empty.
+  filterShown() {
+    return Boolean(this.filterOpen || this.filterText());
+  },
+
+  // One panel serves every space, so each space keeps its own filter: on a switch, the
+  // words and whether the row was open are stored for the space left and restored for the
+  // one arrived at (empty and closed the first time). Kept while Herdr runs.
+  swapFilter(space, cx) {
+    this.filterBySpace ??= new Map();
+    if (this.filterSpace !== undefined)
+      this.filterBySpace.set(this.filterSpace, { text: this.filter.value(), open: Boolean(this.filterOpen) });
+    const saved = this.filterBySpace.get(space);
+    this.filterSpace = space;
+    this.filterOpen = saved?.open ?? false;
+    const text = saved?.text ?? "";
+    if (text !== this.filter.value()) this.filter.set_value(text);
+    cx.notify();
+  },
+
+  openFilter(cx) {
+    this.filterOpen = true;
+    cx.notify();
+    // The field exists from the next frame on.
+    cx.timer.after(16, (cx) => {
+      this.filter.focus();
+      cx.notify();
+    });
+  },
+
+  closeFilter(cx) {
+    this.filterOpen = false;
+    this.filter.set_value("");
+    this.treeFocus.focus();
+    cx.notify();
+  },
+
   // Worked out again only when the words, the list of files or the dotfiles choice change,
   // not on every redraw.
   matches() {
@@ -44,6 +82,7 @@ export const filterMethods = {
     const folders = foldersTo(relative, true);
     for (const folder of folders) this.folders.add(folder);
     this.scrollTo = relative;
+    this.filterOpen = false;
     this.clearFilter(cx);
     this.cursor = relative;
     this.treeFocus.focus();
@@ -72,7 +111,12 @@ export const filterMethods = {
       .border_b(1)
       .border_color(t.border)
       .on_key_down((event, cx) => {
-        if (!text) return;
+        if (!text) {
+          if (event.keystroke !== "escape") return;
+          this.closeFilter(cx);
+          cx.stop_propagation();
+          return;
+        }
         if (event.keystroke === "escape") this.clearFilter(cx);
         else if (event.keystroke === "down" || event.keystroke === "up") this.moveCursor(event.keystroke === "down" ? 1 : -1, cx);
         else return;
@@ -81,15 +125,13 @@ export const filterMethods = {
       .child(TextField({
         id: "files-filter-input",
         state: this.filter,
-        // Unfocused, the filter blends into the panel; focused, it gets the input colour back.
-        bg: this.filterFocused ? t.input : t.background,
+        focused: Boolean(this.filterFocused),
       }))
       .when(Boolean(text), (el) =>
         el.child(
           IconButton({ id: "files-filter-clear", icon: "close", label: "Clear filter", small: true, onClick: (cx) => this.clearFilter(cx) }),
         ),
-      )
-      .children(this.toolButtons());
+      );
   },
 
   matchesView(body, t, light) {

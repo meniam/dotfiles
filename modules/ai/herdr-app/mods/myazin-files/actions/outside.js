@@ -1,6 +1,6 @@
 // The world outside Herdr: code editors, Finder/Explorer/the file manager. This computer only: a
 // path on another machine means nothing to an app here.
-import { appHome, exec, knownAgents, readTextFile, setShared, shared, window } from "herdr";
+import { appHome, exec, knownAgents, readTextFile, run, setShared, shared, window } from "herdr";
 import { EDITORS } from "../files/model.js";
 import {
   pickDetectEditors,
@@ -16,6 +16,9 @@ const ERROR = "myazin-files.error";
 const FILE_MANAGER = "myazin-files.file-manager";
 
 export const foundEditors = () => shared(FOUND) ?? [];
+// Micro, the terminal editor, where it's on PATH: it opens in a new terminal tab.
+const MICRO = "myazin-files.micro";
+export const foundMicro = () => shared(MICRO) ?? null;
 
 // settings.fileManager as { name, command }, or null for the platform's own: a command of
 // one or more non-empty strings, else none. The sidebar shares it, since the menu is a copy
@@ -51,6 +54,8 @@ export const outsideMethods = {
         }
       }
       setShared(FOUND, found);
+      const micro = await exec("/bin/sh", ["-c", "command -v micro"], {}).catch(() => null);
+      setShared(MICRO, micro?.code === 0 ? micro.stdout.trim() || null : null);
       cx.notify();
     });
   },
@@ -59,15 +64,10 @@ export const outsideMethods = {
     setShared(FILE_MANAGER, fileManagerOf(setting));
   },
 
-  // Show diff is only offered where Myazin Git can answer it.
+  // Show diff: Git is part of this mod now (changes/), so it can always answer.
   findMyazinGit(cx) {
-    cx.spawn(async (cx) => {
-      const manifest = await readTextFile(`${appHome()}/mods/myazin-git/mod.json`).catch(
-        () => null,
-      );
-      setShared("myazin-files.has-changes", Boolean(manifest));
-      cx.notify();
-    });
+    setShared("myazin-files.has-changes", true);
+    cx.notify();
   },
 
   findNewAgents(on, cx) {
@@ -95,6 +95,11 @@ export const outsideMethods = {
 
   openInEditor(editor, path) {
     return this.outside(pickOpenInEditor(editor, path, window()?.platform), `open it in ${editor.name}`);
+  },
+
+  // A new terminal tab beside the viewer, Micro in it with the file.
+  openInMicro(path, space) {
+    run("tab.new", { ...(space ? { space } : {}), name: path.split("/").pop(), folder: path.slice(0, path.lastIndexOf("/")) || "/", argv: [foundMicro(), path] });
   },
 
   openWithDefault(path) {

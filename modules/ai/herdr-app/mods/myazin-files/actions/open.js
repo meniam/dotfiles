@@ -1,6 +1,7 @@
 // Opening a file in the centre: one shared tab per space for browsing, and tabs you keep.
 // Every viewer has an ID in a shared registry, because a copy of a mod can't name its own
 // tab: it records the tab it was opened in, and the sidebar and menus act through that.
+import { diffTabIn } from "../changes/tabs.js";
 import { panes, run, shared, setShared, spaces } from "herdr";
 import { baseName } from "../files/model.js";
 
@@ -132,8 +133,7 @@ export const openMethods = {
       at: Date.now(),
     };
     const entries = shared("myazin-git.diff-tabs") ?? {};
-    const ids = new Set((space.tabs ?? []).map((t) => t.id));
-    const tab = panes().find((p) => p.mod === "myazin-git" && ids.has(p.tab))?.tab;
+    const tab = diffTabIn(space);
     const name = baseName(target.path);
     setShared("myazin-git.selection", selection);
     setShared("myazin-git.diff-tabs", {
@@ -147,7 +147,7 @@ export const openMethods = {
       run("tab.new", {
         space: space.id,
         name,
-        mod: "myazin-git",
+        mod: "myazin-files",
         props: { mode: "diff", space: space.id, source, selection },
       });
     cx?.notify();

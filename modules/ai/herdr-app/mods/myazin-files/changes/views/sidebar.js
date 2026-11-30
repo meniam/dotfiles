@@ -1,8 +1,9 @@
 // The sidebar: its tabs, options menu, file groups and commit views.
+import { appear, arm } from "../../views/motion.js";
 import { div, list } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, TextView } from "gpui-base";
 import { theme, shared, setShared, settings } from "herdr";
-import { fileTree, timeAgo } from "../git/model.js";
+import { fileTree, unwrapBody, formatDate } from "../git/model.js";
 import { syncAction } from "../git/reads.js";
 import { layoutLanes } from "../git/lanes.js";
 import { recap } from "../git/github.js";
@@ -23,7 +24,10 @@ import {
   GroupHeader,
   Row,
   DiffStat,
+  SIZE,
   StatusLetter,
+  ChevronSlot,
+  statusColor,
   Message,
   Menu,
   MenuLabel,
@@ -33,6 +37,25 @@ import {
   SplitButton,
   SplitTrigger,
 } from "./ui.js";
+
+// The failure message's height limit, in px: its default and the range dragging allows.
+const NOTE_HEIGHT = 160;
+const NOTE_MIN = 60;
+const NOTE_MAX = 600;
+
+// A file's added and deleted lines in a group: the index's, the work tree's or the commit's.
+const fileStats = (file, scope) =>
+  scope === "staged" ? file.stagedStats : scope === "unstaged" ? file.unstagedStats : file;
+
+// Its status letter in a group.
+const fileStatus = (file, scope) =>
+  scope === "staged" ? file.stagedStatus : scope === "unstaged" ? file.unstagedStatus : file.status;
+
+// The colour a folder takes from a file, as in VS Code: deleted files don't tint folders.
+const folderTint = (file, scope) => {
+  const status = fileStatus(file, scope);
+  return status === "D" ? null : statusColor(status, scope);
+};
 
 const VIEWS = [
   { id: "flat", label: "Flat", icon: "flat" },
@@ -63,10 +86,25 @@ export const sidebarMethods = {
   // ── Preferences ───────────────────────────────────────────────────────────
 
   setTab(tab, cx) {
+    if (tab !== this.tab) arm("panel-body", cx);
     this.tab = tab;
     localStorage.setItem("tab", tab);
     if (tab === "commit") this.loadCommits(cx);
+    if (tab === "prs") this.loadPRs(cx);
     cx.notify();
+  },
+
+  // PRs is a tab only while the repository has open pull requests. Opened before the
+  // list came, it waits for it; once the list is empty the panel falls back to Changes,
+  // and the choice comes back with the next pull request.
+  hasPRsTab() {
+    if (!this.repo) return false;
+    if (this.prs?.length) return true;
+    return this.tab === "prs" && this.prs === null && !this.prsError;
+  },
+
+  shownTab() {
+    return this.tab === "prs" && !this.hasPRsTab() ? "changes" : this.tab;
   },
 
   setView(view, cx) {
@@ -95,56 +133,112 @@ export const sidebarMethods = {
     if (this.mode === "pane-header") return this.renderPaneHeader();
     if (this.mode === "diff") return this.renderDiff();
     return Panel({ id: "myazin-git" })
+      .when(Boolean(this.noteDrag), (el) =>
+        el
+          .cursor_row_resize()
+          .on_mouse_move((e, cx) => {
+            if (e.pressed_button !== "left") return this.endNoteDrag();
+            const zoom = settings().zoom || 1;
+            const next = this.noteDrag.height + (this.noteDrag.y - e.position.y) / zoom;
+            const most = Math.min(NOTE_MAX, this.noteContent ?? NOTE_MAX);
+            this.noteHeight = Math.round(Math.max(NOTE_MIN, Math.min(most, next)));
+            cx.notify();
+          })
+          .on_mouse_up("left", (_e, cx) => {
+            this.endNoteDrag();
+            cx.notify();
+          }),
+      )
       .child(this.renderHeader())
       .child(
-        this.tab === "commit"
-          ? this.selectedCommit
-            ? this.renderCommit()
-            : this.renderHistory()
-          : this.renderChanges(),
+        // The tab's content fades in on a switch (views/motion.js); the header stays.
+        appear(
+          v_flex()
+            .id("git-body")
+            .flex_1()
+            .min_h(0)
+            .child(
+              this.shownTab() === "prs"
+                ? this.renderPRs()
+                : this.shownTab() === "commit"
+                  ? this.selectedCommit
+                    ? this.renderCommit()
+                    : this.renderHistory()
+                  : this.renderChanges(),
+            ),
+          "panel-body",
+          { grow: true },
+        ),
+      )
+      // Changes shows the note in its commit box; the other tabs get it at the bottom.
+      .when(Boolean(this.note) && this.shownTab() !== "changes", (el) =>
+        el.child(
+          div().flex_none().p(10).border_t(1).border_color(theme().border).child(this.renderNote()),
+        ),
+      );
+  },
+
+  // The panel's tabs. In Myazin Files' panel (hostFiles set) a Files tab comes first, and
+  // the same strip heads the file tree, with `active` "files".
+  renderTabStrip(active = this.shownTab()) {
+    const unpushed = this.committed?.unpushed.size;
+    const host = this.hostFiles;
+    const open = (tab) => (cx) => {
+      host?.showPart("git", cx);
+      this.setTab(tab, cx);
+    };
+    return h_flex()
+      .flex_1()
+      .min_w(0)
+      .ml(-8) // Lines the pills up with the list rows below.
+      .gap(4)
+      .items_center()
+      .role("tab_list")
+      .when(Boolean(host), (el) =>
+        el.child(
+          HeaderTab({
+            id: "tab-files",
+            label: "Files",
+            active: active === "files",
+            onClick: (cx) => host.showPart("files", cx),
+          }),
+        ),
+      )
+      .child(
+        HeaderTab({
+          id: "tab-changes",
+          label: "Changes",
+          count: this.total || null,
+          active: active === "changes",
+          onClick: open("changes"),
+        }),
+      )
+      .child(
+        HeaderTab({
+          id: "tab-commit",
+          label: "Commits",
+          count: unpushed || null,
+          active: active === "commit",
+          onClick: open("commit"),
+        }),
+      )
+      .when(this.hasPRsTab(), (el) =>
+        el.child(
+          HeaderTab({
+            id: "tab-prs",
+            label: "PRs",
+            count: this.prs?.length || null,
+            active: active === "prs",
+            onClick: open("prs"),
+          }),
+        ),
       );
   },
 
   renderHeader() {
-    const unpushed = this.committed?.unpushed.size;
     return PanelHeader()
-      .child(
-        h_flex()
-          .flex_1()
-          .min_w(0)
-          .ml(-8) // Lines the pills up with the list rows below.
-          .gap(4)
-          .items_center()
-          .role("tab_list")
-          .child(
-            HeaderTab({
-              id: "tab-changes",
-              label: "Changes",
-              count: this.total || null,
-              active: this.tab === "changes",
-              onClick: (cx) => this.setTab("changes", cx),
-            }),
-          )
-          .child(
-            HeaderTab({
-              id: "tab-commit",
-              label: "Commits",
-              count: unpushed,
-              active: this.tab === "commit",
-              onClick: (cx) => this.setTab("commit", cx),
-            }),
-          ),
-      )
+      .child(this.renderTabStrip())
       .when(Boolean(this.renderSync()), (el) => el.child(this.renderSync()))
-      .child(
-        IconButton({
-          id: "refresh",
-          icon: "refresh",
-          label: "Refresh",
-          spinning: this.refreshSpinning,
-          onClick: (cx) => this.refreshAll(cx),
-        }),
-      )
       .child(this.renderMore());
   },
 
@@ -164,6 +258,7 @@ export const sidebarMethods = {
   refreshAll(cx) {
     this.refresh(cx);
     if (this.tab === "commit") this.loadCommits(cx);
+    if (this.tab === "prs") this.loadPRs(cx);
     if (this.refreshSpinning) return;
     this.refreshSpinning = true;
     cx.notify();
@@ -172,7 +267,7 @@ export const sidebarMethods = {
 
   // Git usually answers at once, so the icon always makes a full turn to be seen.
   stopSpinningWhenRead(cx) {
-    if (this.loading || this.commitsLoading) {
+    if (this.loading || this.commitsLoading || this.prsLoading) {
       cx.timer.after(SPIN_MS, (cx) => this.stopSpinningWhenRead(cx));
       return;
     }
@@ -210,6 +305,15 @@ export const sidebarMethods = {
         MenuDivider(),
         MenuLabel("Repository"),
         MenuOption({
+          id: "refresh",
+          icon: "refresh",
+          label: this.refreshSpinning || this.loading ? "Refreshing…" : "Refresh",
+          onClick: (cx) => {
+            this.menuOpen = false;
+            this.refreshAll(cx);
+          },
+        }),
+        MenuOption({
           id: "stash-all",
           icon: "archive",
           label: "Stash all changes",
@@ -235,7 +339,7 @@ export const sidebarMethods = {
           ? [
               MenuOption({
                 id: "fetch",
-                icon: "refresh",
+                icon: "arrow-down",
                 label: "Fetch",
                 onClick: (cx) => {
                   this.menuOpen = false;
@@ -294,26 +398,6 @@ export const sidebarMethods = {
     const unstaged = this.files.filter((f) => f.unstaged && !f.conflict);
     const staged = this.files.filter((f) => f.staged);
     const committed = this.committed?.total ? this.committed : null;
-    // Pull requests first: what waits on you across GitHub, from the radar.
-    const prs = [
-      ...(this.radar?.asked ?? []).map((p) => ({ p, r: recap(p, true) })),
-      ...(this.radar?.mine ?? []).map((p) => ({ p, r: recap(p, false) })),
-    ];
-    if (prs.length) {
-      const collapsed = this.collapsed.has("prs");
-      const yours = prs.filter((x) => x.r.you).length;
-      items.push({
-        key: "group:prs",
-        kind: "group",
-        scope: "prs",
-        label: "Pull requests",
-        count: prs.length,
-        detail: yours ? `${yours} need you` : null,
-        collapsed,
-        divided: false,
-      });
-      if (!collapsed) for (const { p, r } of prs) items.push({ key: `pr:${p.key}`, kind: "pr", pr: p, recap: r });
-    }
     if (!conflicts.length && !unstaged.length && !staged.length && !committed)
       message(this.loading || !this.root ? "Loading changes…" : "No changes");
     const group = (scope, label, files, detail, count = files.length) => {
@@ -372,26 +456,67 @@ export const sidebarMethods = {
       });
     }
     if (item.kind === "stash") return this.stashRow(item.stash);
-    if (item.kind === "pr") return this.prRow(item.pr, item.recap);
     return this.itemRow(item, false);
   },
 
-  prRow(p, r) {
+  // The PRs tab: the repository's open pull requests, yours on this branch first, then
+  // the ones waiting on you, then the rest by last update.
+  renderPRs() {
+    const list = v_flex().id("pr-list").flex_1().min_h(0).overflow_y_scrollbar().p(6);
+    if (this.prsError && !this.prs) return list.child(Message(this.prsError, true));
+    if (!this.prs) return list.child(Message("Loading pull requests…"));
+    if (!this.prs.length) return list.child(Message("No open pull requests"));
+    const rank = (p) => (p.branch === this.branch ? 0 : recap(p, p.asked).you ? 1 : 2);
+    const sorted = [...this.prs].sort(
+      (a, b) => rank(a) - rank(b) || String(b.updated).localeCompare(String(a.updated)),
+    );
+    for (const p of sorted) list.child(this.prRow(p));
+    return list;
+  },
+
+  prRow(p) {
     const t = theme();
-    return Row({ id: `pr-${p.key}` })
+    const r = recap(p, p.asked && !p.mine);
+    const here = p.branch === this.branch;
+    return h_flex()
+      .id(`pr-${p.number}`)
+      .flex_none()
+      .px(8)
+      .py(6)
+      .gap(8)
+      .items_center()
+      .rounded(7)
+      .cursor_pointer()
+      .when(here, (el) => el.bg(t.selected))
+      .hover((s) => s.bg(t.hover))
+      .on_click(() => exec("open", [p.url]).catch(() => {}))
       .child(
         div()
           .flex_none()
+          .w(34)
           .text_size(TEXT.small)
           .text_color(t.dim)
           .font_family(codeFont())
           .child(`#${p.number}`),
       )
-      .child(div().flex_1().min_w(0).truncate().child(p.title))
+      .child(
+        v_flex()
+          .flex_1()
+          .min_w(0)
+          .gap(1)
+          .child(div().truncate().child(p.title))
+          .child(
+            div()
+              .truncate()
+              .text_size(TEXT.caption)
+              .text_color(t.dim)
+              .child(`${p.author} · ${p.branch}`),
+          ),
+      )
       .child(
         div()
           .flex_none()
-          .max_w(150)
+          .max_w(140)
           .truncate()
           .text_size(TEXT.small)
           .text_color(r.you ? t.ansi3 : t.dim)
@@ -411,7 +536,7 @@ export const sidebarMethods = {
           .flex_none()
           .text_size(TEXT.small)
           .text_color(t.dim)
-          .child(stash.time ? timeAgo(stash.time) : stash.ref),
+          .child(stash.time ? formatDate(stash.time, "relative", this.settings.dates.locale) : stash.ref),
       )
       .child(IconButton({ id: `pop-${stash.ref}`, icon: "archive-restore", label: "Pop", small: true }));
   },
@@ -425,7 +550,6 @@ export const sidebarMethods = {
       if (bulk && fromRight < HEADER_BUTTON_ZONE) this.indexAction(bulk.action, null, cx);
       else this.toggleGroup(item.scope, cx);
     } else if (item.kind === "folder") this.toggleFolder(item.scope, item.row.path, cx);
-    else if (item.kind === "pr") exec("open", [item.pr.url]).catch(() => {});
     else if (item.kind === "stash") {
       if (fromRight < ROW_BUTTON_ZONE) this.stashPop(item.stash.ref, cx);
     }
@@ -439,6 +563,98 @@ export const sidebarMethods = {
     }
   },
 
+  // The message's height limit as drawn: the chosen one, but no taller than the text.
+  noteShown() {
+    return Math.max(NOTE_MIN, Math.min(this.noteHeight ?? NOTE_HEIGHT, this.noteContent ?? Infinity));
+  },
+
+  endNoteDrag() {
+    if (!this.noteDrag) return;
+    this.noteDrag = null;
+    this.noteHeight = this.noteShown();
+    localStorage.setItem("note-height", String(this.noteHeight));
+  },
+
+  // A failed write's message: selectable with the mouse (Herdr's TextView, as a code
+  // block so git's line breaks and indents stay) and copied whole by the button.
+  renderNote() {
+    const t = theme();
+    const note = this.note ?? "";
+    this.noteHeight ??= Number(localStorage.getItem("note-height")) || NOTE_HEIGHT;
+    return v_flex()
+      .gap(4)
+      .child(
+        h_flex()
+          .id("note-grip")
+          .gap(4)
+          .justify_end()
+          .cursor_row_resize()
+          // Dragging this row up or down sets how tall the message may grow; the
+          // panel follows the mouse (see render), and the height is kept.
+          .on_mouse_down("left", (e, cx) => {
+            this.noteDrag = { y: e.position.y, height: this.noteShown() };
+            cx.notify();
+          })
+          .child(
+            TextButton({
+              id: "note-copy",
+              icon: this.noteCopied ? "check" : "copy",
+              label: this.noteCopied ? "Copied" : "Copy",
+              onClick: (cx) => {
+                cx.write_to_clipboard(note);
+                this.noteCopied = true;
+                cx.timer.after(1500, (cx) => {
+                  this.noteCopied = false;
+                  cx.notify();
+                });
+                cx.notify();
+              },
+            }),
+          )
+          .child(
+            TextButton({
+              id: "note-close",
+              icon: "close",
+              label: "",
+              onClick: (cx) => {
+                this.note = null;
+                this.noteCopied = false;
+                cx.notify();
+              },
+            }),
+          ),
+      )
+      .child(
+        div()
+          .id("note-text")
+          .max_h(this.noteShown())
+          .overflow_y_scroll()
+          .text_color(t.ansi1)
+          .child(
+            // Its own height, so the limit never goes past the text and a drag
+            // always moves the edge.
+            div()
+              .id("note-content")
+              .w_full()
+              .on_size_change((size, cx) => {
+                const height = Math.ceil(size.height / (settings().zoom || 1));
+                if (height === this.noteContent) return;
+                this.noteContent = height;
+                cx.notify();
+              })
+              .child(
+                TextView.markdown("note-view", `~~~~\n${note.replace(/~{4,}/g, "~~~")}\n~~~~`)
+                  .text_size(TEXT.small)
+                  .text_color(t.ansi1)
+                  .w_full()
+                  .min_w(0)
+                  .scrollable(false)
+                  .selectable(true),
+              ),
+          ),
+      );
+  },
+
   renderCommitBox() {
     const t = theme();
     const hint = this.commitBoxHint();
@@ -449,15 +665,7 @@ export const sidebarMethods = {
       .gap(8)
       .border_t(1)
       .border_color(t.border)
-      .when(Boolean(this.note), (el) =>
-        el.child(
-          div()
-            .text_size(TEXT.small)
-            .text_color(t.ansi1)
-            .whitespace_normal()
-            .child(this.note ?? ""),
-        ),
-      )
+      .when(Boolean(this.note), (el) => el.child(this.renderNote()))
       .child(
         TextBox({
           id: "commit-message",
@@ -552,28 +760,45 @@ export const sidebarMethods = {
         .filter((key) => key.startsWith(`${scope}:`))
         .map((key) => key.slice(scope.length + 1)),
     );
-    return fileTree(files, closed).map((row) =>
+    return fileTree(
+      files,
+      closed,
+      (file) => fileStats(file, scope),
+      (file) => folderTint(file, scope),
+    ).map((row) =>
       row.kind === "folder"
         ? { key: `folder:${scope}:${row.path}`, kind: "folder", scope, row, closed: closed.has(row.path) }
         : { key: `file:${scope}:${row.file.path}`, kind: "file", scope, file: row.file, depth: row.depth },
     );
   },
 
-  // A group's files drawn in full, with their own handlers, for short lists.
-  addRows(list, scope, files) {
-    for (const item of this.rowItems(scope, files)) list.child(this.itemRow(item, true));
-  },
-
   itemRow(item, interactive) {
-    return item.kind === "folder"
-      ? this.folderRow(item.row, item.scope, item.closed, interactive)
-      : this.fileRow(item.file, item.scope, item.depth, interactive);
+    return this.freshRow(
+      item,
+      item.kind === "folder"
+        ? this.folderRow(item.row, item.scope, item.closed, interactive)
+        : this.fileRow(item.file, item.scope, item.depth, interactive),
+    );
   },
 
   toggleFolder(scope, path, cx) {
     const key = `${scope}:${path}`;
     if (!this.closed.delete(key)) this.closed.add(key);
+    // An opened folder's rows fade in (views/motion.js).
+    else {
+      this.justOpened = { scope, prefix: `${path}/` };
+      arm(`git-open:${key}`, cx);
+    }
     cx.notify();
+  },
+
+  // A row inside the folder just opened fades in.
+  freshRow(item, row) {
+    const open = this.justOpened;
+    if (!open || item.scope !== open.scope) return row;
+    const path = item.kind === "folder" ? item.row.path : item.file?.path;
+    if (!path?.startsWith(open.prefix)) return row;
+    return appear(row, `git-open:${open.scope}:${open.prefix.slice(0, -1)}`);
   },
 
   folderRow(row, scope, closed, interactive = true) {
@@ -582,14 +807,28 @@ export const sidebarMethods = {
     return Row({
       id: `folder-${key}`,
       depth: row.depth,
-      stem: !closed,
       onClick: interactive ? (cx) => this.toggleFolder(scope, row.path, cx) : null,
     })
       .child(Chevron(!closed))
       .when(Boolean(this.fileIcons), (el) =>
         el.child(FileIcon({ icons: this.fileIcons, path: `${this.root}/${row.path}`, dir: true, open: !closed, t })),
       )
-      .child(div().flex_1().min_w(0).truncate().child(row.name));
+      .child(
+        div()
+          .flex_1()
+          .min_w(0)
+          .truncate()
+          .when(Boolean(row.color), (el) => el.text_color(row.color))
+          .child(row.name),
+      )
+      // A closed folder sums the files it hides; an open one shows them instead.
+      // The empty room is the status letter's and stage button's, so the sums line up.
+      .when(closed, (el) =>
+        el
+          .child(DiffStat(row))
+          .child(div().w(12).flex_none())
+          .when(scope === "unstaged", (el) => el.child(div().w(SIZE.iconSmall).flex_none())),
+      );
   },
 
   fileRow(file, scope, depth, interactive = true) {
@@ -597,14 +836,10 @@ export const sidebarMethods = {
     const parts = file.path.split("/");
     const name = parts.pop();
     const tree = this.view === "tree";
-    const stats =
-      scope === "staged" ? file.stagedStats : scope === "unstaged" ? file.unstagedStats : file;
-    const status =
-      scope === "staged"
-        ? file.stagedStatus
-        : scope === "unstaged"
-          ? file.unstagedStatus
-          : file.status;
+    const stats = fileStats(file, scope);
+    const status = fileStatus(file, scope);
+    // A viewed file is dimmed whole; otherwise its name takes its status colour.
+    const nameColor = this.viewed?.has(`${scope}:${file.path}`) ? null : statusColor(status, scope);
     const open = shared("myazin-git.selection");
     const seen = this.viewed?.has(`${scope}:${file.path}`);
     const row = Row({
@@ -612,9 +847,19 @@ export const sidebarMethods = {
       depth,
       selected: open?.path === file.path && open?.scope === scope,
       onClick: interactive ? (cx) => this.pick(file, scope, cx) : null,
-    }).child(FileIcon({ icons: this.fileIcons, path: `${this.root}/${file.path}`, color: t.muted, t }));
+    })
+      .when(tree, (el) => el.child(ChevronSlot()))
+      .child(FileIcon({ icons: this.fileIcons, path: `${this.root}/${file.path}`, color: t.muted, t }));
     if (seen) row.text_color(t.dim);
-    if (tree) row.child(div().flex_1().min_w(0).truncate().child(name));
+    if (tree)
+      row.child(
+        div()
+          .flex_1()
+          .min_w(0)
+          .truncate()
+          .when(Boolean(nameColor), (el) => el.text_color(nameColor))
+          .child(name),
+      );
     else
       row.child(
         h_flex()
@@ -622,7 +867,14 @@ export const sidebarMethods = {
           .min_w(0)
           .gap(6)
           .items_center()
-          .child(div().max_w(190).flex_none().truncate().child(name))
+          .child(
+            div()
+              .max_w(190)
+              .flex_none()
+              .truncate()
+              .when(Boolean(nameColor), (el) => el.text_color(nameColor))
+              .child(name),
+          )
           .child(
             div()
               .flex_1()
@@ -641,7 +893,7 @@ export const sidebarMethods = {
       row
         .when(Boolean(seen), (el) => el.child(Icon("check", 12).text_color(t.dim)))
         .child(DiffStat(stats))
-        .child(StatusLetter(status));
+        .child(StatusLetter(status, scope));
     if (scope === "unstaged")
       row.child(
         IconButton({
@@ -836,7 +1088,7 @@ export const sidebarMethods = {
               .truncate()
               .text_size(TEXT.caption)
               .text_color(t.dim)
-              .child(`${commit.author} · ${timeAgo(commit.at)}`),
+              .child(`${commit.author} · ${formatDate(commit.at, this.settings.dates.list, this.settings.dates.locale)}`),
           ),
       )
       .child(
@@ -855,15 +1107,58 @@ export const sidebarMethods = {
       .flex_1()
       .min_h(0)
       .child(this.renderCommitTopRow())
+      .child(this.renderCommitList());
+  },
+
+  // The commit's message and files in one lazy list, like Changes: a commit that
+  // touches thousands of files draws only the rows on screen. Rows hold no handlers;
+  // the list takes the click (clickCommitItem).
+  renderCommitList() {
+    const items = this.commitItems();
+    this.commitItemsByKey = new Map(items.map((item) => [item.key, item]));
+    return v_flex()
+      .id("commit-list-box")
+      .relative()
+      .flex_1()
+      .min_h(0)
       .child(
-        v_flex()
-          .id("commit-scroll")
-          .flex_1()
-          .min_h(0)
-          .overflow_y_scrollbar()
-          .child(this.renderCommitAbout())
-          .child(this.renderCommitChanges()),
-      );
+        list(
+          "commit-list",
+          items.length,
+          (i) => items[i].key,
+          (i) => this.commitItemRow(items[i]),
+        )
+          .size_full()
+          .on_item_click((key, cx) => this.clickCommitItem(key, cx)),
+      )
+      .child(Scrollbar.vertical("commit-list").absolute().inset_0());
+  },
+
+  commitItems() {
+    const items = [{ key: "about", kind: "about" }];
+    const message = (text, error = false) => items.push({ key: "message", kind: "message", text, error });
+    if (this.commitFilesError) message(this.commitFilesError, true);
+    else if (this.commitFilesLoading) message("Loading changes…");
+    else if (this.commitFiles.length) {
+      items.push({ key: "group-commit", kind: "group" });
+      items.push(...this.rowItems("commit", this.commitFiles));
+    }
+    return items;
+  },
+
+  commitItemRow(item) {
+    if (item.kind === "about") return this.renderCommitAbout();
+    const pad = (el) => div().px(6).child(el);
+    if (item.kind === "message") return pad(Message(item.text, item.error));
+    if (item.kind === "group")
+      return pad(GroupHeader({ id: "group-commit", label: "Changes", count: this.commitFiles.length }));
+    return pad(this.itemRow(item, false));
+  },
+
+  clickCommitItem(key, cx) {
+    const item = this.commitItemsByKey?.get(key);
+    if (item?.kind === "folder") this.toggleFolder(item.scope, item.row.path, cx);
+    else if (item?.kind === "file") this.pick(item.file, item.scope, cx);
   },
 
   // Only a commit the remote has can be opened there.
@@ -917,7 +1212,7 @@ export const sidebarMethods = {
   renderCommitAbout() {
     const t = theme();
     const commit = this.selectedCommit;
-    const when = new Date(commit.at * 1000).toLocaleString();
+    const when = formatDate(commit.at, this.settings.dates.commit, this.settings.dates.locale);
     const about = v_flex()
       .id("commit-about")
       .flex_none()
@@ -941,22 +1236,9 @@ export const sidebarMethods = {
           .text_size(TEXT.small)
           .text_color(t.muted)
           .whitespace_normal()
-          .child(commit.body),
+          .child(unwrapBody(commit.body)),
       );
     }
     return about;
-  },
-
-  renderCommitChanges() {
-    const changes = v_flex().id("commit-changes").flex_none().p(6);
-    if (this.commitFilesError) return changes.child(Message(this.commitFilesError, true));
-    if (this.commitFilesLoading) return changes.child(Message("Loading changes…"));
-    if (this.commitFiles.length) {
-      changes.child(
-        GroupHeader({ id: "group-commit", label: "Changes", count: this.commitFiles.length }),
-      );
-    }
-    this.addRows(changes, "commit", this.commitFiles);
-    return changes;
   },
 };

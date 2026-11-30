@@ -1,6 +1,7 @@
 // The design kit: Herdr's own conventions, measured from its shipped mods, as
 // tokens and small components, with only what this mod uses. UI only: values in,
 // callbacks out. Components return ordinary elements, so callers can chain.
+import { appear, arm } from "./motion.js";
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, Popover, Textarea, TextView } from "gpui-base";
 import { theme, settings } from "herdr";
@@ -197,7 +198,16 @@ export const Markdown = (id, text) =>
   TextView.markdown(id, text).text_size(codeSize()).w_full().min_w(0).scrollable(false).selectable(true);
 
 // One line of text, such as the filter, the way Branch PR draws its search.
-export function TextField({ id, state, height = 28, bg }) {
+// Every text field in the panel: the panel's own background, a quiet border, and in focus
+// a lavender border (Catppuccin Lavender, the editor's link colour) with the same background.
+export const fieldBorder = (t, focused) =>
+  focused ? (isLight(t.background) ? "#7287fd" : "#b4befe") : t.border;
+// One device pixel on a Retina screen, as Herdr's own hairlines: Herdr scales a mod's sizes
+// by settings().zoom (1 at 1.1 is 2.2 device pixels, blurred). Mods can't read the screen's
+// scale, so a 1x screen gets a half pixel, drawn fainter.
+export const hairline = () => 0.5 / (settings().zoom || 1);
+
+export function TextField({ id, state, height = 28, focused = false }) {
   const t = theme();
   return Input.new(state)
     .id(id)
@@ -206,14 +216,13 @@ export function TextField({ id, state, height = 28, bg }) {
     .h(height)
     .px(10)
     .rounded(8)
-    .border_1()
-    .border_color(t.border)
-    .bg(bg ?? t.input)
+    .border(hairline())
+    .border_color(fieldBorder(t, focused))
     .text_size(TEXT.small)
     .text_color(t.foreground);
 }
 
-export function TextBox({ id, state, label, height = 96 }) {
+export function TextBox({ id, state, label, height = 96, focused = false }) {
   const t = theme();
   return Textarea.new(state)
     .id(id)
@@ -222,9 +231,8 @@ export function TextBox({ id, state, label, height = 96 }) {
     .px(10)
     .py(7)
     .rounded(8)
-    .border_1()
-    .border_color(t.border)
-    .bg(t.input)
+    .border(hairline())
+    .border_color(fieldBorder(t, focused))
     .text_size(TEXT.small)
     .text_color(t.foreground)
     .accessibility_label(label);
@@ -310,14 +318,21 @@ export function Select({
     }
   };
   const highlighted = enabled[index]?.id;
-  const options = choices.flatMap((choice) => [
-    ...(choice.divided ? [div().h(1).my(4).flex_none().bg(t.border)] : []),
+  // `group` heads a run of choices with a label, as the menus of Myazin Files' Git half do,
+  // and a rule parts it from the run above.
+  const options = choices.flatMap((choice, i) => [
+    ...(choice.divided || (choice.group && i > 0 && choices[i - 1].group !== choice.group)
+      ? [div().h(1).my(4).flex_none().bg(t.border)]
+      : []),
+    ...(choice.group && choices[i - 1]?.group !== choice.group
+      ? [div().px(8).pt(6).pb(3).flex_none().text_size(TEXT.caption).font_medium().text_color(t.dim).child(choice.group)]
+      : []),
     v_flex()
       .id(`${id}-option-${choice.id}`)
       .flex_none()
-      .min_h(31)
+      .min_h(24)
       .px(8)
-      .py(5)
+      .py(3)
       .gap(1)
       .justify_center()
       .rounded(7)
@@ -332,7 +347,16 @@ export function Select({
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => onChoose(choice, cx)),
       )
-      .child(div().truncate().child(choice.label))
+      // With `icon`, a row like the menus of Myazin's Git: a muted 14 px icon, then the label.
+      .child(
+        choice.icon
+          ? h_flex()
+              .gap(9)
+              .items_center()
+              .child(Icon(choice.icon, 14).text_color(choice.disabled ? t.dim : t.muted))
+              .child(div().flex_1().min_w(0).truncate().child(choice.label))
+          : div().truncate().child(choice.label),
+      )
       .when(Boolean(choice.detail), (el) =>
         el.child(div().truncate().text_size(TEXT.caption).text_color(t.dim).child(choice.detail)),
       ),
@@ -342,9 +366,12 @@ export function Select({
     .open(open)
     .anchor(anchor)
     .track_focus(focus)
-    .on_open_change((value, cx) => onOpenChange(value, cx))
+    .on_open_change((value, cx) => {
+      if (value) arm(`menu:${id}`, cx);
+      onOpenChange(value, cx);
+    })
     .trigger(button)
-    .when(open, (el) => el.content(MenuBody({ id, width, focus, children: options, onKey })));
+    .when(open, (el) => el.content(appear(MenuBody({ id, width, focus, children: options, onKey }), `menu:${id}`, { drop: true })));
 }
 
 // Git colours as VS Code shows them: `gitDecoration.*` from the owner's VS Code profile,

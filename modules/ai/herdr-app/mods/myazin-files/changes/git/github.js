@@ -106,3 +106,42 @@ export function announce(radar, seen) {
   }
   return { next, toasts };
 }
+
+// A check run or status context as `gh pr list` gives it -> "failed" | "pending" | "success".
+function checkState(c) {
+  const value = (c.conclusion || c.state || "").toUpperCase();
+  if (["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"].includes(value)) return "failed";
+  if (c.status && c.status !== "COMPLETED") return "pending";
+  if (["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS"].includes(value)) return "pending";
+  return "success";
+}
+
+const PR_FIELDS =
+  "number,title,url,isDraft,author,headRefName,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,reviewRequests,updatedAt";
+
+// The repository's open pull requests, in the radar's shape plus author, branch and
+// whether a review is asked of `me`.
+export async function readRepoPRs(repo, me) {
+  const out = await gh(["pr", "list", "--repo", repo, "--state", "open", "--limit", "50", "--json", PR_FIELDS]);
+  return JSON.parse(out).map((p) => {
+    const checks = (p.statusCheckRollup ?? []).map(checkState);
+    return {
+      key: `${repo}#${p.number}`,
+      repo,
+      number: p.number,
+      title: p.title,
+      url: p.url,
+      draft: p.isDraft,
+      author: p.author?.login ?? "",
+      branch: p.headRefName,
+      updated: p.updatedAt,
+      conflicts: p.mergeable === "CONFLICTING" || p.mergeStateStatus === "DIRTY",
+      behind: p.mergeStateStatus === "BEHIND",
+      ready: p.mergeStateStatus === "CLEAN" || p.mergeStateStatus === "HAS_HOOKS",
+      decision: p.reviewDecision || null,
+      ci: checks.includes("failed") ? "failed" : checks.includes("pending") ? "pending" : checks.length ? "success" : null,
+      asked: Boolean(me) && (p.reviewRequests ?? []).some((r) => r.login === me),
+      mine: Boolean(me) && p.author?.login === me,
+    };
+  });
+}

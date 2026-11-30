@@ -5,16 +5,16 @@ export const MAX_CHARS = 400000;
 
 // Editors found by app ID: a Nix or per-user install isn't in /Applications.
 // More can be added under `settings.editors` in mod.json.
-// bins: the editor's commands on Linux, first found wins. Arch names Zed's `zeditor`
-// (with `zed` too), its own installer `zed`; Code - OSS builds name theirs `code-oss`.
+// bins: the editor's commands on Linux, first found wins; Code - OSS builds name theirs
+// `code-oss`. VS Code goes first; Zed and Cursor are left out on purpose.
 export const EDITORS = [
-  { name: "Zed", bundle: "dev.zed.Zed", exe: "Zed.exe", bins: ["zeditor", "zed"] },
   { name: "VS Code", bundle: "com.microsoft.VSCode", exe: "Code.exe", bins: ["code", "code-oss"] },
-  { name: "Cursor", bundle: "com.todesktop.230313mzl4w4u92", exe: "Cursor.exe", bins: ["cursor"] },
   { name: "Windsurf", bundle: "com.exafunction.windsurf", exe: "Windsurf.exe", bins: ["windsurf"] },
   { name: "Sublime Text", bundle: "com.sublimetext.4", exe: "sublime_text.exe", bins: ["subl"] },
   // Nova is macOS-only, no Windows or Linux executable
   { name: "Nova", bundle: "com.panic.Nova" },
+  // Typora reads only markdown: offered for markdown files.
+  { name: "Typora", bundle: "abnerworks.Typora", exe: "Typora.exe", bins: ["typora"], markdown: true },
 ];
 
 const LANGUAGES = {
@@ -88,6 +88,22 @@ export const REFERENCE = /^ {0,3}\[([^\]]+)\]:\s*<?([^\s>]+)>?(?:\s+(?:"[^"]*"|'
 const HEADING = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/;
 const LIST_ITEM = /^([*+-]|\d{1,9}[.)])\s+/;
 
+// The line (from 1) of the heading `title` names in markdown `text`, as Obsidian's
+// `[[Note#Heading]]` does: by its text, in any case; 0 when there's none.
+export function headingLine(text, title) {
+  const want = headingAnchor(title);
+  const lines = String(text).split("\n");
+  let fence = null;
+  for (let i = 0; i < lines.length; i++) {
+    const open = /^ {0,3}(```|~~~)/.exec(lines[i]);
+    if (open) fence = fence === null ? open[1] : fence === open[1] ? null : fence;
+    if (fence !== null) continue;
+    const heading = HEADING.exec(lines[i]);
+    if (heading && headingAnchor(heading[2]) === want) return i + 1;
+  }
+  return 0;
+}
+
 // The `#anchor` GitHub gives a heading: lower case, punctuation dropped, spaces as dashes.
 // An underscore inside a word stays (`snake_case`); one marking emphasis (`_word_`) goes.
 export function headingAnchor(title) {
@@ -150,6 +166,14 @@ export function imageLine(line, refs, folder) {
       const end = item && sticky(LINK_END);
       if (!end) return null;
       items.push({ ...item, href: end[3] != null ? refs.get(end[3].toLowerCase()) ?? null : (end[1] ?? end[2]) });
+      continue;
+    }
+    // Obsidian's embed, `![[cat.png]]` or `![[cat.png|300]]`, beside the note.
+    if (rest.startsWith("![[", at)) {
+      const m = sticky(/!\[\[([^\]|#]+)(?:\|(\d+)(?:x(\d+))?)?\]\]/y);
+      const src = m && source(m[1]);
+      if (!src) return null;
+      items.push({ alt: "", ...src, href, width: m[2] ? Number(m[2]) : undefined, height: m[3] ? Number(m[3]) : undefined });
       continue;
     }
     if (rest[at] === "!") {
@@ -268,11 +292,16 @@ export function languageOf(path) {
   return LANGUAGES[ext] ?? ext;
 }
 
-// Directories first, each kind by name, the way a file browser reads.
+// Directories first, each kind by name regardless of case, as VS Code's explorer reads.
+// Herdr has no Intl, so localeCompare would put every capital before "a".
+const byName = (a, b) => {
+  const x = a.name.toLowerCase();
+  const y = b.name.toLowerCase();
+  return x < y ? -1 : x > y ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+};
+
 export function sortEntries(entries) {
-  return [...entries].sort(
-    (a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name),
-  );
+  return [...entries].sort((a, b) => Number(b.dir) - Number(a.dir) || byName(a, b));
 }
 
 // `git status --porcelain=v1 -z`, keyed by absolute path. `staged` is true when the only
@@ -364,20 +393,26 @@ export function parseHunks(diff) {
   return hunks;
 }
 
+// Tabs as spaces to the next multiple of 4. Whole pieces between tabs, never a character at
+// a time: QuickJS copies the string on every `+=`, and a long line took seconds.
 export function expandTabs(line) {
+  const text = line.endsWith("\r") ? line.slice(0, -1) : line;
+  if (!text.includes("\t")) return text;
+  const parts = text.split("\t");
   let column = 0;
-  let out = "";
-  for (const char of line.replace(/\r$/, "")) {
-    if (char === "\t") {
+  const out = [];
+  for (let i = 0; i < parts.length; i++) {
+    // Columns count UTF-16 units of the piece, as `for...of` counted code points: the same for
+    // all but astral characters, which are rare in code.
+    out.push(parts[i]);
+    column += [...parts[i]].length;
+    if (i < parts.length - 1) {
       const spaces = 4 - (column % 4);
-      out += " ".repeat(spaces);
+      out.push(" ".repeat(spaces));
       column += spaces;
-    } else {
-      out += char;
-      column++;
     }
   }
-  return out;
+  return out.join("");
 }
 const cleanLine = expandTabs;
 export const fileLinesOf = (text) => text.split("\n").map(cleanLine);

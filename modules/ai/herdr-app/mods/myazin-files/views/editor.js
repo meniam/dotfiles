@@ -17,7 +17,7 @@ import { syntaxColors } from "../syntax.js";
 import { GUTTER_COLORS, TEXT, TextButton, TextField, codeFont, codeSize } from "./ui.js";
 import { isLight } from "../files/file-icons.js";
 import { isMarkdown } from "../files/model.js";
-import { LIVE_TOP } from "./live.js";
+import { LIVE_MAX_CHARS, LIVE_TOP } from "./live.js";
 
 const TAB_SIZE = 4;
 const PAD = 6;
@@ -92,6 +92,17 @@ export const editorMethods = {
     if (this.edQuery) return;
     this.edQuery = InputState.new({ placeholder: "Find" });
     this.edReplace = InputState.new({ placeholder: "Replace" });
+    // Which find field has the keyboard, for its lavender border.
+    for (const [state, key] of [[this.edQuery, "edQueryFocused"], [this.edReplace, "edReplaceFocused"]]) {
+      state.on("focus", (_e, cx) => {
+        this[key] = true;
+        cx.notify();
+      });
+      state.on("blur", (_e, cx) => {
+        this[key] = false;
+        cx.notify();
+      });
+    }
     this.edQuery.on("change", (_e, cx) => {
       this.edFind.index = -1;
       this.findFrom(false, cx, { fromStart: true });
@@ -101,7 +112,7 @@ export const editorMethods = {
   },
 
   // Edit can't open a file on another machine (Herdr writes only here), a picture, or one cut
-  // short for the viewer.
+  // short for the viewer. Markdown's preview, which only reads, opens either.
   canEdit() {
     const file = this.file;
     return Boolean(file && !file.on && this.text !== undefined && !this.problem && (!this.ed || this.edReadOnly) && this.editable !== false);
@@ -111,12 +122,12 @@ export const editorMethods = {
   startEditing(cx, { readOnly = false } = {}) {
     const file = this.file;
     if (this.ed && this.edReadOnly && !readOnly) return this.editFromReading(cx);
-    if (!file || file.on || this.ed || this.edStarting) return;
+    if (!file || (file.on && !readOnly) || this.ed || this.edStarting) return;
     this.edStarting = true;
     cx.spawn(async (cx) => {
       let raw;
       try {
-        raw = await readTextFile(file.path);
+        raw = await readTextFile(file.path, { on: file.on });
       } catch {
         raw = null;
       }
@@ -134,7 +145,7 @@ export const editorMethods = {
 
   // The preview becomes the editor in place: same text, same scroll.
   editFromReading(cx) {
-    if (!this.ed || !this.edReadOnly) return;
+    if (!this.ed || !this.edReadOnly || this.file?.on) return;
     this.edReadOnly = false;
     this.edLive = null;
     this.setViewer(this.viewerId, { editing: true, preview: false });
@@ -182,6 +193,8 @@ export const editorMethods = {
     if (!this.edDraftTimer) {
       this.edDraftTimer = true;
       cx.timer.every(DRAFT_MS, (cx) => this.keepDraft(cx));
+      // Mermaid diagrams the live layout asked for, drawn in the background.
+      cx.timer.every(300, (cx) => this.drawDiagrams(cx));
     }
     cx.notify();
   },
@@ -214,9 +227,9 @@ export const editorMethods = {
   resumeEditing(cx) {
     const asked = this.viewerEntry()?.editing ?? this.viewerEditing;
     if (this.ed || this.edStarting || this.editable === false) return;
-    if (this.text === undefined || this.problem || !this.file || this.file.on) return;
-    if (asked) this.startEditing(cx);
-    else if (isMarkdown(this.file.path) && this.markdownView() === "preview") this.startEditing(cx, { readOnly: true });
+    if (this.text === undefined || this.problem || !this.file) return;
+    if (asked && !this.file.on) this.startEditing(cx);
+    else if (isMarkdown(this.file.path) && this.markdownView() === "preview" && this.text.length <= LIVE_MAX_CHARS) this.startEditing(cx, { readOnly: true });
   },
 
   // The tab is switching to another file: unsaved edits are kept as a draft.
@@ -599,6 +612,14 @@ export const editorMethods = {
 
   // ---- pointer ----
 
+  // Cmd held while editing live markdown: links show the hand, as a click would open them.
+  trackCmd(modifiers, cx) {
+    const cmd = Boolean(modifiers?.platform);
+    if (cmd === Boolean(this.edCmd)) return;
+    this.edCmd = cmd;
+    if (this.liveOn() && !this.edReadOnly) cx.notify();
+  },
+
   editorMouseDown(event, cx) {
     const ed = this.ed;
     if (!ed || !event.local_position) return;
@@ -606,12 +627,15 @@ export const editorMethods = {
     const point = unzoom(event.local_position);
     const pos = this.posAt(point);
     // A task's box ticks on a click, in the preview and while editing.
-    const task = this.liveOn() && event.click_count === 1 && !event.modifiers?.shift ? this.liveTaskAt(point) : null;
+    // A file on another machine can't be saved, so its tasks don't tick.
+    const task = this.liveOn() && !this.file?.on && event.click_count === 1 && !event.modifiers?.shift ? this.liveTaskAt(point) : null;
     if (task) return this.toggleTask(task, cx);
+    const fold = this.liveOn() && event.click_count === 1 && !event.modifiers?.shift ? this.liveFoldAt(point) : -1;
+    if (fold >= 0) return this.toggleFold(fold, cx);
     // A link opens on a click in the preview, on Cmd-click while editing.
     if (this.liveOn() && event.click_count === 1 && !event.modifiers?.shift && (this.edReadOnly || event.modifiers?.platform)) {
       const url = this.edSyntax?.linkAt(ed.doc, pos);
-      if (url) return this.followLink(url, cx);
+      if (url) return this.liveFollow(url, cx) || this.followLink(url, cx);
     }
     if (event.click_count === 2) {
       ed.selectWord(pos);
@@ -629,6 +653,7 @@ export const editorMethods = {
 
   editorMouseMove(event, cx) {
     const ed = this.ed;
+    this.trackCmd(event.modifiers, cx);
     if (this.edThumb) return this.dragThumb(event, cx);
     if (!ed || !this.edDrag || event.pressed_button !== "left") return;
     const point = unzoom(event.local_position);
@@ -811,7 +836,7 @@ export const editorMethods = {
               })
               .child(this.edFind.replace ? "▾" : "▸"),
           )
-          .child(TextField({ id: "ed-find-input", state: this.edQuery, height: 26 }))
+          .child(TextField({ id: "ed-find-input", state: this.edQuery, height: 26, focused: Boolean(this.edQueryFocused) }))
           .child(toggle("ed-find-case", "Aa", "caseSensitive", "Match case"))
           .child(toggle("ed-find-word", "ab", "wholeWord", "Whole word"))
           .child(toggle("ed-find-regex", ".*", "regex", "Regular expression"))
@@ -831,7 +856,7 @@ export const editorMethods = {
         el.child(
           row("ed-replace-row")
             .child(div().flex_none().w(16))
-            .child(TextField({ id: "ed-replace-input", state: this.edReplace, height: 26 }))
+            .child(TextField({ id: "ed-replace-input", state: this.edReplace, height: 26, focused: Boolean(this.edReplaceFocused) }))
             .child(TextButton({ id: "ed-replace-one", label: "Replace", onClick: (cx) => this.replaceOne(cx) }))
             .child(TextButton({ id: "ed-replace-all", label: "All", onClick: (cx) => this.replaceAll(cx) })),
         ),
@@ -1089,6 +1114,7 @@ export const editorMethods = {
       .track_focus(this.edFocus)
       .key_context("MyazinEditor")
       .on_key_down((event, cx) => this.editorKey(event, cx))
+      .on_modifiers_changed((event, cx) => this.trackCmd(event.modifiers, cx))
       .when(Boolean(notice), (el) => el.child(notice))
       .when(this.edFind.open && Boolean(this.edQuery), (el) => el.child(this.findBar()))
       .child(

@@ -1,6 +1,7 @@
 // The design kit: Herdr's own conventions, measured from its shipped mods, as
 // tokens and small components. UI only: values in, callbacks out, no Git or
 // Herdr commands. Components return ordinary elements, so callers can chain.
+import { appear, arm } from "../../views/motion.js";
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Popover, Textarea } from "gpui-base";
 import { theme, settings } from "herdr";
@@ -16,23 +17,23 @@ export const SIZE = {
   tab: 29,
   row: 28,
   group: 30,
-  menu: 31,
+  menu: 24, // Every menu row in Myazin Files, Git half and Files half alike.
   icon: 26,
   iconSmall: 20,
 };
-// The tree's grid: a 14px slot and a 6px gap. Every row at a depth starts in the
-// same column, a folder with its chevron and a file with its icon, and names align.
+// The tree's grid, the same as Myazin Files' tree: 26px rows, a 14px step per level, and
+// a file keeps an empty chevron slot before its icon, so its name lines up with its
+// sibling folders' names.
 const SLOT = 14;
 const ROW_GAP = 6;
 const ROW_PADDING = 8;
-const INDENT = SLOT + ROW_GAP;
+const ROW_HEIGHT = 26;
+const INDENT = SLOT;
 // One turn of a spinning icon, the speed of Herdr's own spinner.
 export const SPIN_MS = 900;
-const GUIDE_X = ROW_PADDING + SLOT / 2 - 0.5;
-const STEM = 7; // From just under a 12px chevron, centred in a 28px row, to the row's end.
 
 // shortcut: icons resolve inside this mod, upgrade when the kit is copied into a second mod.
-const ICONS = "mods/myazin-git/icons";
+const ICONS = "mods/myazin-files/changes/icons";
 
 export const codeFont = () => settings().font_family ?? "JetBrains Mono";
 // The terminals' size, which a layout can set. Rows and columns of code grow with it.
@@ -250,24 +251,13 @@ export function GroupHeader({
     .when(Boolean(action), (el) => el.child(action));
 }
 
-// A list row. `depth` indents it, with a guide under each ancestor's chevron;
-// rows touch, so the guides read as one line. `stem` starts an open folder's
-// guide right under its own chevron, so it joins the rows inside.
-export function Row({ id, depth = 0, selected = false, stem = false, onClick }) {
+// A list row. `depth` indents it; like Myazin Files' tree it draws no guide lines.
+export function Row({ id, depth = 0, selected = false, onClick }) {
   const t = theme();
-  const guide = (level) =>
-    div()
-      .absolute()
-      .bottom(0)
-      .left(GUIDE_X + level * INDENT)
-      .w(1)
-      .bg(t.border);
-  const guides = Array.from({ length: depth }, (_, level) => guide(level).top(0));
-  if (stem) guides.push(guide(depth).h(STEM));
   return h_flex()
     .id(id)
     .relative()
-    .h(SIZE.row)
+    .h(ROW_HEIGHT)
     .flex_none()
     .pl(ROW_PADDING + depth * INDENT)
     .pr(ROW_PADDING)
@@ -277,9 +267,11 @@ export function Row({ id, depth = 0, selected = false, stem = false, onClick }) 
     .cursor_pointer()
     .when(selected, (el) => el.bg(t.selected))
     .hover((s) => s.bg(t.hover))
-    .when(Boolean(onClick), (el) => el.on_click((_e, cx) => onClick(cx)))
-    .children(guides);
+    .when(Boolean(onClick), (el) => el.on_click((_e, cx) => onClick(cx)));
 }
+
+// The chevron's room in a file row of the tree.
+export const ChevronSlot = () => div().w(SLOT).flex_none();
 
 export function DiffStat({ add, del }) {
   const t = theme();
@@ -291,9 +283,31 @@ export function DiffStat({ add, del }) {
     .when(del > 0, (el) => el.child(div().text_color(t.ansi1).child(`−${del}`)));
 }
 
-export function StatusLetter(status) {
-  const t = theme();
-  const color = status === "A" ? t.ansi2 : status === "D" || status === "U" ? t.ansi1 : t.blocked;
+// The colours of Myazin Files' tree (its views/ui.js GIT_COLORS): VS Code's Git decorations
+// from the owner's profile. They don't follow the Herdr theme. Deleted files stay readable
+// here in the stageDeleted red: the tree never lists them, this panel does.
+const GIT_COLORS = {
+  modified: "#71adff",
+  untracked: "#e88f89",
+  added: "#4CAF50",
+  conflicting: "#e88f89",
+  renamed: "#73C991",
+  stageModified: "#E2C08D",
+  stageDeleted: "#c74e39",
+};
+
+// A file's colour for its status letter in a group: staged changes take VS Code's "stage"
+// shades, a new file in the work tree is untracked, a conflict is a conflict.
+export function statusColor(status, scope) {
+  if (scope === "conflict" || status === "U") return GIT_COLORS.conflicting;
+  if (status === "D") return GIT_COLORS.stageDeleted;
+  if (status === "R" || status === "C") return GIT_COLORS.renamed;
+  if (status === "A") return scope === "unstaged" ? GIT_COLORS.untracked : GIT_COLORS.added;
+  return scope === "staged" ? GIT_COLORS.stageModified : GIT_COLORS.modified;
+}
+
+export function StatusLetter(status, scope) {
+  const color = statusColor(status, scope);
   return div()
     .w(12)
     .flex_none()
@@ -324,8 +338,9 @@ export function TextBox({ id, state, focused, label, height = 84 }) {
     .px(10)
     .py(7)
     .rounded(RADIUS.button)
-    .border_1()
-    .border_color(focused ? t.accent : t.border)
+    .border(0.5 / (settings().zoom || 1)) // One Retina device pixel, as Myazin Files' hairline().
+    // As Myazin Files' fields: no fill, lavender border in focus.
+    .border_color(focused ? (isLight(t.background) ? "#7287fd" : "#b4befe") : t.border)
     .text_size(TEXT.small)
     .text_color(t.foreground)
     .accessibility_label(label);
@@ -421,9 +436,12 @@ export function Menu({
     .open(open)
     .anchor(anchor)
     .track_focus(focus)
-    .on_open_change((value, cx) => onOpenChange(value, cx))
+    .on_open_change((value, cx) => {
+      if (value) arm(`menu:${id}`, cx);
+      onOpenChange(value, cx);
+    })
     .trigger(trigger)
-    .when(open, (el) => el.content(body));
+    .when(open, (el) => el.content(appear(body, `menu:${id}`, { drop: true })));
 }
 
 export function MenuLabel(text) {
