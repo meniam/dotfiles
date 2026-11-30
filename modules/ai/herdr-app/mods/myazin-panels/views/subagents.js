@@ -67,7 +67,7 @@ export class SubagentList {
             : svg(ICON("check")).size(11).flex_none().text_color(t.dim),
         )
         .child(div().flex_1().min_w(0).truncate().child(x.description || x.type))
-        .child(div().flex_none().max_w(110).truncate().px(6).py(1).rounded(5).bg(t.raised).text_size(10.5).text_color(t.dim).child(x.type))
+        .child(div().flex_none().max_w(110).truncate().px(6).py(1).rounded(4).bg(t.raised).text_size(10).text_color(t.dim).child(x.type))
         .child(div().flex_none().w(30).text_right().text_size(11).text_color(t.dim).child(ago(Date.now() - x.at)));
     return v_flex()
       .size_full()
@@ -110,8 +110,8 @@ export class SubagentPage {
       v_flex()
         .id(`para-${i}`)
         .gap(4)
-        .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(label))
-        .child(div().text_size(12.5).text_color(t.foreground).child(text));
+        .child(div().text_size(10).font_semibold().text_color(t.dim).child(label))
+        .child(div().text_size(12.8).text_color(t.foreground).child(text));
     const page = this.page;
     return v_flex()
       .size_full()
@@ -126,14 +126,14 @@ export class SubagentPage {
           .border_b_1()
           .border_color(t.border)
           .child(svg(ICON("bot")).size(14).flex_none().text_color(t.dim))
-          .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12.5).text_color(t.foreground).child(p.title ?? "Sub-agent"))
-          .child(div().flex_none().px(6).py(1).rounded(5).bg(t.raised).text_size(10.5).text_color(t.dim).child(p.type ?? ""))
+          .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12.8).text_color(t.foreground).child(p.title ?? "Sub-agent"))
+          .child(div().flex_none().px(6).py(1).rounded(4).bg(t.raised).text_size(10).text_color(t.dim).child(p.type ?? ""))
           .child(
             div()
               .id("close")
               .flex_none()
               .p(4)
-              .rounded(5)
+              .rounded(6)
               .text_color(t.dim)
               .hover((s) => s.bg(t.hover).text_color(t.foreground))
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())

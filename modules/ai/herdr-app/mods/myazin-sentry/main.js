@@ -767,11 +767,11 @@ export default class Sentry extends View {
       .when(on, (el) => el.bg(activeFill(theme())))
       .when(!on, (el) => el.hover((el) => el.bg(o.raised)))
       .cursor_pointer()
-      .child(div().flex_none().w(3).h(16).rounded(2).when(on, (el) => el.bg(color)))
+      .child(div().flex_none().w(3).h(16).rounded_full().when(on, (el) => el.bg(color)))
       .child(div().flex_none().w(8).h(8).rounded_full().bg(color))
-      .child(div().flex_none().w(wide ? 130 : 100).font_family(MONO).text_size(11.5).text_color(o.muted).truncate().child(is.shortId))
+      .child(div().flex_none().w(wide ? 130 : 100).font_family(MONO).text_size(11).text_color(o.muted).truncate().child(is.shortId))
       .child(h_flex().flex_1().min_w(0).gap(8).items_center()
-        .child(div().flex_shrink(1).min_w(0).truncate().text_size(13.5).when(on, (el) => el.font_medium()).text_color(o.fg).child(is.title))
+        .child(div().flex_shrink(1).min_w(0).truncate().text_size(13).when(on, (el) => el.font_medium()).text_color(o.fg).child(is.title))
         .when(wide && Boolean(is.culprit), (el) => el.child(div().flex_shrink(2).min_w(0).truncate().text_size(12).text_color(o.dim).child(is.culprit))))
       .when(ag.length > 0, (el) => el.child(busy
         ? h_flex().flex_none().gap(4).items_center().child(icon("work", o.work, 12).spin(1100)).child(div().text_size(12).text_color(o.work).child("agent"))
@@ -783,7 +783,7 @@ export default class Sentry extends View {
   }
 
   heading(o, label, n) {
-    return h_flex().flex_none().h(HEADING_H).px(10).pt(8).gap(8).items_center().text_size(10.5)
+    return h_flex().flex_none().h(HEADING_H).px(10).pt(8).gap(8).items_center().text_size(10)
       .child(div().font_semibold().text_color(o.dim).child(label.toUpperCase()))
       .child(div().font_medium().text_color(o.dim).child(String(n)))
       .child(div().flex_1().h(1).bg(o.line));
@@ -793,7 +793,7 @@ export default class Sentry extends View {
     let bar = h_flex().flex_none().gap(4).items_center().children(TABS.map((tb) => {
       const on = tb.id === this.tab;
       const l = this.lists[tb.id];
-      return h_flex().id(`tab-${tb.id}`).flex_none().h(28).px(10).gap(7).items_center().rounded(7).cursor_pointer().text_size(12.5)
+      return h_flex().id(`tab-${tb.id}`).flex_none().h(28).px(10).gap(7).items_center().rounded(7).cursor_pointer().text_size(12.8)
         .when(on, (el) => el.bg(activeFill(t)))
         .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
         .on_click((_e, cx) => {
@@ -905,11 +905,11 @@ export default class Sentry extends View {
           .child(chip(o, "level", [div().w(7).h(7).rounded_full().bg(color), is.level], { color }))
           .child(chip(o, "status", [status], { color: is.status === "resolved" ? o.review : null, click: (cx) => this.statusMenu(cx) }))
           .when(is.isUnhandled, (el) => el.child(chip(o, "unhandled", ["unhandled"], { color: o.fix })))
-          .child(div().font_family(MONO).text_size(12.5).text_color(o.muted).child(is.shortId))
-          .child(div().text_size(12.5).text_color(o.dim).child(is.project?.slug ?? ""))
+          .child(div().font_family(MONO).text_size(12.8).text_color(o.muted).child(is.shortId))
+          .child(div().text_size(12.8).text_color(o.dim).child(is.project?.slug ?? ""))
           .child(div().flex_1()),
       )
-      .child(div().flex_none().text_size(17).font_semibold().text_color(o.fg).line_height(1.35).child(is.title ?? ""))
+      .child(div().flex_none().text_size(13).font_semibold().text_color(o.fg).line_height(1.35).child(is.title ?? ""))
       .when(Boolean(is.culprit), (el) => el.child(div().flex_none().font_family(MONO).text_size(12).text_color(o.muted).child(is.culprit)))
       .child(this.field(o, "Events", [txt(`${num(is.count)} events`), txt("·", o.dim), txt(`${num(is.userCount)} users`), txt("·", o.dim),
         txt(`first ${ago(when(is.firstSeen))}`, o.muted), txt(`last ${ago(when(is.lastSeen))}`, o.muted)]))
@@ -918,7 +918,7 @@ export default class Sentry extends View {
       .when((d?.tags ?? []).length > 0, (el) => el.child(this.field(o, "Tags", (d?.tags ?? []).map(([k, v], i) => chip(o, `tg-${i}`, [div().text_color(o.dim).child(k), v], { mono: true })))))
       .when(is.links.length > 0, (el) => el.child(this.field(o, "Linked", is.links.map((l, i) =>
         chip(o, `ln-${i}`, [l.name], { color: o.accent, click: (cx) => (l.linear ? this.openLinear(cx) : this.open(l.url, cx)) })))))
-      .when(ag.length === 0, (el) => el.child(h_flex().flex_none().gap(10).items_center().px(12).py(8).rounded(8).bg(tint(o.accent, 0.1))
+      .when(ag.length === 0, (el) => el.child(h_flex().flex_none().gap(10).items_center().px(12).py(8).rounded(7).bg(tint(o.accent, 0.1))
         .child(icon("play", o.accent, 15))
         .child(div().flex_1().min_w(0).text_color(o.fg).child(this.startLine(is)))
         .child(h_flex().id("start-btn").flex_none().h(26).px(10).items_center().rounded(6).bg(o.accent).cursor_pointer().hover((s) => s.opacity(0.85))
@@ -926,16 +926,16 @@ export default class Sentry extends View {
           .child(div().text_size(12).font_semibold().text_color(o.surface).child("Start")))))
       .when(ag.length > 0, (el) => el.child(
         v_flex().flex_none().gap(1)
-          .child(div().px(2).pb(2).text_size(10.5).font_semibold().text_color(o.dim).child(`AGENTS ${ag.length}`))
+          .child(div().px(2).pb(2).text_size(10).font_semibold().text_color(o.dim).child(`AGENTS ${ag.length}`))
           .children(ag.slice(0, 4).map((a, i) => h_flex().id(`ag-${i}`).h(28).px(8).gap(8).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(o.raised))
             .on_click(() => {
               this.dismiss();
               run("agent.focus", { terminal: a.address });
             })
             .child(a.status === "working" ? icon("work", o.work, 14).spin(1100) : a.status === "blocked" ? icon("need", o.need, 14) : icon("idle", o.dim, 14))
-            .child(div().min_w(0).truncate().text_size(12.5).font_medium().text_color(o.fg).child(a.name))
+            .child(div().min_w(0).truncate().text_size(12.8).font_medium().text_color(o.fg).child(a.name))
             .child(div().flex_1())
-            .child(div().flex_none().text_size(11.5).text_color(o.dim).child(a.status ?? ""))))))
+            .child(div().flex_none().text_size(11).text_color(o.dim).child(a.status ?? ""))))))
       .child(div().flex_none().h(1).bg(o.line))
       .child(v_flex().id("is-body").h(360).min_h(0).flex_shrink(1).overflow_y_scrollbar().pr(6)
         .child(d
@@ -953,7 +953,7 @@ export default class Sentry extends View {
           .when(on, (el) => el.bg(activeFill(theme())))
           .when(!on, (el) => el.hover((s) => s.bg(activeFill(theme()))))
           .on_click((_e, cx) => this.choose(it, cx))
-          .child(div().flex_none().w(14).font_family(MONO).text_size(11.5).text_color(o.dim).child(String(i + 1)))
+          .child(div().flex_none().w(14).font_family(MONO).text_size(11).text_color(o.dim).child(String(i + 1)))
           .when(Boolean(it.icon), (el) => el.child(icon(it.icon, o.muted, 13)))
           .child(div().text_size(13).when(on, (el) => el.font_medium()).text_color(on ? o.fg : o.muted).child(it.label));
       }));
@@ -993,7 +993,7 @@ export default class Sentry extends View {
 
   signInView(o) {
     return v_flex().flex_none().gap(12).px(14).py(18).items_start()
-      .child(div().text_size(15).font_semibold().text_color(o.fg).child("Sentry did not accept the token"))
+      .child(div().text_size(13).font_semibold().text_color(o.fg).child("Sentry did not accept the token"))
       .child(div().text_size(13).text_color(o.muted).line_height(1.5).child(
         `The token comes from the expert-sentry profile ${this.c?.profile ? `"${this.c.profile}" ` : ""}in ${this.settings.connection.config}: ` +
         "its token_env variable, else its token_file. Put a user auth token there with the scopes org:read, project:read, " +
@@ -1031,7 +1031,7 @@ export default class Sentry extends View {
         cx.notify();
       })
       .when(scr === "list" && !this.signedOut, (el) => el
-        .child(h_flex().h(36).flex_none().px(12).gap(10).items_center().rounded(9).border(fieldLine()).border_color(fieldBorder(t, true))
+        .child(h_flex().h(36).flex_none().px(12).gap(10).items_center().rounded(7).border(fieldLine()).border_color(fieldBorder(t, true))
           .child(icon("search", o.dim, 15))
           .child(Input.new(this.input).flex_1().h_full().text_size(13).text_color(o.fg))
           .when(this.demo, (el) => el.child(div().flex_none().text_size(12).text_color(o.muted).child("Demo · made-up organization"))))

@@ -28,7 +28,7 @@ import { orderMethods, SPACE_SORTS, spaceSortOf } from "./spaces-order.js";
 import { loadSettings } from "../settings.js";
 import { DEFAULT_SETTINGS } from "../defaults.js";
 import { findNode } from "./find-node.js";
-import { TEXT, Icon, IconButton, Badge, Rail, Menu, MenuLabel, MenuOption, activeFill } from "./ui.js";
+import { TEXT, Icon, IconButton, Badge, Rail, Menu, MenuOption, activeFill } from "./ui.js";
 import {
   FOLDERS,
   MACHINE_COLORS_KEY,
@@ -329,7 +329,7 @@ export class Spaces {
       .mb(6)
       .p(2)
       .gap(1)
-      .rounded(9)
+      .rounded(7)
       .border_1()
       .border_color(t.border)
       .bg(t.background)
@@ -378,7 +378,7 @@ export class Spaces {
     const tile = div()
       .size(18)
       .flex_none()
-      .rounded(5)
+      .rounded(4)
       .bg(colorFill(f.color, t))
       .flex()
       .items_center()
@@ -389,10 +389,10 @@ export class Spaces {
       .relative()
       .h(30)
       .flex_none()
-      .rounded(8)
+      .rounded(7)
       .cursor_pointer()
       .items_center()
-      .when(hot, (el) => el.bg(t.selected).border_1().border_color(t.accent))
+      .when(hot, (el) => el.bg(activeFill(t)).border_1().border_color(t.accent))
       .when(!hot, (el) => el.hover((s) => s.bg(t.hover)))
       .on_hover((h, cx) => {
         if (h) this.hot = hoverKey;
@@ -807,7 +807,7 @@ export class Spaces {
       .child(
         div()
           .size(6)
-          .rounded(3)
+          .rounded_full()
           .flex_none()
           .bg(connected ? t.ansi2 : t.dim),
       )
@@ -886,7 +886,7 @@ export class Spaces {
       .h(rowHeight({ tree }))
       .flex_none()
       .justify_center()
-      .rounded(8)
+      .rounded(7)
       .when(lit, (el) => el.bg(activeFill(t)))
       .when(!lit, (el) => el.hover((s) => s.bg(t.hover)))
       .when((this.renderFrame?.sort ?? spaceSortOf()).id === "manual" && this.pressed === w.id && this.over !== w.id, (el) =>
@@ -971,7 +971,7 @@ export class Spaces {
       .mt(6)
       .h(34)
       .flex_none()
-      .rounded(8)
+      .rounded(7)
       .border_1()
       .border_dashed()
       .border_color(hot ? t.accent : t.border)
@@ -1054,7 +1054,7 @@ export class Spaces {
     return h_flex()
       .size(18)
       .flex_none()
-      .rounded(5)
+      .rounded(4)
       .bg(colorFill(color, t))
       .items_center()
       .justify_center()
@@ -1074,7 +1074,7 @@ export class Spaces {
       .relative()
       .h(30)
       .flex_none()
-      .rounded(8)
+      .rounded(7)
       .items_center()
       .justify_center()
       .cursor_pointer()
@@ -1236,12 +1236,12 @@ export class Spaces {
         muted: true,
       }),
       children: [
-        MenuLabel("Sort spaces"),
+        // No heading, as in every Myazin menu: each row says it sorts.
         ...SPACE_SORTS.map((s) =>
           MenuOption({
             id: `space-sort-${s.id}`,
             icon: s.icon,
-            label: s.label,
+            label: `Sort: ${s.label}`,
             selected: s.id === sort.id,
             onClick: (cx) => {
               setShared("spaces.sort", s.id);
@@ -1315,7 +1315,7 @@ export class Spaces {
           .min_w(0)
           .h(28)
           .px(10)
-          .rounded(8)
+          .rounded(7)
           .border(fieldLine())
           .border_color(fieldBorder(t, this.filterFocused))
           .text_size(TEXT.small)

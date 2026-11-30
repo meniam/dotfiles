@@ -165,13 +165,13 @@ export class Header {
       .px(7)
       .gap(5)
       .items_center()
-      .rounded(9)
+      .rounded(4)
       .border_1()
       .border_color("#00000000")
       .bg(t.raised)
       .cursor_pointer()
       .font_family("JetBrains Mono")
-      .text_size(10.5)
+      .text_size(10)
       .tooltip(`Copy the session id ${s.id}`)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
@@ -195,10 +195,10 @@ export class Header {
       .gap(5)
       .items_center()
       .font_family("JetBrains Mono")
-      .text_size(10.5)
+      .text_size(10)
       .text_color(t.dim)
       .tooltip(`Context: ${formatTokens(used)} of ${formatTokens(size)} (${Math.round(pct)}%)`)
-      .child(div().w(28).h(4).rounded(2).bg(t.border).child(div().h(4).rounded(2).bg(pct >= a.context_warn ? t.blocked : t.muted).w(Math.min(1, pct / 100) * 28)))
+      .child(div().w(28).h(4).rounded_full().bg(t.border).child(div().h(4).rounded_full().bg(pct >= a.context_warn ? t.blocked : t.muted).w(Math.min(1, pct / 100) * 28)))
       .child(formatTokens(used));
   }
 
@@ -264,11 +264,11 @@ export class Header {
             .px(6)
             .gap(4)
             .items_center()
-            .rounded(5)
+            .rounded(4)
             .bg(t.raised)
             .text_color(t.muted)
             .child(svg(ICON("branch")).size(11).flex_none())
-            .child(div().truncate().font_family("JetBrains Mono").text_size(10.5).child(p.branch)),
+            .child(div().truncate().font_family("JetBrains Mono").text_size(10).child(p.branch)),
         ),
       )
       .when(wide && Boolean(origin), (el) => el.child(div().flex_none().max_w(220).truncate().text_size(11).text_color(t.dim).child(origin)))
@@ -283,7 +283,7 @@ export class Header {
             .px(5)
             .gap(4)
             .items_center()
-            .rounded(5)
+            .rounded(4)
             .cursor_pointer()
             .text_size(11)
             .text_color(this.subs.running ? t.working : t.dim)
@@ -308,7 +308,7 @@ export class Header {
             .px(6)
             .gap(4)
             .items_center()
-            .rounded(5)
+            .rounded(4)
             .cursor_pointer()
             .bg(t.raised)
             .text_size(11)
@@ -326,7 +326,7 @@ export class Header {
       )
       .when(st === "working", (el) => el.child(svg(ICON("spinner")).size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", (el) =>
-        el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")),
+        el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(4).bg(t.blocked + "26").text_size(10).font_semibold().text_color(t.blocked).child("Needs you")),
       )
       .when(st === "done", (el) => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
       .when(Boolean(agentTools), (el) =>

@@ -34,7 +34,7 @@ export class CloseTab {
     const t = theme();
     if (!this.ready) return div().id("myazin-tabs-close").track_focus(this.handle).size_full();
     const button = (id, label, bg, fg, onClick) =>
-      h_flex().id(id).h(32).px(14).items_center().rounded(8).border_1().border_color(id === "no" ? t.input : bg).bg(bg).text_color(fg).cursor_pointer().hover((s) => s.opacity(0.88)).on_click(onClick).child(label);
+      h_flex().id(id).h(32).px(14).items_center().rounded(6).border_1().border_color(id === "no" ? t.input : bg).bg(bg).text_color(fg).cursor_pointer().hover((s) => s.opacity(0.88)).on_click(onClick).child(label);
     return v_flex()
       .id("myazin-tabs-close")
       .track_focus(this.handle)
@@ -48,10 +48,10 @@ export class CloseTab {
       .min_h(0)
       .p(18)
       .gap(12)
-      .rounded(8)
+      .rounded(7)
       .bg(t.popover)
       .text_size(13)
-      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child("Close tab?")).child(div().text_size(11).text_color(t.dim).child("Esc")))
+      .child(h_flex().items_center().child(div().flex_1().text_size(13).font_semibold().text_color(t.foreground).child("Close tab?")).child(div().text_size(11).text_color(t.dim).child("Esc")))
       .child(div().flex_1().min_h(0).truncate().text_color(t.muted).child(this.name ? `«${this.name}» and its terminals will end.` : "Its terminals will end."))
       .child(
         h_flex()

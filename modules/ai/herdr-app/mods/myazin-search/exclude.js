@@ -147,7 +147,7 @@ export const excludeMethods = {
       .child(picture ? image(picture).size(16).flex_none() : div().w(16).flex_none())
       .child(div().flex_1().min_w(0).truncate().text_color(out ? t.dim : t.foreground).when(r.state === "on", (el) => el.line_through()).child(r.title))
       .when(r.state === "above", (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("with its parent")))
-      .child(div().flex_none().text_size(11.5).text_color(t.dim).child(`${grouped(r.count)} files`));
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(`${grouped(r.count)} files`));
   },
 
   exView(t) {
@@ -166,14 +166,14 @@ export const excludeMethods = {
       .bg(t.popover)
       .on_key_down((e, cx) => this.exKey(e, cx, rows))
       .child(h_flex().px(16).gap(8).items_end()
-        .child(div().text_size(14).font_semibold().text_color(t.foreground).child(`Exclude folders · ${name}`))
-        .when(Boolean(this.ex.on), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(`on ${this.ex.on}`)))
+        .child(div().text_size(13).font_semibold().text_color(t.foreground).child(`Exclude folders · ${name}`))
+        .when(Boolean(this.ex.on), (el) => el.child(div().text_size(11).text_color(t.dim).child(`on ${this.ex.on}`)))
         .child(div().flex_1())
-        .child(div().text_size(11.5).text_color(n ? t.lavender : t.dim).child(n ? `${n} left out` : "nothing left out")))
-      .child(h_flex().h(36).flex_none().px(15).gap(10).items_center().rounded(9).border(fieldLine()).border_color(fieldBorder(t, true))
+        .child(div().text_size(11).text_color(n ? t.lavender : t.dim).child(n ? `${n} left out` : "nothing left out")))
+      .child(h_flex().h(36).flex_none().px(15).gap(10).items_center().rounded(7).border(fieldLine()).border_color(fieldBorder(t, true))
         .child(Input.new(this.exInput).flex_1().h_full().text_size(12.8).text_color(t.foreground))
         .child(div().text_size(11).text_color(t.dim).child("Esc")))
-      .when(this.ex.everywhere.length > 0, (el) => el.child(div().px(16).text_size(11.5).text_color(t.dim).truncate()
+      .when(this.ex.everywhere.length > 0, (el) => el.child(div().px(16).text_size(11).text_color(t.dim).truncate()
         .child(`Left out everywhere (settings): ${this.ex.everywhere.join(", ")}`)))
       .when(Boolean(this.ex.saveProblem), (el) => el.child(div().px(16).text_size(12).text_color(t.blocked).child(this.ex.saveProblem)))
       .child(rows.length ? this.list(t, rows, (r, i, on) => this.exRow(t, r, i, on)) : div().px(16).py(14).text_size(13).text_color(t.dim).child(say))

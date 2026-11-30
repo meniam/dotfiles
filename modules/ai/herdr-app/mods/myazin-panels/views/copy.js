@@ -56,7 +56,7 @@ export class CopyMode {
       h_flex()
         .gap(8)
         .child(div().w(84).flex_none().font_family("JetBrains Mono").text_size(11).text_color(t.foreground).child(keys))
-        .child(div().text_size(11.5).text_color(t.dim).child(what));
+        .child(div().text_size(11).text_color(t.dim).child(what));
     return v_flex()
       .id("copy-mode")
       .track_focus(this.handle)
@@ -72,7 +72,7 @@ export class CopyMode {
           .mb(2)
           .items_center()
           .child(svg("mods/myazin-panels/icons/copy.svg").size(14).text_color(t.accent))
-          .child(div().font_semibold().text_size(12.5).text_color(t.foreground).child("Copy mode"))
+          .child(div().font_semibold().text_size(12.8).text_color(t.foreground).child("Copy mode"))
           .child(div().flex_1())
           .child(div().text_size(11).text_color(t.dim).child(sel ? `${rows} line${rows === 1 ? "" : "s"}` : "no selection")),
       )

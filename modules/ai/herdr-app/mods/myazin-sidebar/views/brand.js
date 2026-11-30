@@ -55,7 +55,7 @@ export class Brand {
       .pr(10)
       .gap(4)
       .items_center()
-      .text_size(13.5)
+      .text_size(13)
       // On macOS the traffic lights sit at the left of this line.
       .when(macos && !window()?.fullscreen && !collapsed, (el) => el.pl(76))
       .when(!collapsed, (el) =>

@@ -46,7 +46,7 @@ export class TabList {
       const icon = TabIcon(byTab.get(tab.id) ?? [], t, sources);
       const mark = StatusMark(tab.status, t);
       const when = tab.settled ? (tab.settled_at ? ago(Date.now() - tab.settled_at) : "away") : "";
-      return h_flex().id(`row-${tab.id}`).h(30).px(8).gap(8).flex_none().items_center().rounded(6).cursor_pointer()
+      return h_flex().id(`row-${tab.id}`).h(24).px(8).gap(9).flex_none().items_center().rounded(7).cursor_pointer()
         .bg(i === cursor ? activeFill(t) : t.popover).hover((s) => s.bg(activeFill(t)))
         .on_click(() => this.pick(tab))
         .when(Boolean(icon), (el) => el.child(icon))

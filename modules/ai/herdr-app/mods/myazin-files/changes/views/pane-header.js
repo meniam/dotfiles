@@ -105,7 +105,7 @@ export const paneHeaderMethods = {
             .items_center()
             .rounded(4)
             .bg(`${t.blocked}26`)
-            .text_size(10.5)
+            .text_size(10)
             .font_semibold()
             .text_color(t.blocked)
             .child("Needs you"),

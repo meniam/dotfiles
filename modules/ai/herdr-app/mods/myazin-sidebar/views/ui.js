@@ -8,15 +8,16 @@ import { theme } from "herdr";
 // Plain px: Herdr scales a mod's sizes by zoom itself.
 export const TEXT = {
   badge: 10,
-  avatar: 10.5,
+  avatar: 10,
   caption: 11,
-  label: 11.5,
+  label: 11,
   small: 12,
   menu: 12.8,
   body: 13,
 };
 const RADIUS = { small: 4, control: 6, row: 7 };
-export const SIZE = { group: 30, menu: 31, row: 28, icon: 26, iconSmall: 20 };
+// menu: a menu row, 24 as in every Myazin menu (Myazin Files).
+export const SIZE = { group: 30, menu: 24, row: 28, icon: 26, iconSmall: 20 };
 
 export const Icon = (name, size = 14) =>
   svg(`mods/myazin-sidebar/icons/${name}.svg`).size(size).flex_none();

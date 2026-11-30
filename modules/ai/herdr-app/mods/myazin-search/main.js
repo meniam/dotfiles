@@ -95,7 +95,9 @@ const CHIPS = Object.entries(PREFIXES).map(([p, kind]) => [p, kind === "prs" ? "
 const colors = () => {
   const t = theme();
   const light = isLight(t.background);
-  return { ...t, lavender: light ? "#6c5fc7" : "#b4befe", hit: light ? "#0969da" : "#58a6ff", path: light ? "#59636e" : "#7d8590" };
+  // The lavender is the one every Myazin mod uses (field.js fieldBorder); the matched letters
+  // take it too (title), so `hit` is gone.
+  return { ...t, lavender: fieldBorder(t, true), path: light ? "#59636e" : "#7d8590" };
 };
 
 const exists = async (mod) => Boolean(await readTextFile(`${appHome()}/mods/${mod}/mod.json`).catch(() => null));
@@ -593,8 +595,7 @@ export default class MyazinSearch extends View {
   }
 
   // Matched letters bold, in the lavender of a focused field (field.js fieldBorder), as Myazin
-  // Files lights its filter's matches. Themes don't all have `hit`: an unset colour stops the
-  // render.
+  // Files lights its filter's matches.
   title(t, text, hits, strong) {
     const base = strong ? t.foreground : t.muted;
     const lavender = fieldBorder(t, true);
@@ -646,11 +647,11 @@ export default class MyazinSearch extends View {
       // A file's folder follows its name, as in VS Code; other rows say what runs in them there.
       .child(r.kind === "file"
         ? div().flex_1().min_w(0).truncate().text_size(12).text_color(t.path).child(r.detail ?? "")
-        : div().flex_1().min_w(0).truncate().text_size(11.5).text_color(r.ask ? t.muted : t.dim).child(r.sub ?? ""))
+        : div().flex_1().min_w(0).truncate().text_size(11).text_color(r.ask ? t.muted : t.dim).child(r.sub ?? ""))
       .when(Boolean(r.last), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("last")))
       .when(Boolean(state), (el) => el.child(div().flex_none().text_size(11).text_color(state[1]).child(timed ? `${state[0]} · ${since}` : state[0])))
       .when(Boolean(tone), (el) => el.child(div().flex_none().text_size(11).text_color(tone).child(r.state)))
-      .when(Boolean(r.detail) && r.kind !== "file", (el) => el.child(div().flex_none().max_w(240).truncate().text_size(11.5).text_color(t.dim).child(r.detail)))
+      .when(Boolean(r.detail) && r.kind !== "file", (el) => el.child(div().flex_none().max_w(240).truncate().text_size(11).text_color(t.dim).child(r.detail)))
       .when(Boolean(r.key), (el) => el.child(this.key(t, r.key)));
   }
 
@@ -758,17 +759,17 @@ export default class MyazinSearch extends View {
         cx.notify();
       })
       .when(Boolean(this.compose), (el) => el.child(
-        v_flex().gap(8).px(15).py(10).rounded(9).border(fieldLine()).border_color(fieldBorder(t, true))
+        v_flex().gap(8).px(15).py(10).rounded(7).border(fieldLine()).border_color(fieldBorder(t, true))
           .child(h_flex().gap(10).items_center()
             .child(div().flex_1().truncate().text_size(12).text_color(t.lavender).child(chip))
             .child(div().text_size(11).text_color(t.dim).child("Esc")))
           .child(Textarea.new(this.note).w_full().text_size(12.8).text_color(t.foreground))
           .when(Boolean(this.compose?.rel), (el) => el.child(h_flex().child(
-            div().px(8).py(2).rounded(6).border_1().border_color(t.border).bg(t.raised).text_size(11.5).text_color(t.muted).truncate().child(`File: ${this.compose.rel}`),
+            div().px(8).py(2).rounded(6).border_1().border_color(t.border).bg(t.raised).text_size(11).text_color(t.muted).truncate().child(`File: ${this.compose.rel}`),
           ))),
       ))
       .when(!this.compose, (el) => el.child(
-        h_flex().h(36).flex_none().px(15).gap(10).items_center().rounded(9).border(fieldLine()).border_color(fieldBorder(t, true))
+        h_flex().h(36).flex_none().px(15).gap(10).items_center().rounded(7).border(fieldLine()).border_color(fieldBorder(t, true))
           .child(svg("mods/workspace-chrome/search.svg").size(15).text_color(t.dim))
           .when(Boolean(chip), (el) => el.child(div().flex_none().max_w(260).truncate().text_size(12).text_color(t.lavender).child(chip)))
           .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground))
@@ -795,8 +796,8 @@ export default class MyazinSearch extends View {
           this.typed(cx);
           cx.notify();
         })
-        .child(div().font_semibold().text_size(11.5).text_color(p === on ? t.lavender : t.dim).child(p))
-        .child(div().text_size(11.5).text_color(p === on ? t.foreground : t.muted).child(label)),
+        .child(div().font_semibold().text_size(11).text_color(p === on ? t.lavender : t.dim).child(p))
+        .child(div().text_size(11).text_color(p === on ? t.foreground : t.muted).child(label)),
     )).when(on === "/" && Boolean(this.root), (el) => el.child(div().flex_1()).child(
       // Under /: the folders this project leaves out, and the dialog that changes them.
       h_flex().id("ms-chip-exclude").gap(5).px(8).py(3).items_center().rounded(6).cursor_pointer()
@@ -805,8 +806,8 @@ export default class MyazinSearch extends View {
           this.close();
           this.openExclude();
         })
-        .child(div().text_size(11.5).text_color(t.dim).child("⊘"))
-        .child(div().text_size(11.5).text_color(t.muted).child(this.projectExclude?.length ? `${this.projectExclude.length} folders left out` : "exclude folders")),
+        .child(div().text_size(11).text_color(t.dim).child("⊘"))
+        .child(div().text_size(11).text_color(t.muted).child(this.projectExclude?.length ? `${this.projectExclude.length} folders left out` : "exclude folders")),
     ));
   }
 

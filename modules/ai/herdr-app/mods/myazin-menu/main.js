@@ -210,7 +210,7 @@ export default class Menu extends View {
       .opacity(this.shown === false ? 0 : 1)
       .transition("opacity", FADE)
       // Opened with frame: "none" (props.frame), it draws Herdr's border, corners and shadow.
-      .when(Boolean(props()?.frame), (el) => el.rounded(9).border_1().border_color(t.border).shadow_lg())
+      .when(Boolean(props()?.frame), (el) => el.rounded(7).border_1().border_color(t.border).shadow_lg())
       .track_focus(this.handle)
       .w_full()
       .min_h(0)
@@ -233,7 +233,8 @@ export default class Menu extends View {
             .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
-            .h(31)
+            // A menu row as in every Myazin menu: 24 high (Myazin Files' context menu).
+            .h(24)
             .px(8)
             .gap(9)
             .rounded(7)

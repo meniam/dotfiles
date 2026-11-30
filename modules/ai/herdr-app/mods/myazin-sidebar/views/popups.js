@@ -33,14 +33,15 @@ const lastName = (p) => {
 
 // `checked`: the option in force, with a check mark at the end (the list's sort).
 function item(t, id, label, action, { danger = false, icon = null, checked = false } = {}) {
+  // A menu row as in every Myazin menu: 24 high, 8 in, 9 between icon and label, radius 7.
   return h_flex()
     .id(id)
-    .h(30)
-    .px(10)
-    .gap(8)
+    .h(24)
+    .px(8)
+    .gap(9)
     .flex_none()
     .items_center()
-    .rounded(6)
+    .rounded(7)
     .cursor_pointer()
     .text_color(danger ? t.blocked : t.foreground)
     .hover((s) => s.bg(activeFill(t)))
@@ -114,7 +115,7 @@ function box(t, handle, view = null) {
   return v_flex()
     .id(view?.fadeId ?? "myazin-sidebar-popup")
     .when(Boolean(view), (el) => el.opacity(view.shown === false ? 0 : 1).transition("opacity", FADE))
-    .when(Boolean(props()?.frame), (el) => el.rounded(9).border_1().border_color(t.border).shadow_lg())
+    .when(Boolean(props()?.frame), (el) => el.rounded(7).border_1().border_color(t.border).shadow_lg())
     .track_focus(handle)
     .w_full()
     .min_h(0)
@@ -392,7 +393,7 @@ export class FolderDialog {
                 .flex_1()
                 .h(34)
                 .px(10)
-                .rounded(8)
+                .rounded(7)
                 .border(fieldLine())
                 .border_color(fieldBorder(t, this.focusedInput === input))
                 .text_size(TEXT.body)
@@ -408,7 +409,7 @@ export class FolderDialog {
         .px(14)
         .flex()
         .items_center()
-        .rounded(8)
+        .rounded(6)
         .cursor_pointer()
         .text_size(TEXT.menu)
         .font_medium()
@@ -445,7 +446,7 @@ export class FolderDialog {
         cx.stop_propagation();
         close();
       })
-      .child(div().text_size(15).font_semibold().child(fresh ? `New folder${machine ? ` on ${machine}` : ""}` : "Edit folder"))
+      .child(div().text_size(13).font_semibold().child(fresh ? `New folder${machine ? ` on ${machine}` : ""}` : "Edit folder"))
       .child(field("Name", this.name, null))
       .child(field("Start new spaces in", this.start, "Its + and New space here open a space there.", choose))
       .child(

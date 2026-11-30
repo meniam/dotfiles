@@ -28,7 +28,7 @@ import { BUSY, pickCopyImage, pickFetchImage, pickRm } from "../files/shell.js";
 import { appIcons, editorId, foundEditors, foundMicro } from "../actions/outside.js";
 import { LIVE_MAX_CHARS } from "./live.js";
 import { fileIcon, isLight } from "../files/file-icons.js";
-import { GUTTER_COLORS, TEXT, FileIcon, IconButton, Markdown, Message, MenuButton, PaneBar, TextButton, codeFont, codeSize } from "./ui.js";
+import { GUTTER_COLORS, TEXT, FileIcon, IconButton, Markdown, Message, MenuButton, PaneBar, TextButton, activeFill, codeFont, codeSize } from "./ui.js";
 
 const CHAR_WIDTH = 0.62; // Of the code font's size, to size the sideways scroll.
 const LINE_COLUMNS = 6; // The number column and a margin, in the same units.
@@ -463,7 +463,7 @@ export const viewerMethods = {
       .w_full()
       .items_center()
       .when(Boolean(color), (el) => el.bg(`${color?.slice(0, 7)}26`))
-      .when(marked && !color, (el) => el.bg(t.selected))
+      .when(marked && !color, (el) => el.bg(activeFill(t)))
       .when(Boolean(row.hunk?.old.length), (el) => el.cursor_pointer())
       .child(
         div()

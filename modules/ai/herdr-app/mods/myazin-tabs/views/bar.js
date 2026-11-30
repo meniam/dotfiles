@@ -303,7 +303,7 @@ export class Bar {
     const space = spaces().find((sp) => sp.active);
     const rows = (space?.tabs ?? []).filter((tab) => kind !== "away" || tab.settled);
     if (!rows.length || (kind !== "all" && kind !== "away")) return;
-    openOverlay({ mod: "myazin-tabs", kind: "popup", width: 300, height: Math.min(420, 31 * rows.length + 40), props: { list: kind, space: space.id } });
+    openOverlay({ mod: "myazin-tabs", kind: "popup", width: 300, height: Math.min(420, 25 * rows.length + 40), props: { list: kind, space: space.id } });
   }
 
   closeTab(id) {

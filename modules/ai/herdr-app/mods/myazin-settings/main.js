@@ -279,14 +279,14 @@ export default class MyazinSettings extends View {
       .flex()
       .when(on, (el) => el.justify_end())
       .on_click((_e, cx) => onClick(cx))
-      .child(div().w(16).h(16).rounded(8).bg(on ? t.accent_foreground : t.muted));
+      .child(div().w(16).h(16).rounded_full().bg(on ? t.accent_foreground : t.muted));
   }
 
   segments(t, id, choices, now, onPick) {
     return h_flex()
       .p(2)
       .gap(2)
-      .rounded(8)
+      .rounded_full()
       .border_1()
       .border_color(t.border)
       .bg(t.background)
@@ -461,7 +461,7 @@ export default class MyazinSettings extends View {
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .text_size(15)
+        .text_size(13)
         .text_color(t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click((_e, cx) => onStep(by, cx))
@@ -604,7 +604,7 @@ export default class MyazinSettings extends View {
         .gap(6)
         .items_center()
         .child(this.stepper(t, id, shown, field.step, (by, cx) => set(clamp(shown + by), cx)))
-        .when(Boolean(field.unit), (el) => el.child(div().text_size(12.5).text_color(t.dim).child(field.unit)));
+        .when(Boolean(field.unit), (el) => el.child(div().text_size(12.8).text_color(t.dim).child(field.unit)));
     }
     if (field.type === "json") return this.jsonBox(t, mod, field, value);
     return this.textBox(t, mod, field, value);
@@ -633,14 +633,14 @@ export default class MyazinSettings extends View {
             h_flex()
               .gap(8)
               .items_center()
-              .child(div().text_size(14).text_color(t.foreground).child(field.title))
-              .when(changed, (el) => el.child(div().w(6).h(6).rounded(3).bg(t.accent))),
+              .child(div().text_size(13).text_color(t.foreground).child(field.title))
+              .when(changed, (el) => el.child(div().w(6).h(6).rounded_full().bg(t.accent))),
           )
           .when(Boolean(about), (el) =>
-            el.child(div().text_size(12.5).line_height("18px").text_color(t.dim).child(about)),
+            el.child(div().text_size(12.8).line_height("18px").text_color(t.dim).child(about)),
           )
-          .child(div().text_size(11.5).text_color(t.dim).font_family("JetBrains Mono").child(field.key))
-          .when(Boolean(problem), (el) => el.child(div().text_size(12.5).text_color(t.ansi1).child(problem))),
+          .child(div().text_size(11).text_color(t.dim).font_family("JetBrains Mono").child(field.key))
+          .when(Boolean(problem), (el) => el.child(div().text_size(12.8).text_color(t.ansi1).child(problem))),
       )
       // Reset also takes back typed text that was refused, which the file never got.
       .when(changed || Boolean(refused), (el) =>
@@ -650,7 +650,7 @@ export default class MyazinSettings extends View {
             .flex_none()
             .px(6)
             .py(3)
-            .rounded(5)
+            .rounded(6)
             .text_size(12)
             .text_color(t.dim)
             .cursor_pointer()
@@ -696,21 +696,21 @@ export default class MyazinSettings extends View {
                   .flex_1()
                   .min_w(0)
                   .gap(2)
-                  .child(div().text_size(14).text_color(t.foreground).truncate().child(row.title))
+                  .child(div().text_size(13).text_color(t.foreground).truncate().child(row.title))
                   .child(
                     div()
-                      .text_size(11.5)
+                      .text_size(11)
                       .text_color(t.dim)
                       .font_family("JetBrains Mono")
                       .child(row.missing ? `${row.name} · no mod.json` : row.name),
                   ),
               )
-              .child(div().flex_none().w(60).text_size(12.5).text_color(t.dim).child(row.version ?? ""))
+              .child(div().flex_none().w(60).text_size(12.8).text_color(t.dim).child(row.version ?? ""))
               .child(
                 div()
                   .flex_none()
                   .w(110)
-                  .text_size(12.5)
+                  .text_size(12.8)
                   .text_color(use ? t.muted : t.dim)
                   .child(USE[use] ?? "Not used here"),
               )
@@ -741,13 +741,13 @@ export default class MyazinSettings extends View {
           .h(30)
           .gap(10)
           .items_center()
-          .child(div().text_size(18).font_semibold().text_color(t.foreground).child("Installed mods"))
-          .child(div().text_size(12.5).text_color(t.dim).child(String(this.installed.length))),
+          .child(div().text_size(13).font_semibold().text_color(t.foreground).child("Installed mods"))
+          .child(div().text_size(12.8).text_color(t.dim).child(String(this.installed.length))),
       )
       .child(
         div()
           .pt(4)
-          .text_size(12.5)
+          .text_size(12.8)
           .text_color(t.dim)
           .child(
             this.installedTab === "herdr"
@@ -814,9 +814,9 @@ export default class MyazinSettings extends View {
           .h(30)
           .gap(10)
           .items_center()
-          .child(div().text_size(18).font_semibold().text_color(t.foreground).child(this.titleOf(mod)))
+          .child(div().text_size(13).font_semibold().text_color(t.foreground).child(this.titleOf(mod)))
           .when(Boolean(mod.manifest?.version), (el) =>
-            el.child(div().text_size(12.5).text_color(t.dim).child(mod.manifest.version)),
+            el.child(div().text_size(12.8).text_color(t.dim).child(mod.manifest.version)),
           )
           .child(div().flex_1())
           .when(changed.length > 0, (el) =>
@@ -830,7 +830,7 @@ export default class MyazinSettings extends View {
       .child(
         div()
           .pt(4)
-          .text_size(12.5)
+          .text_size(12.8)
           .text_color(t.dim)
           .child(`Saved to mods/${mod.name}/mod.json, which the mod reloads at once.`),
       )
@@ -855,7 +855,7 @@ export default class MyazinSettings extends View {
       .gap(2)
       .border_r(1)
       .border_color(t.border)
-      .child(div().px(10).pt(6).pb(12).text_size(16).font_semibold().text_color(t.foreground).child("Myazin's Settings"))
+      .child(div().px(10).pt(6).pb(12).text_size(13).font_semibold().text_color(t.foreground).child("Myazin's Settings"))
       .child(this.navItem(t, INSTALLED, "Installed mods", false))
       .child(div().mx(10).my(6).h(1).bg(t.border))
       .child(
@@ -898,7 +898,7 @@ export default class MyazinSettings extends View {
         this.handle.focus();
         cx.notify();
       })
-      .child(div().flex_1().min_w(0).truncate().text_size(13.5).text_color(on ? t.foreground : t.muted).child(label))
+      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(on ? t.foreground : t.muted).child(label))
       .when(Boolean(attention), (el) => el.child(div().w(7).h(7).rounded(4).bg(t.ansi1)));
   }
 

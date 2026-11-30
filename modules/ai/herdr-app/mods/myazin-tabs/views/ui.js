@@ -2,7 +2,7 @@
 import { div, svg, image } from "gpui-kit";
 import { theme, shared } from "herdr";
 
-export const TEXT = { button: 12, tab: 12.8, list: 12.5 };
+export const TEXT = { button: 12, tab: 12.8, list: 12.8 };
 
 // A bundled icon's name, or the path of another mod's.
 export const Icon = (name, size = 14) =>
@@ -39,7 +39,7 @@ export function DropLine(after) {
     .top(2)
     .bottom(2)
     .w(2)
-    .rounded(1)
+    .rounded_full()
     .bg(t.accent)
     .when(after, (el) => el.right(-3))
     .when(!after, (el) => el.left(-3));
@@ -76,7 +76,7 @@ export function TabIcon(mine, t, { heads, mods } = iconSources()) {
 // when it is done; null otherwise.
 export function StatusMark(status, t) {
   if (status === "working") return Icon("spinner", 12).text_color(t.working).spin(900);
-  if (status === "blocked") return div().size(6).flex_none().rounded(3).bg(t.blocked);
+  if (status === "blocked") return div().size(6).flex_none().rounded_full().bg(t.blocked);
   if (status === "done") return Icon("check", 12).text_color(t.done);
   return null;
 }

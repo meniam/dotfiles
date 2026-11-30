@@ -21,7 +21,7 @@ import {
 import { findNode } from "./find-node.js";
 import { loadSettings } from "../settings.js";
 import { DEFAULT_SETTINGS } from "../defaults.js";
-import { TEXT, Icon, IconButton, GroupHeader, Menu, MenuLabel, MenuOption, activeFill } from "./ui.js";
+import { TEXT, Icon, IconButton, GroupHeader, Menu, MenuOption, activeFill } from "./ui.js";
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (findNode(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
@@ -251,7 +251,7 @@ export class Agents {
       MenuOption({
         id: `sort-${s.id}`,
         icon: s.icon,
-        label: s.label,
+        label: `Sort: ${s.label}`,
         selected: s.id === on,
         onClick: (cx) => {
           setShared("agents.sort", s.id);
@@ -278,7 +278,8 @@ export class Agents {
         iconSize: 14,
         muted: true,
       }),
-      children: [MenuLabel("Sort agents"), ...this.sortOptions(sort.id)],
+      // No heading, as in every Myazin menu: each row says it sorts.
+      children: this.sortOptions(sort.id),
     });
   }
 
@@ -321,12 +322,12 @@ export class Agents {
       .id(`sub-${k.address}`)
       .pl(39)
       .pr(8)
-      .rounded(8)
+      .rounded(7)
       .h(26)
       .flex_none()
       .gap(0)
       .items_center()
-      .text_size(12.5)
+      .text_size(12.8)
       .when(on, (el) => el.bg(activeFill(t)))
       .hover((s) => s.bg(on ? activeFill(t) : t.hover))
       .on_click(() =>
@@ -381,7 +382,7 @@ export class Agents {
         .flex_none()
         .px(6)
         .h(18)
-        .rounded(5)
+        .rounded(4)
         .bg(t.blocked + "26")
         .text_size(TEXT.avatar)
         .font_semibold()
@@ -644,7 +645,7 @@ export class Agents {
       .flex_none()
       .items_center()
       .justify_center()
-      .rounded(8)
+      .rounded(7)
       .cursor_pointer()
       .tooltip(a.title || a.program?.name || a.address)
       .hover((s) => s.bg(t.hover))
@@ -664,7 +665,7 @@ export class Agents {
       .px(8)
       .h(30)
       .flex_none()
-      .rounded(8)
+      .rounded(7)
       .items_center()
       .gap(9)
       .when(a.focused, (el) => el.bg(activeFill(t)))
@@ -719,7 +720,7 @@ export class Agents {
       .px(8)
       .h(30)
       .flex_none()
-      .rounded(8)
+      .rounded(7)
       .items_center()
       .gap(9)
       .when(lit, (el) => el.bg(activeFill(t)))

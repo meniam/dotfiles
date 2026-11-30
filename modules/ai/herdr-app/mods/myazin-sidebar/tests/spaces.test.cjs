@@ -672,7 +672,7 @@ test("the lists view's sort menu sits beside New space, shows the choice, and re
   assert.ok(find(header, "space-new"), "beside New space");
   h.mod.sortOpen = true;
   const open = h.mod.header(h.colors, false);
-  assert.match(text(find(open, "space-sort-menu-body")), /Sort spaces\s+Manual\s+Recent\s+Name/);
+  assert.match(text(find(open, "space-sort-menu-body")), /Sort: Manual\s+Sort: Recent\s+Sort: Name/);
   const checked = (tree, id) => JSON.stringify(find(tree, id), (k, v) => (k === "svgPath" || typeof v !== "string" ? v : undefined)).includes("icons/check.svg");
   const icon = (tree) => JSON.stringify(find(tree, "space-sort")).match(/icons\/([a-z-]+)\.svg/)?.[1];
   assert.ok(checked(open, "space-sort-manual") && !checked(open, "space-sort-recent"), "Manual is ticked");

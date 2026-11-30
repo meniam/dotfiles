@@ -279,7 +279,7 @@ class MyazinAlerts extends View {
     const emoji = ours ? marks(p).emoji : "";
     const content = ours
       ? h_flex().flex_1().min_w(0).items_start().gap(8)
-        .when(Boolean(emoji), (el) => el.child(h_flex().h(TITLE_LINE).flex_none().items_center().text_size(14).child(emoji)))
+        .when(Boolean(emoji), (el) => el.child(h_flex().h(TITLE_LINE).flex_none().items_center().text_size(13).child(emoji)))
         .child(v_flex().flex_1().overflow_hidden()
           .child(title)
           .when(Boolean(first), (el) => el.child(muted(first)))
