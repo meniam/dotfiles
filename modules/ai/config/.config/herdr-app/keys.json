@@ -102,7 +102,8 @@
     "cmd-shift-f": "myazin-tabs.focus:files:search",
     "cmd-alt-e": "myazin-tabs.editor",
     "cmd-shift-g": "myazin-tabs.focus:files:changes",
-    "cmd-shift-9": "myazin-tabs.panel:files"
+    "cmd-shift-9": "myazin-tabs.panel:files",
+    "cmd-shift-0": "layout.toggle:scheduler"
   },
   "mod:myazin-sentry": {
     "escape": "myazin-sentry.escape"

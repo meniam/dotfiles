@@ -143,6 +143,7 @@ The bindings that differ from a plain terminal app. The full list is in
 | `cmd-alt-up` / `cmd-alt-down` | Previous / next space in the sidebar list |
 | `cmd-shift-e` | Focus the Files panel |
 | `cmd-shift-9` | Toggle the Files panel |
+| `cmd-shift-0` | Toggle the Scheduler panel (herdr-scheduler) |
 
 ### Agents
 

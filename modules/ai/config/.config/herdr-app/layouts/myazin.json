@@ -181,6 +181,16 @@
         }
       ],
       "resizable": false
+    },
+    {
+      "id": "scheduler",
+      "type": "block",
+      "content": {
+        "mod": "herdr-scheduler"
+      },
+      "size": {
+        "px": 340
+      }
     }
   ],
   "background": "canvas",
@@ -199,6 +209,27 @@
     "width": 1,
     "color": "border"
   },
+  "floating": [
+    {
+      "id": "myazin-alerts",
+      "content": {
+        "mod": "myazin-alerts"
+      },
+      "edge": "bottom",
+      "align": "end"
+    },
+    {
+      "id": "scheduler-engine",
+      "content": {
+        "mod": "herdr-scheduler",
+        "props": {
+          "headless": true
+        }
+      },
+      "edge": "bottom",
+      "align": "end"
+    }
+  ],
   "titlebar": "none",
   "traffic_lights": [
     12,
@@ -208,15 +239,5 @@
     "myazin-files"
   ],
   "toast": "myazin-alerts",
-  "floating": [
-    {
-      "id": "myazin-alerts",
-      "content": {
-        "mod": "myazin-alerts"
-      },
-      "edge": "bottom",
-      "align": "end"
-    }
-  ],
   "window_blur": true
 }
