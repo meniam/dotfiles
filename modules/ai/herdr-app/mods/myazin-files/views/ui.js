@@ -198,6 +198,48 @@ export function Chevron(open) {
     .child(Icon(open ? "chevron-down" : "chevron-right", 12));
 }
 
+// An empty place's picture: the ram of the sidebar's brand (@^_^@) in a pose, a title
+// without a final stop (a heading, not a message) and a line on what's next. `art`: its
+// lines, top down; a line given as { frames, ms } is drawn frame by frame by Herdr itself
+// (.frames), the sleeping ram's z. Centred in the room it's given (flex_1).
+export function EmptyState({ id, art, title, detail = null }) {
+  const t = theme();
+  const nbsp = (s) => s.replace(/ /g, "\u00a0");
+  const line = (l, i) =>
+    typeof l === "string"
+      ? div().flex_none().child(nbsp(l))
+      : div().id(`${id}-art-${i}`).flex_none().frames(l.frames.map(nbsp), l.ms);
+  return v_flex()
+    .id(id)
+    .flex_1()
+    .min_h(0)
+    .items_center()
+    .justify_center()
+    .gap(10)
+    .p(16)
+    .child(v_flex().items_start().font_family(codeFont()).text_size(TEXT.body).text_color(t.dim).children(art.map(line)))
+    .child(
+      v_flex()
+        .items_center()
+        .gap(2)
+        .child(div().text_size(TEXT.body).font_medium().text_color(t.muted).child(title))
+        .when(Boolean(detail), (el) => el.child(div().text_size(TEXT.small).text_color(t.dim).child(detail))),
+    );
+}
+
+// The ram's poses for the empty places (EmptyState). The sleeping one breathes: its z come
+// and go, one step a second.
+export const RAM = {
+  asleep: [
+    { frames: ["     ", "     ", "    z"], ms: 1000 },
+    { frames: ["     ", "  z  ", "  z  "], ms: 1000 },
+    "@-_-@",
+  ],
+  waiting: ["@o_o@"],
+  shrug: ["¯\\@'_'@/¯"],
+  looking: ["@._.@"],
+};
+
 export function Message(text, error = false) {
   const t = theme();
   return div()

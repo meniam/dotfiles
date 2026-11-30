@@ -12,7 +12,7 @@ import { viewerEntries } from "../actions/open.js";
 import { appIcons, editorId, foundEditors, ownFileManager } from "../actions/outside.js";
 import { agentName } from "../actions/agents.js";
 import { MENU_POPUP_HEIGHT, MENU_POPUP_WIDTH, MENU_WIDTH, SUB_SPAN } from "./context-menu.js";
-import { TEXT, Button, IconButton, Chevron, FileIcon, Icon, activeFill, fieldBorder, hairline, markColor, Message, Panel, PanelHeader, StatusLetter, TextBox } from "./ui.js";
+import { TEXT, Button, EmptyState, IconButton, Chevron, FileIcon, Icon, RAM, activeFill, fieldBorder, hairline, markColor, Message, Panel, PanelHeader, StatusLetter, TextBox } from "./ui.js";
 
 // Where the menu goes for a click at `x` (window pixels; null: Herdr's pointer default).
 // Widths are the mod's, which Herdr scales by settings().zoom.
@@ -453,7 +453,7 @@ export const treeMethods = {
       const rows = this.visibleRows();
       this.openNow = this.openFiles();
       body.child(this.rootRow(t, light));
-      if (!rows.length && !this.loading && !this.rootClosed) body.child(Message("This folder is empty."));
+      if (!rows.length && !this.loading && !this.rootClosed) body.child(EmptyState({ id: "files-empty", art: RAM.looking, title: "Empty folder" }));
       body.children(
         rows.map((r) => {
           const row = this.row(r.relative, r.name, r.dir, r.depth + 1, t, light);
