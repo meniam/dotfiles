@@ -52,7 +52,11 @@ async function blobs(git, scope, paths) {
   const listed = await git([...args, ...paths]);
   for (const entry of (listed.stdout ?? "").split("\0").filter(Boolean)) {
     // ls-files -s: "<mode> <blob> <stage>\t<path>"; ls-tree: "<mode> blob <blob>\t<path>".
-    const [meta, path] = entry.split("\t");
+    // The path runs from the first tab on and may hold tabs itself.
+    const tab = entry.indexOf("\t");
+    if (tab < 0) continue;
+    const meta = entry.slice(0, tab);
+    const path = entry.slice(tab + 1);
     const parts = meta.split(" ");
     found.set(path, scope === "staged" ? parts[1] : parts[2]);
   }
@@ -77,11 +81,13 @@ export async function checkViewed(git, root, listed) {
   const marks = load();
   const prefix = `${root}\u0000`;
   const byScope = new Map();
+  // Marks to drop, with the value each had when checked.
+  const stale = new Map();
   for (const key of Object.keys(marks)) {
     if (!key.startsWith(prefix)) continue;
     const [, scope, path] = key.split("\u0000");
     if (!listed.has(`${scope}:${path}`)) {
-      delete marks[key];
+      stale.set(key, marks[key]);
       continue;
     }
     if (!byScope.has(scope)) byScope.set(scope, []);
@@ -93,9 +99,15 @@ export async function checkViewed(git, root, listed) {
     for (const path of paths) {
       const key = markKey(root, scope, path);
       if (now.get(path) === marks[key]) seen.add(`${scope}:${path}`);
-      else delete marks[key];
+      else stale.set(key, marks[key]);
     }
   }
-  save(marks);
+  if (stale.size) {
+    // Read the marks again: a file marked while git ran must stay marked, and a mark set
+    // again since the check holds a new value and stays too.
+    const fresh = load();
+    for (const [key, value] of stale) if (fresh[key] === value) delete fresh[key];
+    save(fresh);
+  }
   return seen;
 }

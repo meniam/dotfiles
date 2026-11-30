@@ -27,6 +27,8 @@ const MAX_EDIT_CHARS = 1000000;
 const PARSE_SCREEN_MS = 30;
 const PARSE_STEP_MS = 10;
 const PARSE_PAUSE_MS = 12;
+// How long typing has to stop before a heavy text is parsed again.
+const TYPING_PAUSE_MS = 400;
 const DRAFT_MS = 3000;
 const MESSAGE_MS = 2500;
 const DRAFTS = () => `${appHome()}/data/myazin-files-drafts`;
@@ -262,7 +264,13 @@ export const editorMethods = {
   save(cx, { overwrite = false } = {}) {
     const ed = this.ed;
     const file = this.file;
-    if (!ed || this.edSaving) return;
+    if (!ed) return;
+    // A save asked for while one is writing runs after it: two task ticks in the preview
+    // in a row both reach the disk.
+    if (this.edSaving) {
+      this.edSaveAgain = true;
+      return;
+    }
     const text = ed.text();
     const id = ed.stateId();
     this.edSaving = true;
@@ -287,6 +295,9 @@ export const editorMethods = {
         else this.flash(`Couldn't save: ${e?.message ?? e}`, cx, true);
       } finally {
         this.edSaving = false;
+        const again = this.edSaveAgain;
+        this.edSaveAgain = false;
+        if (again && this.ed === ed && ed.dirty && !this.edConflict) this.save(cx);
         cx.notify();
       }
     });
@@ -384,6 +395,11 @@ export const editorMethods = {
       const syntax = this.edSyntax;
       if (!syntax || this.closed) {
         this.edParsing = false;
+        return;
+      }
+      // A heavy text waits for a pause in typing: each of its steps holds everything up.
+      if (syntax.heavy && Date.now() - (syntax.editedAt ?? 0) < TYPING_PAUSE_MS) {
+        cx.timer.after(TYPING_PAUSE_MS, step);
         return;
       }
       const before = syntax.tree;
@@ -791,7 +807,7 @@ export const editorMethods = {
         .flex_none()
         .px(5)
         .h(22)
-        .rounded(4)
+        .rounded(6)
         .items_center()
         .flex()
         .cursor_pointer()
@@ -951,12 +967,17 @@ export const editorMethods = {
     const last = live ? -1 : Math.min(lineCount - 1, first + Math.ceil((this.edSize.height || 800) / row));
     // Colours: parse as far as the screen needs, briefly; the background parse does the rest.
     const syntax = this.edSyntax;
-    const runsFor = (from, to) => {
+    const runsFor = (from, to, cols = null) => {
       const screenEnd = ed.doc.lineEnd(to);
-      if (!syntax.ensure(screenEnd, PARSE_SCREEN_MS)) this.edUncovered = screenEnd;
-      return syntax.lineRuns(ed.doc, from, to);
+      // One try per moment, as in views/live.js: a try that ran out of time would spend its
+      // budget again on the next call in the same frame.
+      // A heavy text (Syntax.step) isn't parsed here at all: its steps can't be cut short.
+      if (syntax.treeLen < screenEnd && !syntax.heavy && !(Date.now() - (this.edParseTried ?? 0) < 100) && !syntax.ensure(screenEnd, PARSE_SCREEN_MS)) {
+        this.edUncovered = screenEnd;
+        this.edParseTried = Date.now();
+      }
+      return syntax.lineRuns(ed.doc, from, to, cols);
     };
-    const runs = live ? [] : runsFor(first, last);
     // Bright blue reads on a dark background where plain blue doesn't. The code font's bold
     // doesn't show here, so strong text gets a colour too.
     const colors = {
@@ -973,21 +994,28 @@ export const editorMethods = {
     const focused = this.edFocus.is_focused();
     const query = this.edFind.open ? this.edQuery?.value() ?? "" : "";
     const matches = query ? ed.findAll(query, this.findOptions()).matches : [];
-    const bracket = ed.empty ? ed.matchBracket((pos) => syntax.inText(pos)) : null;
+    // The bracket pair moves only with the text, the caret or a new tree; frames come from
+    // the mouse and timers too, and the walk to a far bracket took 30 ms each.
+    const bracketKey = `${ed.version}:${ed.head}:${ed.empty}:${syntax.treeLen}`;
+    if (this.edBracket?.key !== bracketKey || this.edBracket.tree !== syntax.tree || this.edBracket.ed !== ed || this.edBracket.syntax !== syntax)
+      this.edBracket = { key: bracketKey, tree: syntax.tree, ed, syntax, at: ed.empty ? ed.matchBracket((pos) => syntax.inText(pos)) : null };
+    const bracket = this.edBracket.at;
     const hunks = this.lineMarks();
     const charW = this.edCharW;
     const gutter = this.gutterWidth();
     const textW = this.textWidth();
     const vFirst = Math.max(0, Math.floor(this.edScrollX / charW) - 4);
     const vLast = vFirst + Math.ceil(textW / charW) + 8;
+    const runs = live ? [] : runsFor(first, last, { from: vFirst, to: vLast, tab: TAB_SIZE });
     const headLine = ed.doc.lineAt(ed.head);
     const selFrom = ed.from;
     const selTo = ed.to;
     const selection = t.selection ?? t.selected;
     // Where a range of a line sits, as a box in the row's text area.
-    const box = (lineText, fromCol, toCol, color, id, extra = 0) => {
-      const x0 = visualCol(lineText, fromCol, TAB_SIZE) * charW;
-      const x1 = visualCol(lineText, toCol, TAB_SIZE) * charW + extra;
+    // `screen` turns a line column into a screen column (lineScreen).
+    const box = (screen, fromCol, toCol, color, id, extra = 0) => {
+      const x0 = screen(fromCol) * charW;
+      const x1 = screen(toCol) * charW + extra;
       return div()
         .id(id)
         .absolute()
@@ -1003,7 +1031,7 @@ export const editorMethods = {
     if (live) {
       // Live markdown wraps and hides markup, so its rows come from views/live.js.
       const out = this.liveRows({ t, ed, row, runsFor, colors, focused, matches, bracket, hunks, charW, gutter, selection, size });
-      rows.push(...out.rows);
+      for (const r of out.rows) rows.push(r);
       rowsTop = out.top;
     }
     for (let i = first; i <= last; i++) {
@@ -1011,11 +1039,15 @@ export const editorMethods = {
       const start = ed.doc.lineStart(i);
       const end = start + text.length;
       const layers = [];
+      const screen = lineScreen(text);
+      // A box wholly left or right of the screen isn't drawn: a long line can hold thousands
+      // of matches. A screen column is never less than its line column.
+      const offscreen = (a, b) => a > vLast || screen(b) < vFirst;
       // The selection, past the line's end by a space when it runs on to the next line.
       if (selFrom < selTo && selFrom <= end && selTo >= start && !(selTo === start && selFrom < start)) {
         const a = Math.max(selFrom, start) - start;
         const b = Math.min(selTo, end) - start;
-        layers.push(box(text, a, b, selection, `ed-sel-${i}`, selTo > end ? charW * 0.6 : 0));
+        layers.push(box(screen, a, b, selection, `ed-sel-${i}`, selTo > end ? charW * 0.6 : 0));
       }
       while (matchAt < matches.length && matches[matchAt].from <= end) {
         const m = matches[matchAt];
@@ -1023,16 +1055,16 @@ export const editorMethods = {
           const a = Math.max(m.from, start) - start;
           const b = Math.min(m.to, end) - start;
           const isCurrent = m.from === selFrom && m.to === selTo;
-          layers.push(box(text, a, b, isCurrent ? `${t.ansi3?.slice(0, 7)}66` : `${t.ansi3?.slice(0, 7)}33`, `ed-match-${i}-${matchAt}`));
+          if (!offscreen(a, b)) layers.push(box(screen, a, b, isCurrent ? `${t.ansi3?.slice(0, 7)}66` : `${t.ansi3?.slice(0, 7)}33`, `ed-match-${i}-${matchAt}`));
         }
         if (m.to > end) break;
         matchAt++;
       }
       if (bracket && bracket.to !== null)
         for (const at of [bracket.from, bracket.to])
-          if (at >= start && at < end) layers.push(box(text, at - start, at - start + 1, t.hover ?? selection, `ed-bracket-${i}-${at}`));
+          if (at >= start && at < end) layers.push(box(screen, at - start, at - start + 1, t.hover ?? selection, `ed-bracket-${i}-${at}`));
       if (bracket && bracket.to === null && bracket.from >= start && bracket.from < end)
-        layers.push(box(text, bracket.from - start, bracket.from - start + 1, `${t.ansi1?.slice(0, 7)}44`, `ed-bracket-${i}-bad`));
+        layers.push(box(screen, bracket.from - start, bracket.from - start + 1, `${t.ansi1?.slice(0, 7)}44`, `ed-bracket-${i}-bad`));
       const segments = visibleSegments(text, runs[i - first], vFirst, vLast);
       const caret = i === headLine;
       const mark = hunks[i];
@@ -1199,15 +1231,49 @@ export const editorMethods = {
 };
 
 // The part of a line between two screen columns as runs of text, tabs drawn as spaces.
+// A line column to a screen column, for many calls on one line: a line without tabs maps to
+// itself with no walk, and a tabbed one walks once and keeps the table.
+function lineScreen(text) {
+  if (!text.includes("\t")) return (col) => col;
+  let table = null;
+  return (col) => {
+    if (!table) {
+      table = new Int32Array(text.length + 1);
+      let v = 0;
+      for (let i = 0; i < text.length; i++) {
+        table[i] = v;
+        v = text.charCodeAt(i) === 9 ? v + TAB_SIZE - (v % TAB_SIZE) : v + 1;
+      }
+      table[text.length] = v;
+    }
+    return col <= text.length ? table[Math.max(0, col)] : table[text.length] + col - text.length;
+  };
+}
+
 function visibleSegments(text, runs, vFirst, vLast) {
   const shown = expandTabs(text, TAB_SIZE);
   if (vFirst >= shown.length) return [];
   const kinds = [];
   let col = 0;
-  // Each run's columns, moved to screen columns.
+  // Each run's columns, moved to screen columns in one walk along the line: runs come in
+  // order, and counting from the line's start for each of thousands of runs on a long line
+  // (minified JSON) took seconds a frame.
+  const tabs = text.includes("\t");
+  let at = 0;
+  let screen = 0;
+  const toScreen = (c) => {
+    if (!tabs) return c;
+    if (c < at) {
+      at = 0;
+      screen = 0;
+    }
+    for (; at < c && at < text.length; at++) screen = text.charCodeAt(at) === 9 ? screen + TAB_SIZE - (screen % TAB_SIZE) : screen + 1;
+    return screen + Math.max(0, c - text.length);
+  };
   for (const run of runs ?? []) {
-    const a = visualCol(text, run.from, TAB_SIZE);
-    const b = visualCol(text, run.to, TAB_SIZE);
+    const a = toScreen(run.from);
+    if (a >= vLast) break;
+    const b = toScreen(run.to);
     if (a > col) kinds.push({ from: col, to: a, kind: null });
     kinds.push({ from: Math.max(a, col), to: b, kind: run.kind });
     col = Math.max(col, b);

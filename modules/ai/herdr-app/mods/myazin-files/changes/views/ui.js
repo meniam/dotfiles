@@ -2,14 +2,17 @@
 // tokens and small components. UI only: values in, callbacks out, no Git or
 // Herdr commands. Components return ordinary elements, so callers can chain.
 import { appear, arm } from "../../views/motion.js";
-import { div, image, svg } from "gpui-kit";
-import { h_flex, v_flex, Popover, Textarea } from "gpui-base";
+import { div } from "gpui-kit";
+import { h_flex, v_flex, Popover } from "gpui-base";
 import { theme, settings } from "herdr";
-import { fileIcon, isLight } from "../file-icons.js";
+import { isLight } from "../file-icons.js";
+// The parts both halves of the panel draw live once, in Myazin Files' kit; this file keeps
+// what only the Git half has (rows, group headers, tabs, menus, the sync and split buttons).
+import { Chevron, fieldBorder, GIT_COLORS, hairline, Icon, RADIUS, SPIN_MS } from "../../views/ui.js";
+export { Chevron, codeFont, codeSize, FileIcon, Icon, IconButton, Message, Panel, PanelHeader, SPIN_MS, TextBox, TextButton } from "../../views/ui.js";
 
 // Plain px: Herdr scales a mod's sizes by zoom itself.
 export const TEXT = { badge: 10, caption: 11, small: 12, menu: 12.8, body: 13 };
-const RADIUS = { small: 4, control: 6, row: 7, button: 8, panel: 10 };
 export const SIZE = {
   button: 32,
   header: 42,
@@ -29,64 +32,13 @@ const ROW_GAP = 6;
 const ROW_PADDING = 8;
 const ROW_HEIGHT = 26;
 const INDENT = SLOT;
-// One turn of a spinning icon, the speed of Herdr's own spinner.
-export const SPIN_MS = 900;
 
-// shortcut: icons resolve inside this mod, upgrade when the kit is copied into a second mod.
-const ICONS = "mods/myazin-files/changes/icons";
 
-export const codeFont = () => settings().font_family ?? "JetBrains Mono";
-// The terminals' size, which a layout can set. Rows and columns of code grow with it.
-export const codeSize = () => settings().font_size ?? 14;
 
-export const Icon = (name, size = 14) => svg(`${ICONS}/${name}.svg`).size(size).flex_none();
 
-// A file's or folder's icon: Myazin Icons' one when it's installed, else this mod's plain file,
-// tinted. Folders draw it only with the table. t: the theme the caller already holds.
-export function FileIcon({ icons, path, dir = false, open = false, color, t, size = 14 }) {
-  const picture = fileIcon(icons, path, { dir, open, light: isLight(t.background) });
-  if (picture) return image(picture).size(size).flex_none();
-  return Icon("file", size).text_color(color);
-}
 
-// A folder's first column.
-export function Chevron(open) {
-  const t = theme();
-  return div()
-    .w(SLOT)
-    .flex_none()
-    .flex()
-    .items_center()
-    .justify_center()
-    .text_color(t.dim)
-    .child(Icon(open ? "chevron-down" : "chevron-right", 12));
-}
 
-// A sidebar panel's frame. A tab's content sits inside Herdr's pane frame, so `framed: false`.
-export function Panel({ id, framed = true }) {
-  const t = theme();
-  return v_flex()
-    .id(id)
-    .size_full()
-    .min_h(0)
-    .overflow_hidden()
-    .bg(t.background)
-    .text_color(t.foreground)
-    .text_size(TEXT.body)
-    .when(framed, (el) => el.rounded(RADIUS.panel).border_1().border_color(t.border));
-}
 
-export function PanelHeader() {
-  const t = theme();
-  return h_flex()
-    .h(SIZE.header)
-    .flex_none()
-    .px(14)
-    .gap(8)
-    .items_center()
-    .border_b(1)
-    .border_color(t.border);
-}
 
 // A row matching Herdr's pane header, for a layout that doesn't use ours.
 export function PaneBar() {
@@ -102,22 +54,8 @@ export function PaneBar() {
     .text_size(TEXT.small);
 }
 
-function Badge(text) {
-  const t = theme();
-  return div()
-    .flex_none()
-    .px(5)
-    .py(1)
-    .rounded(RADIUS.small)
-    .border_1()
-    .border_color(t.border)
-    .text_size(TEXT.badge)
-    .text_color(t.muted)
-    .child(String(text));
-}
-
 // A panel title that doubles as a tab, the same pill as Herdr's tab bar.
-export function HeaderTab({ id, label, count, active, onClick }) {
+export function HeaderTab({ id, label, count, countIcon = null, active, onClick }) {
   const t = theme();
   return h_flex()
     .id(id)
@@ -128,8 +66,10 @@ export function HeaderTab({ id, label, count, active, onClick }) {
     .items_center()
     .rounded(RADIUS.row)
     .border(1)
-    .border_color(active ? t.border : t.background)
-    .bg(active ? t.raised : t.background)
+    // Inactive: see-through, so the panel's own (possibly translucent) fill shows. The
+    // theme's background is opaque and drew a dark pill.
+    .border_color(active ? t.border : "#00000000")
+    .bg(active ? t.raised : "#00000000")
     .text_size(TEXT.menu)
     .text_color(active ? t.foreground : t.muted)
     .cursor_pointer()
@@ -138,66 +78,18 @@ export function HeaderTab({ id, label, count, active, onClick }) {
     .aria_selected(Boolean(active))
     .on_click((_e, cx) => onClick(cx))
     .child(label)
-    .when(count !== undefined && count !== null, (el) => el.child(Badge(count)));
+    // The count after a middot, as in the group headers (GroupHeader): one no-break space on
+    // both sides of the dot, in the muted colour. No gap and no nested flex: the tab's width
+    // must count it, or the next tab draws over it.
+    .when(count !== undefined && count !== null, (el) =>
+      el
+        .gap(0)
+        .when(Boolean(countIcon), (el) => el.child(div().flex_none().text_color(t.muted).child("\u00a0\u00b7\u00a0")).child(Icon(countIcon, 10)))
+        .child(div().flex_none().text_color(t.muted).child(countIcon ? String(count) : `\u00a0\u00b7\u00a0${count}`)),
+    );
 }
 
-export function IconButton({
-  id,
-  icon,
-  label,
-  onClick,
-  small = false,
-  disabled = false,
-  spinning = false,
-}) {
-  const t = theme();
-  const size = small ? SIZE.iconSmall : SIZE.icon;
-  return div()
-    .id(id)
-    .size(size)
-    .flex_none()
-    .flex()
-    .items_center()
-    .justify_center()
-    .rounded(small ? RADIUS.small : RADIUS.control)
-    .text_color(t.dim)
-    .accessibility_label(label)
-    .tooltip(label)
-    .when(!disabled, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
-    .when(Boolean(onClick) && !disabled, (el) =>
-      el.on_click((_e, cx) => {
-        cx.stop_propagation();
-        onClick(cx);
-      }),
-    )
-    .child(spinning ? Icon(icon, small ? 12 : 15).spin(SPIN_MS) : Icon(icon, small ? 12 : 15));
-}
 
-// A small labelled action, for a heading with room to say what it does.
-export function TextButton({ id, icon, label, onClick, active = false }) {
-  const t = theme();
-  return h_flex()
-    .id(id)
-    .h(SIZE.iconSmall)
-    .flex_none()
-    .px(5)
-    .gap(4)
-    .items_center()
-    .rounded(RADIUS.small)
-    .text_size(TEXT.caption)
-    .text_color(active ? t.foreground : t.dim)
-    .when(active, (el) => el.bg(t.selected))
-    .cursor_pointer()
-    .hover((s) => s.bg(t.hover).text_color(t.foreground))
-    .when(Boolean(onClick), (el) =>
-      el.on_click((_e, cx) => {
-        cx.stop_propagation();
-        onClick(cx);
-      }),
-    )
-    .when(Boolean(icon), (el) => el.child(Icon(icon, 12)))
-    .child(label);
-}
 
 // A section heading in a list, as in Herdr's agents list. With `onClick` it
 // collapses its section; `divided` draws the rule that separates it from the last.
@@ -207,6 +99,8 @@ export function GroupHeader({
   count,
   detail,
   danger = false,
+  labelColor = null,
+  marked = false,
   collapsed = false,
   divided = false,
   action,
@@ -221,9 +115,14 @@ export function GroupHeader({
     .px(ROW_PADDING)
     .gap(ROW_GAP)
     .items_center()
-    .text_size(TEXT.caption)
+    // The size of the group headers in Myazin Sidebar's Agents (TEXT.small).
+    .text_size(TEXT.small)
     .text_color(t.muted)
-    .when(divided, (el) => el.mt(4).border_t(1).border_color(t.border))
+    // A later group stands apart by space alone, no rule above it, as in Agents.
+    .when(divided, (el) => el.mt(4))
+    .rounded(RADIUS.row)
+    .border(hairline())
+    .border_color(marked ? fieldBorder(t, true) : "#00000000")
     .when(collapsible, (el) =>
       el
         .cursor_pointer()
@@ -231,14 +130,22 @@ export function GroupHeader({
         .when(Boolean(onClick), (el) => el.on_click((_e, cx) => onClick(cx)))
         .child(Chevron(!collapsed)),
     )
+    // The label, then the count after a middot in the header's own colour, not in a badge.
+    // One box without a gap, so the same space, one no-break space, sits on both sides of
+    // the dot, and the box's width counts both.
     .child(
-      div()
+      h_flex()
         .flex_none()
-        .font_medium()
-        .when(danger, (el) => el.text_color(t.ansi1))
-        .child(label),
+        .child(
+          div()
+            .flex_none()
+            .font_medium()
+            .when(Boolean(labelColor), (el) => el.text_color(labelColor))
+            .when(danger, (el) => el.text_color(t.ansi1))
+            .child(label),
+        )
+        .when(count != null, (el) => el.child(div().flex_none().text_color(t.muted).child(`\u00a0\u00b7\u00a0${count}`))),
     )
-    .child(Badge(count))
     .child(
       div()
         .flex_1()
@@ -252,7 +159,10 @@ export function GroupHeader({
 }
 
 // A list row. `depth` indents it; like Myazin Files' tree it draws no guide lines.
-export function Row({ id, depth = 0, selected = false, onClick }) {
+
+// `marked`: the keyboard cursor is on the row, or its right-click menu is open: a lavender
+// hairline, as the file tree marks its rows.
+export function Row({ id, depth = 0, selected = false, marked = false, onClick }) {
   const t = theme();
   return h_flex()
     .id(id)
@@ -264,6 +174,8 @@ export function Row({ id, depth = 0, selected = false, onClick }) {
     .gap(ROW_GAP)
     .items_center()
     .rounded(RADIUS.row)
+    .border(hairline())
+    .border_color(marked ? fieldBorder(t, true) : "#00000000")
     .cursor_pointer()
     .when(selected, (el) => el.bg(t.selected))
     .hover((s) => s.bg(t.hover))
@@ -283,18 +195,6 @@ export function DiffStat({ add, del }) {
     .when(del > 0, (el) => el.child(div().text_color(t.ansi1).child(`−${del}`)));
 }
 
-// The colours of Myazin Files' tree (its views/ui.js GIT_COLORS): VS Code's Git decorations
-// from the owner's profile. They don't follow the Herdr theme. Deleted files stay readable
-// here in the stageDeleted red: the tree never lists them, this panel does.
-const GIT_COLORS = {
-  modified: "#71adff",
-  untracked: "#e88f89",
-  added: "#4CAF50",
-  conflicting: "#e88f89",
-  renamed: "#73C991",
-  stageModified: "#E2C08D",
-  stageDeleted: "#c74e39",
-};
 
 // A file's colour for its status letter in a group: staged changes take VS Code's "stage"
 // shades, a new file in the work tree is untracked, a conflict is a conflict.
@@ -317,33 +217,62 @@ export function StatusLetter(status, scope) {
     .child(status);
 }
 
-export function Message(text, error = false) {
-  const t = theme();
-  return div()
-    .flex_none()
-    .p(8)
-    .text_size(TEXT.small)
-    .whitespace_normal()
-    .text_color(error ? t.ansi1 : t.dim)
-    .child(text);
-}
 
-// A multi-line field, the look of Herdr's commit message field.
-export function TextBox({ id, state, focused, label, height = 84 }) {
+
+// Pull, Push, Publish: the branch's next step, in the panel's lavender (as a focused
+// field): a tinted pill with a hairline edge, the label and a solid count chip. Running,
+// its icon turns.
+// `compact`: the icon and the count only, the word hidden (a narrow panel); `onSize` gets the
+// button's width as drawn.
+export function SyncButton({ id, icon, label, count, running = false, compact = false, onSize = null, onClick }) {
   const t = theme();
-  return Textarea.new(state)
+  const light = isLight(t.background);
+  const lavender = fieldBorder(t, true);
+  return h_flex()
     .id(id)
-    .w_full()
-    .h(height)
-    .px(10)
-    .py(7)
-    .rounded(RADIUS.button)
-    .border(0.5 / (settings().zoom || 1)) // One Retina device pixel, as Myazin Files' hairline().
-    // As Myazin Files' fields: no fill, lavender border in focus.
-    .border_color(focused ? (isLight(t.background) ? "#7287fd" : "#b4befe") : t.border)
+    .h(24)
+    .flex_none()
+    .pl(8)
+    .pr(count ? 4 : 9)
+    .gap(6)
+    .items_center()
+    .rounded(RADIUS.row)
+    .border(hairline())
+    .border_color(`${lavender}66`)
+    .bg(`${lavender}1a`)
     .text_size(TEXT.small)
-    .text_color(t.foreground)
-    .accessibility_label(label);
+    .font_medium()
+    .text_color(lavender)
+    .cursor_pointer()
+    .hover((s) => s.bg(`${lavender}33`))
+    .accessibility_label(count ? `${label} ${count}` : label)
+    .on_click((_e, cx) => {
+      cx.stop_propagation();
+      onClick(cx);
+    })
+    .when(Boolean(onSize), (el) => el.on_size_change((size, cx) => onSize(size.width / (settings().zoom || 1), cx)))
+    .child(running ? Icon("refresh", 12).spin(SPIN_MS) : Icon(icon, 12))
+    .when(!compact, (el) => el.child(label))
+    .when(Boolean(count), (el) =>
+      el.child(
+        div()
+          .flex_none()
+          .min_w(16)
+          .h(16)
+          .px(4)
+          .rounded(RADIUS.small)
+          .bg(lavender)
+          // Catppuccin Base on the dark lavender, Latte's on the light: the theme's own
+          // background may be see-through.
+          .text_color(light ? "#eff1f5" : "#1e1e2e")
+          .text_size(TEXT.badge)
+          .font_semibold()
+          .flex()
+          .items_center()
+          .justify_center()
+          .child(String(count)),
+      ),
+    );
 }
 
 // A primary action and, joined to it, the trigger for choosing another one.
@@ -367,7 +296,7 @@ export function SplitButton({ id, icon, label, enabled, primary = true, onClick,
         .gap(7)
         .items_center()
         .justify_center()
-        .rounded_l(RADIUS.button)
+        .rounded_l(RADIUS.control)
         .bg(solid ? t.solid : t.raised)
         .text_color(solid ? t.solid_foreground : enabled ? t.foreground : t.dim)
         .accessibility_label(label)
@@ -393,7 +322,7 @@ export function SplitTrigger({ id, label }) {
     .flex()
     .items_center()
     .justify_center()
-    .rounded_r(RADIUS.button)
+    .rounded_r(RADIUS.control)
     .bg(t.raised)
     .text_color(t.foreground)
     .cursor_pointer()
@@ -479,5 +408,5 @@ export function MenuOption({ id, icon, label, selected, onClick }) {
     .on_click((_e, cx) => onClick(cx))
     .child(Icon(icon, 14).text_color(t.muted))
     .child(div().flex_1().child(label))
-    .when(selected, (el) => el.child(Icon("check", 14)));
+    .when(selected, (el) => el.child(Icon("check", 14).text_color(t.muted)));
 }

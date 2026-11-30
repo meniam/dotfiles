@@ -5,9 +5,23 @@ import { diffTabIn } from "../changes/tabs.js";
 import { panes, run, shared, setShared, spaces } from "herdr";
 import { baseName } from "../files/model.js";
 
+// Selects or makes a tab for something the panel opened, and says so in shared state, so
+// Myazin Tabs gives that tab the panel as it is now (myazin-tabs syncPanel) rather than the
+// tab's own remembered state.
+export const OPENED = "myazin-files.opened";
+export function panelRun(command, args) {
+  setShared(OPENED, Date.now());
+  return run(command, args);
+}
+
+
 const VIEWERS = "myazin-files.viewers";
 // A line to scroll to, set by link.js just before it opens the file: { path, line, at }.
 export const JUMP = "myazin-files.jump";
+
+// The same file: the same path on the same machine. A path alone matches a local file and
+// one with that path on another machine.
+const sameFile = (a, b) => Boolean(a) && a.path === b.path && (a.on ?? null) === (b.on ?? null);
 const OPENING_MS = 1500;
 const PRUNE_AFTER_MS = 15000;
 
@@ -65,7 +79,7 @@ export const openMethods = {
       .filter((p) => p.mod === "myazin-files")
       .map((p) => p.tab);
     this.setViewer(id, { space, file, preview, tab: null, others, at: Date.now() });
-    run("tab.new", {
+    panelRun("tab.new", {
       space,
       name: baseName(file.path),
       mod: "myazin-files",
@@ -79,9 +93,9 @@ export const openMethods = {
     const space = spaces().find((s) => s.active)?.id;
     if (!space) return;
     const viewers = this.liveViewers(space);
-    const open = viewers.find(([, entry]) => entry.file?.path === file.path);
+    const open = viewers.find(([, entry]) => sameFile(entry.file, file));
     if (open) {
-      if (open[1].tab) run("tab.select", { id: open[1].tab });
+      if (open[1].tab) panelRun("tab.select", { id: open[1].tab });
     } else {
       const shared_ = viewers.find(([, entry]) => entry.preview);
       if (shared_) {
@@ -89,7 +103,7 @@ export const openMethods = {
         this.setViewer(id, { file });
         if (entry.tab) {
           run("tab.rename", { id: entry.tab, name: baseName(file.path) });
-          run("tab.select", { id: entry.tab });
+          panelRun("tab.select", { id: entry.tab });
         }
       } else this.newViewer(file, space, true);
     }
@@ -101,7 +115,7 @@ export const openMethods = {
   // needs a second tab of its own.
   keepFile(file, cx) {
     const space = spaces().find((s) => s.active)?.id;
-    const open = this.liveViewers(space).find(([, entry]) => entry.file?.path === file.path);
+    const open = this.liveViewers(space).find(([, entry]) => sameFile(entry.file, file));
     if (open) this.setViewer(open[0], { preview: false });
     cx?.notify();
   },
@@ -110,10 +124,10 @@ export const openMethods = {
   openInNewTab(file, cx) {
     const space = spaces().find((s) => s.active)?.id;
     if (!space) return;
-    const open = this.liveViewers(space).find(([, entry]) => entry.file?.path === file.path);
+    const open = this.liveViewers(space).find(([, entry]) => sameFile(entry.file, file));
     if (open) {
       this.setViewer(open[0], { preview: false });
-      if (open[1].tab) run("tab.select", { id: open[1].tab });
+      if (open[1].tab) panelRun("tab.select", { id: open[1].tab });
     } else this.newViewer(file, space, false);
     cx?.notify();
   },
@@ -142,9 +156,9 @@ export const openMethods = {
     });
     if (tab) {
       run("tab.rename", { id: tab, name });
-      run("tab.select", { id: tab });
+      panelRun("tab.select", { id: tab });
     } else
-      run("tab.new", {
+      panelRun("tab.new", {
         space: space.id,
         name,
         mod: "myazin-files",

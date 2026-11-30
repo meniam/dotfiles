@@ -16,6 +16,7 @@ import {
   REFERENCE,
   languageOf,
   markdownBlocks,
+  markdownImages,
   parentOf,
   parseHunks,
   resolvePath,
@@ -24,7 +25,7 @@ import {
 import { WHOLE_FILE_LINES, fenceLanguage, languageOf as lexerLanguage, syntaxColors, tokenizeLine } from "../syntax.js";
 import { JUMP, viewerEntries } from "../actions/open.js";
 import { BUSY, pickCopyImage, pickFetchImage, pickRm } from "../files/shell.js";
-import { editorId, foundEditors, foundMicro } from "../actions/outside.js";
+import { appIcons, editorId, foundEditors, foundMicro } from "../actions/outside.js";
 import { LIVE_MAX_CHARS } from "./live.js";
 import { fileIcon, isLight } from "../files/file-icons.js";
 import { GUTTER_COLORS, TEXT, FileIcon, IconButton, Markdown, Message, MenuButton, TextButton, codeFont, codeSize } from "./ui.js";
@@ -159,14 +160,24 @@ export const viewerMethods = {
         marks = [{ line: 0, count: Infinity, kind: "added", oldStart: 0, old: [] }];
       } else if (status?.code === 0 && status.stdout.trim()) {
         const diff = await git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U0", "HEAD", "--", file.path]);
-        if (diff?.code === 0) marks = parseHunks(diff.stdout);
+        if (diff?.code === 0) {
+          // The same diff as last time changes nothing: parsing and comparing a big one every
+          // two seconds took 40 ms.
+          if (this.hunksFrom?.file === file && this.hunksFrom.stdout === diff.stdout && this.hunks === this.hunksFrom.marks) {
+            if (this.diffing === file) this.diffing = null;
+            return;
+          }
+          marks = parseHunks(diff.stdout);
+          this.hunksFrom = { file, stdout: diff.stdout, marks };
+        }
       }
+      if (!(marks.length && marks[0].count !== Infinity)) this.hunksFrom = null;
       if (this.diffing === file) this.diffing = null;
       if (this.file !== file) return;
       if (JSON.stringify(marks) !== JSON.stringify(this.hunks)) {
         this.hunks = marks;
         cx.notify();
-      }
+      } else if (this.hunksFrom?.marks === marks) this.hunks = marks;
     });
   },
 
@@ -194,6 +205,9 @@ export const viewerMethods = {
         this.text = undefined;
         this.code?.release();
         this.code = null;
+        // The preview is the editor read-only: it would go on showing the old text over the
+        // message. Edits being made stay, a save brings the file back.
+        this.closeReading();
       } else if (shown.text !== this.text) {
         this.problem = null;
         this.text = shown.text;
@@ -402,11 +416,23 @@ export const viewerMethods = {
   rowRuns(row, lineRuns) {
     const runs = lineRuns?.[row.number - 1];
     if (runs) return runs;
-    try {
-      return tokenizeLine(row.text, lexerLanguage(this.file.path)).runs;
-    } catch {
-      return [{ text: row.text, kind: null }];
+    // Kept by language and text: each scroll drew the rows again, and 30 long lines took
+    // 95 ms to colour.
+    const language = lexerLanguage(this.file.path);
+    if (this.rowRunsLanguage !== language || this.rowRunsMemo.size > 2000) {
+      this.rowRunsLanguage = language;
+      this.rowRunsMemo = new Map();
     }
+    let known = this.rowRunsMemo.get(row.text);
+    if (!known) {
+      try {
+        known = tokenizeLine(row.text, language).runs;
+      } catch {
+        known = [{ text: row.text, kind: null }];
+      }
+      this.rowRunsMemo.set(row.text, known);
+    }
+    return known;
   },
 
   fileRow(row, lineRuns) {
@@ -571,12 +597,16 @@ export const viewerMethods = {
     if (this.blocksOf !== key) {
       this.blocksOf = key;
       this.blocks = markdownBlocks(this.text ?? "", parentOf(this.file.path));
+      // A selection names a block by its place, which may now hold something else.
+      this.codeSel = null;
     }
     return this.blocks;
   },
 
   // Every picture a Markdown file shows, on its own line or in a row.
   markdownSources() {
+    // The live preview needs only the pictures, not Rich's blocks.
+    if (!this.showsPreview()) return markdownImages(this.text ?? "", parentOf(this.file.path));
     return this.previewBlocks().flatMap((block) =>
       block.type === "image" ? [block] : block.type === "images" ? block.rows.flatMap((row) => row.items) : [],
     );
@@ -685,6 +715,8 @@ export const viewerMethods = {
       if (this.file !== file) return;
       if (heading) {
         const text = path === file.path ? null : await readTextFile(path, { on: file.on }).catch(() => null);
+        // Another file opened while the note was read: that choice is the later one.
+        if (this.file !== file) return;
         if (path === file.path) return this.ed ? this.liveFollow(`#${headingAnchor(heading)}`, cx) : undefined;
         const line = text ? headingLine(text, heading) : 0;
         if (line) setShared(JUMP, { path, line, at: Date.now() });
@@ -747,7 +779,9 @@ export const viewerMethods = {
   previewCode(block, i) {
     const t = theme();
     const SYNTAX = syntaxColors(t);
-    const lines = block.text.split("\n");
+    // The block's lines and width, once: the blocks stay until the text changes.
+    const lines = (block.lines ??= block.text.split("\n"));
+    block.widest ??= lines.reduce((n, line) => Math.max(n, line.length), 0);
     if (!block.runs && !block.queued) {
       block.queued = true;
       if (lines.length <= WHOLE_FILE_LINES)
@@ -756,8 +790,11 @@ export const viewerMethods = {
           done: (runs) => (block.runs = runs),
         });
     }
-    const blockRuns = block.runs ?? lines.map((line) => [{ text: line, kind: null }]);
-    const widest = lines.reduce((n, line) => Math.max(n, line.length), 0);
+    // An uncoloured line is one element, not a row holding a run. A block longer than
+    // WHOLE_FILE_LINES shows that many: every line is an element on every frame, and 30 000
+    // took 70 ms. Copy still takes all of it.
+    const shown = Math.min(lines.length, WHOLE_FILE_LINES);
+    const widest = block.widest;
     const copied = this.copiedCode === i;
     const charW = this.codeCharW ?? codeSize() * 0.6;
     const marks = this.codeMarks(block, i, lines);
@@ -766,7 +803,7 @@ export const viewerMethods = {
       .w_full()
       .min_w(0)
       .flex_none()
-      .rounded(6)
+      .rounded(7)
       .border_1()
       .border_color(t.border)
       .bg(t.raised)
@@ -839,7 +876,7 @@ export const viewerMethods = {
                   .child("0".repeat(100)),
               )
               .children(
-                blockRuns.map((runs, n) =>
+                lines.slice(0, shown).map((line, n) =>
                   h_flex()
                     .relative()
                     .h(rowHeight())
@@ -856,15 +893,26 @@ export const viewerMethods = {
                           .bg(t.selection),
                       ),
                     )
-                    .children(
-                      runs.map((run) =>
-                        div()
-                          .flex_none()
-                          .whitespace_nowrap()
-                          .text_color(SYNTAX[run.kind] ?? t.foreground)
-                          .child(run.text || " "),
+                    .when(!block.runs, (el) => el.text_color(t.foreground).child(line || " "))
+                    .when(Boolean(block.runs), (el) =>
+                      el.children(
+                        block.runs[n].map((run) =>
+                          div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_color(SYNTAX[run.kind] ?? t.foreground)
+                            .child(run.text || " "),
+                        ),
                       ),
                     ),
+                ),
+              )
+              .when(shown < lines.length, (el) =>
+                el.child(
+                  div()
+                    .h(rowHeight())
+                    .text_color(t.dim)
+                    .child(`… ${lines.length - shown} more lines: Copy takes them all, Edit shows them`),
                 ),
               ),
           ),
@@ -874,12 +922,20 @@ export const viewerMethods = {
   // Selecting in a fenced block. TextView selects only its own text, so blocks drawn here
   // keep their own selection: offsets into block.text, copied with Cmd+C.
   codeOffset(block, event) {
-    const lines = block.text.split("\n");
+    const lines = (block.lines ??= block.text.split("\n"));
     const charW = this.codeCharW ?? codeSize() * 0.6;
     const y = event.local_position.y / zoom();
     if (y < 0) return 0;
     const line = Math.floor(y / rowHeight());
-    if (line >= lines.length) return block.text.length;
+    // Below the lines shown (previewCode stops at WHOLE_FILE_LINES): the end of the last one,
+    // not a line nobody sees.
+    const shown = Math.min(lines.length, WHOLE_FILE_LINES);
+    if (line >= lines.length && shown === lines.length) return block.text.length;
+    if (line >= shown) {
+      let end = 0;
+      for (let n = 0; n < shown; n++) end += lines[n].length + 1;
+      return end - 1;
+    }
     const col = Math.max(0, Math.min(lines[line].length, Math.round(event.local_position.x / zoom() / charW)));
     let offset = col;
     for (let n = 0; n < line; n++) offset += lines[n].length + 1;
@@ -937,7 +993,10 @@ export const viewerMethods = {
     const sel = this.codeSel;
     if (!sel) return;
     const key = chord(event);
-    const block = this.previewBlocks()[sel.block];
+    const found = this.previewBlocks()[sel.block];
+    // Only a code block's text can be selected; anything else at that place drops the selection.
+    const block = typeof found?.text === "string" ? found : null;
+    if (!this.codeSel) return;
     if (key === "escape") this.codeSel = null;
     else if (key === "cmd-a" && block) this.codeSel = { block: sel.block, anchor: 0, head: block.text.length };
     else if (key === "cmd-c" && block && sel.anchor !== sel.head)
@@ -970,13 +1029,20 @@ export const viewerMethods = {
           const id = `viewer-md-${this.viewerId}-${i}`;
           const markdown = (key, text) => Markdown(key, text).on_link_click((url, cx) => this.followLink(url, cx));
           // shortcut: style leading ATX headings; use native heading styles when TextView exposes them.
-          const heading = /^( {0,3}(#{1,6})(?:[ \t]+[^\n]*|(?=\n|$)))(?:\n|$)/.exec(block.text);
+          // Worked out once per block: the blocks stay until the text changes, and a big
+          // section's lines went through REFERENCE on every frame.
+          block.parts ??= (() => {
+            const heading = /^( {0,3}(#{1,6})(?:[ \t]+[^\n]*|(?=\n|$)))(?:\n|$)/.exec(block.text);
+            if (!heading) return { heading: null };
+            const body = block.text.slice(heading[0].length);
+            const lines = body.split("\n").filter((line) => line.trim());
+            const references = lines.filter((line) => REFERENCE.test(line));
+            return { heading, body, prose: lines.length > references.length, references };
+          })();
+          const { heading, body, prose, references } = block.parts;
           const section = i > 0 && Boolean(heading);
           if (!heading || heading[2].length > 2) return markdown(id, block.text).when(section, (el) => el.mt(12));
 
-          const body = block.text.slice(heading[0].length);
-          const lines = body.split("\n").filter((line) => line.trim());
-          const references = lines.filter((line) => REFERENCE.test(line));
           return v_flex()
             .when(section, (el) => el.mt(12))
             .gap(10)
@@ -984,7 +1050,7 @@ export const viewerMethods = {
               div().border_b_1().border_color(theme().border).pb(5)
                 .child(markdown(id, [heading[1], "", ...references].join("\n"))),
             )
-            .when(lines.length > references.length, (el) => el.child(markdown(`${id}-body`, body)));
+            .when(prose, (el) => el.child(markdown(`${id}-body`, body)));
         }),
       );
   },
@@ -1054,7 +1120,14 @@ export const viewerMethods = {
             accessibilityLabel: "Open in an editor",
             width: 200,
             trigger: MenuButton({ id: "viewer-open-in-trigger", label: "Open in" }),
-            choices: editors.map((e) => ({ id: e.micro ? "micro" : editorId(e), icon: "code", label: e.name })),
+            // The apps' own icons where read (actions/outside.js readAppIcons), as in the
+            // right-click menu; Micro, which runs in a terminal tab, the terminal's.
+            choices: editors.map((e) => ({
+              id: e.micro ? "micro" : editorId(e),
+              icon: e.micro ? "terminal" : "code",
+              picture: e.micro ? undefined : appIcons()[e.bundle],
+              label: e.name,
+            })),
             onChoose: (id) => {
               if (id === "micro") return this.openInMicro(file.path, this.viewerEntry()?.space ?? this.viewerSpace);
               this.openInEditor(editors.find((e) => editorId(e) === id), file.path);

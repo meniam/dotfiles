@@ -43,7 +43,9 @@ async function everyFile(root, on) {
   const [git, gone] = await Promise.all([lsFiles("--cached", "--others", "--exclude-standard"), lsFiles("--deleted")]);
   if (git?.code === 0 && git.stdout) {
     if (gone?.code !== 0 || !gone.stdout) return git.stdout;
-    const deleted = new Set(gone.stdout.split("\0"));
+    // The empty piece after the last NUL stays: without it the list no longer ends in NUL,
+    // and indexOf takes it for one cut short and drops its last name.
+    const deleted = new Set(gone.stdout.split("\0").filter(Boolean));
     return git.stdout
       .split("\0")
       .filter((path) => !deleted.has(path))
@@ -240,6 +242,10 @@ export const readMethods = {
       throw e;
     }
     if (!this.current(token) || reads.get(path) !== request || (path && !this.folders.has(path))) return;
+    // A folder that reads as before changes nothing: a refresh reads every open folder, and
+    // sorting them all again after each read took 670 ms for a hundred open folders.
+    const before = this.folderLists.get(path);
+    if (before && sameList(before, list)) return;
     this.folderLists.set(path, list);
     this.allocateEntries();
   },
@@ -253,7 +259,7 @@ export const readMethods = {
       if (!list) return;
       const count = Math.min(PER_FOLDER, Math.max(0, TOTAL_ROWS - used));
       if (list.length > count) limited = true;
-      const selected = sortEntries(list.slice(0, count));
+      const selected = sortedPart(list, count);
       entries.set(path, selected);
       used += selected.length;
       for (const entry of selected) {
@@ -402,3 +408,16 @@ export const readMethods = {
   },
 
 };
+
+const sameList = (a, b) => a.length === b.length && JSON.stringify(a) === JSON.stringify(b);
+
+// A folder's first `count` entries sorted, kept per listing: a listing is replaced, never
+// changed, when its folder reads differently.
+const SORTED = new WeakMap();
+function sortedPart(list, count) {
+  const known = SORTED.get(list);
+  if (known?.count === count) return known.selected;
+  const selected = sortEntries(list.slice(0, count));
+  SORTED.set(list, { count, selected });
+  return selected;
+}

@@ -8,6 +8,7 @@ import { diffTabIn } from "../tabs.js";
 const PRS_MS = 120000;
 import { run, WRITE_TIMEOUT } from "./shell.js";
 import { markViewed, checkViewed } from "./viewed.js";
+import { COMMIT_SCOPES } from "./model.js";
 import { readRepoPRs } from "./github.js";
 import {
   readStatus,
@@ -88,9 +89,10 @@ export const gitMethods = {
   // window minimized or covered, a refresh is only noted, and follow() runs it on return.
   hidden() {
     if (this.mode !== "sidebar") return false;
-    // Inside Myazin Files' panel, Git is hidden while its Files tab shows.
+    // Inside Myazin Files' panel, Git reads on while its Files tab shows: the Changes and
+    // Commits tabs above the tree show its counts. Hidden only with the panel or the window.
     if (this.hostFiles)
-      return this.hostFiles.part !== "git" || !panelShown(layout(), "myazin-files") || appWindow()?.visible === false;
+      return !panelShown(layout(), "myazin-files") || appWindow()?.visible === false;
     return !panelShown(layout(), "myazin-files", "changes") || appWindow()?.visible === false;
   },
 
@@ -116,6 +118,8 @@ export const gitMethods = {
       } finally {
         this.loading = false;
         cx.notify();
+        // The diff tab moved to another file while its status was read: read for that one.
+        if (this.awaitStatus) this.refresh(cx);
       }
     });
   },
@@ -165,9 +169,23 @@ export const gitMethods = {
 
     const root = top.stdout.trim();
     const git = (args) => this.git(args, root, on);
-    const status = await readStatus(git);
+    // A diff tab reads the status of its own file only (statusFor); the side panel reads all.
+    const only = this.mode !== "sidebar" && this.path && !COMMIT_SCOPES.includes(this.scope) ? this.path : null;
+    const status = await readStatus(git, only ? [only] : null);
     if (!this.isCurrent(context)) return;
     this.storeStatus(root, on, status);
+    this.statusFor = only;
+    // The tab moved to another file while this was read: it isn't that file's status. Keep
+    // waiting; refresh() reads again when this one is done.
+    const wanted = this.mode !== "sidebar" && this.path && !COMMIT_SCOPES.includes(this.scope) ? this.path : null;
+    if (wanted !== only) {
+      this.awaitStatus = true;
+      return;
+    }
+    if (this.awaitStatus) {
+      this.awaitStatus = false;
+      this.diffLoading = false;
+    }
     this.watch(root, cx);
 
     if (this.mode === "sidebar") {

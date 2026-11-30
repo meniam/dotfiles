@@ -619,11 +619,11 @@ export class EditorCore {
         const matches = [];
         let m;
         while ((m = re.exec(text)) && matches.length < MAX_MATCHES) {
-          if (m[0].length === 0) {
-            re.lastIndex++;
-            continue;
-          }
+          // An empty match (`^`, a lookahead) counts too: Replace inserts there. The search
+          // then steps past it by a whole character: one UTF-16 unit lands inside an emoji,
+          // where the `u` regex finds the same match again, for ever.
           matches.push({ from: m.index, to: m.index + m[0].length });
+          if (m[0].length === 0) re.lastIndex = m.index + (text.codePointAt(m.index) > 0xffff ? 2 : 1);
         }
         result = { matches, error: null, re };
       } catch (e) {
@@ -656,13 +656,17 @@ export class EditorCore {
     return index;
   }
 
-  // The replacement for one match: with a regex, `$1` and friends refer to its groups.
+  // The replacement for one match: with a regex, `$1` and friends refer to its groups. The
+  // regex runs on the whole text at the match's place (sticky), not on the match cut out:
+  // a lookahead, a lookbehind or `^` needs what's around it.
   replacementFor(match, query, replacement, options) {
     if (!options.regex) return replacement;
     const { re } = this.findAll(query, options);
-    const text = this.doc.slice(match.from, match.to);
-    const one = new RegExp(re.source, re.flags.replace("g", ""));
-    return text.replace(one, replacement);
+    const text = this.doc.lines.join("\n");
+    const one = new RegExp(re.source, `${re.flags.replace("g", "")}y`);
+    one.lastIndex = match.from;
+    const replaced = text.replace(one, replacement);
+    return replaced.slice(match.from, replaced.length - (text.length - match.to));
   }
 
   // Replaces the selected match and moves to the next one.
@@ -676,20 +680,26 @@ export class EditorCore {
     return this.findNext(query, options);
   }
 
-  // Replaces every match in one undoable step. Answers how many.
+  // Replaces every match in one undoable step. Answers how many. All of them, not the first
+  // MAX_MATCHES the highlighting keeps, in one pass of the regex over the whole text, so a
+  // lookaround or `^` sees its context (and `^` inserts at every line start).
   replaceAll(query, replacement, options = {}) {
-    const { matches } = this.findAll(query, options);
-    if (!matches.length) return 0;
-    const first = matches[0].from;
-    const last = matches[matches.length - 1].to;
-    let out = "";
-    let at = first;
-    for (const m of matches) {
-      out += this.doc.slice(at, m.from) + this.replacementFor(m, query, replacement, options);
-      at = m.to;
+    const { re } = this.findAll(query, options);
+    if (!re) return 0;
+    const text = this.doc.lines.join("\n");
+    let count = 0;
+    let first = -1;
+    let last = -1;
+    for (const m of text.matchAll(new RegExp(re.source, re.flags))) {
+      count++;
+      if (first < 0) first = m.index;
+      last = m.index + m[0].length;
     }
-    this.change(first, last, out, { anchor: first }, "other");
-    return matches.length;
+    if (!count) return 0;
+    const out = text.replace(new RegExp(re.source, re.flags), options.regex ? replacement : () => replacement);
+    // Only what lies between the first match and the last one changes.
+    this.change(first, last, out.slice(first, out.length - (text.length - last)), { anchor: first }, "other");
+    return count;
   }
 
   // ---- brackets ----

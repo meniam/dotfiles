@@ -7,18 +7,25 @@ const LOG_FORMAT = "--format=%H%x00%h%x00%an%x00%ae%x00%at%x00%P%x00%s%x00%b%x1e
 
 const lines = (text) => text.split("\n").filter(Boolean);
 
-export async function readStatus(git) {
+// `paths`, when given, limits the read to them: a diff tab needs its own file, and parsing
+// a repository's 50 000 untracked files took 200 ms on each poll.
+export async function readStatus(git, paths = null) {
+  // `--literal-pathspecs`: a name like `[a].txt` is that file, not a pattern.
+  const only = paths ? ["--", ...paths] : [];
+  const literal = paths ? ["--literal-pathspecs"] : [];
   const status = await git([
+    ...literal,
     "status",
     "--porcelain=v1",
     "-z",
     "--no-renames",
     "--untracked-files=all",
+    ...only,
   ]);
   if (status.code !== 0) throw Error(status.stderr || "Cannot read changes");
 
-  const staged = await git(["diff", "--cached", "--numstat", "-z", ...NO_HELPERS]);
-  const unstaged = await git(["diff", "--numstat", "-z", ...NO_HELPERS]);
+  const staged = await git([...literal, "diff", "--cached", "--numstat", "-z", ...NO_HELPERS, ...only]);
+  const unstaged = await git([...literal, "diff", "--numstat", "-z", ...NO_HELPERS, ...only]);
   if (staged.code !== 0) throw Error(staged.stderr || "Cannot read change statistics");
   if (unstaged.code !== 0) throw Error(unstaged.stderr || "Cannot read change statistics");
 

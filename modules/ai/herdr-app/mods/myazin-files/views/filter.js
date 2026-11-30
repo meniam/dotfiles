@@ -139,7 +139,9 @@ export const filterMethods = {
     const { hits, more, rows, index } = this.matches();
     if (!index) return body.child(Message("Searching…"));
     if (!hits.length) return body.child(Message("No matches."));
+    this.openNow = this.openFiles();
     body.children(rows.map((r) => this.row(r.relative, r.name, r.dir, r.depth, t, light, r)));
+    this.openNow = null;
     if (more) body.child(Message(`Showing the first ${MAX_MATCHES} matches.`));
     if (index.capped) body.child(Message(`This folder is large, so only part of it was searched (at most ${thousands(MAX_INDEXED)} files).`));
     return body;

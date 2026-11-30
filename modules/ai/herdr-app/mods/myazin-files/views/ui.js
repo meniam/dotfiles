@@ -9,6 +9,9 @@ import { fileIcon, isLight } from "../files/file-icons.js";
 
 // Plain px: Herdr scales a mod's sizes by zoom itself.
 export const TEXT = { badge: 10, caption: 11, small: 12, tab: 12.8, body: 13 };
+// Corner radii, one scale for the whole mod: labels and small chips, buttons, rows (menu
+// items, fields, blocks), the panel.
+export const RADIUS = { small: 4, control: 6, row: 7, panel: 10 };
 // One turn of a spinning icon, the speed of Herdr's own spinner.
 export const SPIN_MS = 900;
 
@@ -26,8 +29,9 @@ export function FileIcon({ icons, path, dir = false, open = false, color, t, lig
   return picture ? image(picture).size(size).flex_none() : Icon(dir ? "folder" : "file", size).text_color(color);
 }
 
-// A sidebar panel's frame.
-export function Panel({ id }) {
+// A sidebar panel's frame, on the chrome as Herdr's sidebar. A tab's content sits inside
+// Herdr's pane frame (`framed: false`), on the terminals' background.
+export function Panel({ id, framed = true }) {
   const t = theme();
   return v_flex()
     .id(id)
@@ -35,13 +39,12 @@ export function Panel({ id }) {
     .min_w(0)
     .min_h(0)
     .overflow_hidden()
-    .bg(t.chrome)
+    .bg(framed ? t.chrome : t.background)
     .text_color(t.foreground)
     .text_size(TEXT.body)
-    .rounded(10)
-    .border_1()
-    .border_color(t.border);
+    .when(framed, (el) => el.rounded(RADIUS.panel).border_1().border_color(t.border));
 }
+
 
 export function PanelHeader() {
   const t = theme();
@@ -54,7 +57,7 @@ export function Badge(text) {
     .flex_none()
     .px(5)
     .py(1)
-    .rounded(4)
+    .rounded(RADIUS.small)
     .border_1()
     .border_color(t.border)
     .text_size(TEXT.badge)
@@ -62,6 +65,9 @@ export function Badge(text) {
     .child(String(text));
 }
 
+// An icon-only button, 26px (22 `small`), its label as tooltip. Without `onClick` it takes
+// no click itself: in a virtual list's row the list takes it (on_item_click), and a row
+// may hold no handler.
 export function IconButton({
   id,
   icon,
@@ -72,6 +78,7 @@ export function IconButton({
   small = false,
 }) {
   const t = theme();
+  const size = small ? 13 : 15;
   return div()
     .id(id)
     .size(small ? 22 : 26)
@@ -79,48 +86,51 @@ export function IconButton({
     .flex()
     .items_center()
     .justify_center()
-    .rounded(6)
+    .rounded(RADIUS.control)
     .text_color(t.dim)
     .accessibility_label(label)
     .tooltip(label)
-    .when(!disabled, (el) =>
-      el
-        .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => {
-          cx.stop_propagation();
-          onClick(cx);
-        }),
+    .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
+    .when(!disabled && Boolean(onClick), (el) =>
+      el.on_click((_e, cx) => {
+        cx.stop_propagation();
+        onClick(cx);
+      }),
     )
-    .child(spinning ? Icon(icon, 15).spin(SPIN_MS) : Icon(icon, small ? 13 : 15));
+    .child(spinning ? Icon(icon, size).spin(SPIN_MS) : Icon(icon, size));
 }
 
-// A small labelled action, for a row with room to say what it does.
-export function TextButton({ id, icon, label, onClick, disabled = false, active = false }) {
+
+// A small labelled action, for a row with room to say what it does. `framed`: a hairline
+// frame on a clear fill (the hover fills it), so it reads as a button where it sits on a
+// line of text (Stage all, Unstage all in a group's header). Without `onClick` it takes no
+// click itself, as IconButton.
+export function TextButton({ id, icon, label, onClick, disabled = false, active = false, framed = false }) {
   const t = theme();
   return h_flex()
     .id(id)
     .h(22)
     .flex_none()
-    .px(6)
+    .px(framed ? 7 : 6)
     .gap(4)
     .items_center()
-    .rounded(4)
+    .rounded(RADIUS.control)
+    // t.dim, not t.border: on the panel's chrome the border colour all but vanishes.
+    .when(framed, (el) => el.border(hairline()).border_color(t.dim))
     .text_size(TEXT.caption)
-    .text_color(active ? t.foreground : t.dim)
+    .text_color(framed ? t.muted : active ? t.foreground : t.dim)
     .when(active, (el) => el.bg(t.selected))
-    .when(!disabled, (el) =>
-      el
-        .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => {
-          cx.stop_propagation();
-          onClick(cx);
-        }),
+    .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
+    .when(!disabled && Boolean(onClick), (el) =>
+      el.on_click((_e, cx) => {
+        cx.stop_propagation();
+        onClick(cx);
+      }),
     )
     .when(Boolean(icon), (el) => el.child(Icon(icon, 12)))
     .child(label);
 }
+
 
 // A full-size action. `primary` is the solid one; a view has at most one.
 export function Button({ id, icon, label, onClick, primary = false, disabled = false }) {
@@ -134,7 +144,7 @@ export function Button({ id, icon, label, onClick, primary = false, disabled = f
     .gap(7)
     .items_center()
     .justify_center()
-    .rounded(8)
+    .rounded(RADIUS.control)
     .text_size(TEXT.small)
     .bg(solid ? t.solid : t.raised)
     .text_color(solid ? t.solid_foreground : disabled ? t.dim : t.foreground)
@@ -159,7 +169,7 @@ export function MenuButton({ id, label }) {
     .px(8)
     .gap(5)
     .items_center()
-    .rounded(6)
+    .rounded(RADIUS.control)
     .border_1()
     .border_color(t.border)
     .text_size(TEXT.small)
@@ -215,7 +225,7 @@ export function TextField({ id, state, height = 28, focused = false }) {
     .min_w(0)
     .h(height)
     .px(10)
-    .rounded(8)
+    .rounded(RADIUS.row)
     .border(hairline())
     .border_color(fieldBorder(t, focused))
     .text_size(TEXT.small)
@@ -230,7 +240,7 @@ export function TextBox({ id, state, label, height = 96, focused = false }) {
     .h(height)
     .px(10)
     .py(7)
-    .rounded(8)
+    .rounded(RADIUS.row)
     .border(hairline())
     .border_color(fieldBorder(t, focused))
     .text_size(TEXT.small)
@@ -247,7 +257,7 @@ function MenuBody({ id, width, focus, children, onKey }) {
     .overflow_y_scrollbar()
     .p(5)
     .gap(1)
-    .rounded(7)
+    .rounded(RADIUS.row)
     .border_1()
     .border_color(t.border)
     .bg(t.popover)
@@ -289,7 +299,7 @@ export function Select({
       .px(small ? 8 : 10)
       .gap(6)
       .items_center()
-      .rounded(small ? 6 : 8)
+      .rounded(RADIUS.control)
       .border_1()
       .border_color(t.border)
       .text_size(TEXT.small)
@@ -318,14 +328,11 @@ export function Select({
     }
   };
   const highlighted = enabled[index]?.id;
-  // `group` heads a run of choices with a label, as the menus of Myazin Files' Git half do,
-  // and a rule parts it from the run above.
+  // `group` runs choices together; a rule parts a run from the one above. No heading: every
+  // menu in Myazin Files names its rows well enough to go without (views/context-menu.js).
   const options = choices.flatMap((choice, i) => [
     ...(choice.divided || (choice.group && i > 0 && choices[i - 1].group !== choice.group)
       ? [div().h(1).my(4).flex_none().bg(t.border)]
-      : []),
-    ...(choice.group && choices[i - 1]?.group !== choice.group
-      ? [div().px(8).pt(6).pb(3).flex_none().text_size(TEXT.caption).font_medium().text_color(t.dim).child(choice.group)]
       : []),
     v_flex()
       .id(`${id}-option-${choice.id}`)
@@ -335,7 +342,7 @@ export function Select({
       .py(3)
       .gap(1)
       .justify_center()
-      .rounded(7)
+      .rounded(RADIUS.row)
       .text_size(TEXT.tab)
       .text_color(choice.disabled ? t.dim : t.foreground)
       .role("list_box_option")
@@ -348,12 +355,17 @@ export function Select({
           .on_click((_e, cx) => onChoose(choice, cx)),
       )
       // With `icon`, a row like the menus of Myazin's Git: a muted 14 px icon, then the label.
+      // `picture`, a path under the app's home (an app's own icon), takes the icon's place.
       .child(
         choice.icon
           ? h_flex()
               .gap(9)
               .items_center()
-              .child(Icon(choice.icon, 14).text_color(choice.disabled ? t.dim : t.muted))
+              .child(
+                choice.picture
+                  ? image(choice.picture).w(14).h(14).flex_none()
+                  : Icon(choice.icon, 14).text_color(choice.disabled ? t.dim : t.muted),
+              )
               .child(div().flex_1().min_w(0).truncate().child(choice.label))
           : div().truncate().child(choice.label),
       )

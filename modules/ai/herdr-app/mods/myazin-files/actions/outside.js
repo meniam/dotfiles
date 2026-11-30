@@ -10,6 +10,7 @@ import {
   pickReveal,
   revealError,
 } from "../files/shell.js";
+import { panelRun } from "./open.js";
 
 const FOUND = "myazin-files.editors";
 const ERROR = "myazin-files.error";
@@ -18,6 +19,17 @@ const FILE_MANAGER = "myazin-files.file-manager";
 export const foundEditors = () => shared(FOUND) ?? [];
 // Micro, the terminal editor, where it's on PATH: it opens in a new terminal tab.
 const MICRO = "myazin-files.micro";
+// Pictures of the apps the menu opens things in, by bundle id (and "finder"): paths under
+// the app's home, for image(). macOS only; read once from each app's own icon.
+const APP_ICONS = "myazin-files.app-icons";
+const APP_ICON_DIR = "mods/myazin-files/.cache/apps";
+// The app's .icns (Info.plist's CFBundleIconFile) as a 64px PNG, unless it's there already.
+// An app with only an asset catalog has no .icns: no picture, and the menu keeps its glyph.
+const APP_ICON = 'app="$1"; out="$2"; [ -s "$out" ] && exit 0; mkdir -p "$(dirname "$out")" || exit 1; ' +
+  'name=$(/usr/bin/defaults read "$app/Contents/Info" CFBundleIconFile 2>/dev/null) || exit 1; ' +
+  'case "$name" in *.icns) ;; *) name="$name.icns" ;; esac; ' +
+  '/usr/bin/sips -s format png -Z 64 "$app/Contents/Resources/$name" --out "$out" >/dev/null 2>&1';
+export const appIcons = () => shared(APP_ICONS) ?? {};
 export const foundMicro = () => shared(MICRO) ?? null;
 
 // settings.fileManager as { name, command }, or null for the platform's own: a command of
@@ -50,14 +62,30 @@ export const outsideMethods = {
       } else {
         for (const probe of pick.probes) {
           const r = await exec(probe.program, probe.args, {}).catch(() => null);
-          if (r?.code === 0 && r.stdout.trim()) found.push(probe.editor);
+          // mdfind prints where the app is: its icon comes from there.
+          if (r?.code === 0 && r.stdout.trim()) found.push({ ...probe.editor, app: r.stdout.trim().split("\n")[0] });
         }
       }
       setShared(FOUND, found);
+      if (window()?.platform === "macos") await this.readAppIcons(found);
       const micro = await exec("/bin/sh", ["-c", "command -v micro"], {}).catch(() => null);
       setShared(MICRO, micro?.code === 0 ? micro.stdout.trim() || null : null);
       cx.notify();
     });
+  },
+
+  async readAppIcons(found) {
+    const apps = [
+      ...found.filter((e) => e.app && e.bundle).map((e) => [e.bundle, e.app]),
+      ["finder", "/System/Library/CoreServices/Finder.app"],
+    ];
+    const icons = {};
+    for (const [id, app] of apps) {
+      const rel = `${APP_ICON_DIR}/${id.replace(/[^a-zA-Z0-9._-]/g, "_")}.png`;
+      const r = await exec("/bin/sh", ["-c", APP_ICON, "app-icon", app, `${appHome()}/${rel}`], {}).catch(() => null);
+      if (r?.code === 0) icons[id] = rel;
+    }
+    setShared(APP_ICONS, icons);
   },
 
   shareFileManager(setting) {
@@ -76,7 +104,7 @@ export const outsideMethods = {
         const known = await knownAgents({ on: on ?? null });
         setShared(
           "myazin-files.new-agents",
-          known.filter((a) => a.installed).map((a) => ({ key: a.key, name: a.name, run: a.run })),
+          known.filter((a) => a.installed).map((a) => ({ key: a.key, name: a.name, run: a.run, icon: a.icon, tint: a.tint })),
         );
       } catch {
         setShared("myazin-files.new-agents", []);
@@ -99,7 +127,7 @@ export const outsideMethods = {
 
   // A new terminal tab beside the viewer, Micro in it with the file.
   openInMicro(path, space) {
-    run("tab.new", { ...(space ? { space } : {}), name: path.split("/").pop(), folder: path.slice(0, path.lastIndexOf("/")) || "/", argv: [foundMicro(), path] });
+    panelRun("tab.new", { ...(space ? { space } : {}), name: path.split("/").pop(), folder: path.slice(0, path.lastIndexOf("/")) || "/", argv: [foundMicro(), path] });
   },
 
   openWithDefault(path) {

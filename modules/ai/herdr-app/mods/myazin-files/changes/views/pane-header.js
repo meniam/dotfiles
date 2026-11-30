@@ -23,14 +23,14 @@ export const paneHeaderMethods = {
     return div()
       .id(id)
       .p(3)
-      .rounded(4)
+      .rounded(6)
       .text_color(t.dim)
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_click((_e, cx) => {
         cx.stop_propagation();
         run(command, args);
       })
-      .child(svg(`mods/myazin-files/changes/icons/${icon}.svg`).size(14));
+      .child(svg(`mods/myazin-files/icons/${icon}.svg`).size(14));
   },
 
   renderPaneHeader() {
@@ -103,7 +103,7 @@ export const paneHeaderMethods = {
             .h(18)
             .flex()
             .items_center()
-            .rounded(5)
+            .rounded(4)
             .bg(`${t.blocked}26`)
             .text_size(10.5)
             .font_semibold()
@@ -111,7 +111,7 @@ export const paneHeaderMethods = {
             .child("Needs you"),
         ),
       )
-      .when(p.status === "done", (el) => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
+      .when(p.status === "done", (el) => el.child(div().size(7).flex_none().rounded_full().bg(t.done)))
       .when(Boolean(this.hovered), (el) =>
         el
           .when(p.mod === "myazin-files", (el) => el.child(this.FullFileButton()))

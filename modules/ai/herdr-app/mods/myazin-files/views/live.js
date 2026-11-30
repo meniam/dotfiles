@@ -48,6 +48,33 @@ class LiveLine {
   }
 }
 
+// A line away from the screen or folded away: a guessed height, and a layout made only if
+// something asks, from `_src` (the marks and info of the layout it is in) and its index `i`.
+// A later layout takes it over when its text is the same (liveLayout).
+class FarLine {
+  constructor(src, i, fields) {
+    this._src = src;
+    this.i = i;
+    Object.assign(this, fields);
+  }
+  // Past `treeLen` the tree still describes the old text and its marks would land on the
+  // wrong columns: such a line is laid out as plain text until the parse gets there.
+  get layout() {
+    const { marks, wrap, doc, treeLen } = this._src;
+    return (this._layout ??= layoutLine(this.text, doc.lineEnd(this.i) <= treeLen ? (marks.get(this.i) ?? []) : [], Math.max(10, wrap), TAB_SIZE));
+  }
+  get info() {
+    return (this._info ??= this._src.info.get(this.i) ?? {});
+  }
+  set info(value) {
+    this._info = value;
+  }
+}
+
+// Whether a paragraph's lines join into one in the preview (see liveLayout). Off: a file
+// wrapped at 80 columns reads the same while edited and previewed.
+const JOIN_PARAGRAPHS = false;
+
 // Lines laid out exactly on each side of the screen; further ones get a guessed height.
 const NEAR_LINES = 120;
 // A callout that folds, `> [!note]-` or `+`: its sign.
@@ -127,7 +154,9 @@ export const liveMethods = {
     const screenEnd = doc.lineEnd(Math.min(doc.lineCount - 1, screenLast + 40));
     // One try per moment: a render asks for the layout several times, and each try that runs
     // out of time would spend its budget again. The background parse redraws when it's there.
-    if (syntax.treeLen < screenEnd && !(Date.now() - (this.edParseTried ?? 0) < 100)) {
+    // A heavy text (Syntax.step) waits for the background parse: its steps can't be cut short.
+    // Until then the lines after the edit keep their layout (`moved` below).
+    if (syntax.treeLen < screenEnd && !syntax.heavy && !(Date.now() - (this.edParseTried ?? 0) < 100)) {
       if (!syntax.ensure(screenEnd, PARSE_SCREEN_MS)) {
         this.edUncovered = screenEnd;
         this.edParseTried = Date.now();
@@ -148,24 +177,28 @@ export const liveMethods = {
     if (old?.key === key && old.tree === syntax.tree && old.nearFrom <= screenFirst && screenLast <= old.nearTo) return old;
     const nearFrom = Math.max(0, screenFirst - NEAR_LINES);
     const nearTo = screenLast + NEAR_LINES;
-    const { marks, info, blocks } = syntax.markdown(doc);
+    const { marks, info, quotes } = syntax.markdown(doc);
     const count = doc.lineCount;
     const lines = new Array(count);
     const tops = new Float64Array(count + 1);
     const before = old?.lines ?? [];
     // Reference definitions, `[logo]: path`, for pictures that name one.
-    const refs = new Map();
-    for (let i = 0; i < count; i++) {
-      const c = doc.line(i).charCodeAt(0);
-      if (c !== 91 && c !== 32) continue;
-      const ref = REFERENCE.exec(doc.line(i));
-      if (ref) refs.set(ref[1].toLowerCase(), ref[2]);
+    // Read once per version of the text: a caret move needs them again, unchanged.
+    if (this.edRefs?.ed !== ed || this.edRefs.version !== ed.version) {
+      const found = new Map();
+      for (let i = 0; i < count; i++) {
+        const c = doc.line(i).charCodeAt(0);
+        if (c !== 91 && c !== 32) continue;
+        const ref = REFERENCE.exec(doc.line(i));
+        if (ref) found.set(ref[1].toLowerCase(), ref[2]);
+      }
+      this.edRefs = { ed, version: ed.version, refs: found };
     }
+    const refs = this.edRefs.refs;
     // Folded callouts as line ranges, read from their first line alone: what's folded away is
     // never worked out. [first, last] pairs, in order.
     const folds = [];
-    for (const block of blocks) {
-      if (block.node.name !== "Blockquote") continue;
+    for (const block of quotes) {
       const sign = FOLD_SIGN.exec(doc.line(block.first))?.[1];
       if (!sign || (a <= block.last && b >= block.first)) continue;
       if (this.edFold?.get(doc.line(block.first)) ?? sign === "-") folds.push(block.first, block.last);
@@ -177,35 +210,100 @@ export const liveMethods = {
     let diagramTo = -1;
     // Each table's widest row, in cells, by its first line.
     const tableW = new Map();
+    // Past treeLen the tree still describes the text before the edit, so its marks land on
+    // the wrong lines. Until the parse gets there, a line past it whose text is as it was
+    // keeps the layout it had, found `shift` lines up or down (`moved`). A heavy text waits
+    // for a pause in typing to parse (Syntax.step), and its lines would jump all the while.
+    const shift = old ? count - old.lines.length : 0;
+    // Not after a fold, a picture's size, the width or the lines being edited changed: those
+    // lines must be laid out again, and a line left by the caret must show its preview.
+    const foldV = this.edFoldV ?? 0;
+    const picV = this.edPicV ?? 0;
+    const sameView = old && old.foldV === foldV && old.picV === picV && old.wrap === wrap && old.base === base;
+    const moved = (i) => {
+      if (!sameView || doc.lineStart(i) < syntax.treeLen || (i >= a && i <= b)) return null;
+      if (i - shift >= old.a && i - shift <= old.b) return null;
+      const j = i - shift;
+      const prev = before[j];
+      if (!(prev instanceof LiveLine) || prev.guessed || !prev._layout || prev._info?.mermaid) return null;
+      const span = (prev.last ?? j) - j;
+      const end = i + span;
+      if (span < 0 || end >= count || (end >= a && i <= b)) return null;
+      const text = span ? doc.slice(doc.lineStart(i), doc.lineEnd(end)).replaceAll("\n", " ") : doc.line(i);
+      if (text !== prev.text) return null;
+      const info = prev._info?.join !== undefined ? { ...prev._info, join: prev._info.join + shift } : prev._info;
+      return Object.assign(Object.create(LiveLine.prototype), prev, {
+        last: end,
+        tableHead: prev.tableHead === undefined ? undefined : prev.tableHead + shift,
+        info,
+      });
+    };
+    // What far lines lay themselves out from when asked (FarLine), and this layout's mark on
+    // the ones it took over, so none is taken twice.
+    const src = { marks, info, wrap, doc, treeLen: syntax.treeLen };
+    const stamp = {};
+    const fresh = !old || old.tree !== syntax.tree || old.version !== ed.version;
     let y = 0;
     for (let i = 0; i < count; i++) {
       while (fold < folds.length && folds[fold + 1] < i) fold += 2;
+      const kept_ = moved(i);
+      if (kept_) {
+        lines[i] = kept_;
+        tops[i] = y;
+        y += kept_.height;
+        if (kept_.tableHead !== undefined && !kept_.hidden) tableW.set(kept_.tableHead, Math.max(tableW.get(kept_.tableHead) ?? 0, kept_._layout.shown.length));
+        for (let j = i + 1; j <= kept_.last; j++) {
+          lines[j] = { head: i, text: "", layout: kept_._layout, info: {}, height: 0 };
+          tops[j] = y;
+        }
+        i = kept_.last;
+        continue;
+      }
       // Inside a folded callout: no room, and nothing worked out until something asks. Away
       // from the screen: a height guessed from the length, made right when it comes near.
       const folded_ = fold < folds.length && i > folds[fold] && i <= folds[fold + 1];
-      const far = !folded_ && (i < nearFrom || i > nearTo || doc.lineStart(i) >= syntax.treeLen) && !(i >= a && i <= b);
+      // A selection's ends stay exact wherever they are; its middle away from the screen is
+      // guessed like any line there, or Cmd-A would lay out the whole file in one frame.
+      const far = !folded_ && (i < nearFrom || i > nearTo || doc.lineStart(i) >= syntax.treeLen) && i !== a && i !== b;
       if (folded_ || far) {
-        const kept = before[i];
         const text = doc.line(i);
-        const heading = far && /^#{1,6} /.exec(text);
+        // The line as it was, here or `shift` lines away, taken over rather than made again:
+        // a keystroke in a long file otherwise made an object for each of its lines.
+        let prev = before[i];
+        if (!(prev?.text === text)) prev = before[i - shift];
+        if (prev instanceof FarLine && prev.text === text && prev._stamp !== stamp && prev.hidden === folded_ && prev.guessed === far && prev.wrap === wrap && prev.base === base) {
+          prev._stamp = stamp;
+          prev.i = i;
+          prev.last = i;
+          prev._src = src;
+          // What the tree says about it may have changed, and with it the layout: made again
+          // where the tree has the new text. Past treeLen the tree is old, and the layout the
+          // line had before the edit is the right one still.
+          if (fresh) {
+            prev._info = undefined;
+            if (doc.lineEnd(i) <= syntax.treeLen) prev._layout = undefined;
+          }
+          lines[i] = prev;
+          tops[i] = y;
+          y += prev.height;
+          continue;
+        }
+        const heading = far && text.charCodeAt(0) === 35 && /^#{1,6} /.exec(text);
         const scale = heading ? HEADING_SCALE[heading[0].length - 1] : 1;
         const guess = far ? Math.round(base * scale) * Math.max(1, Math.ceil((text.length * scale) / wrap)) : 0;
-        const line = new LiveLine(
-          { text, sig: null, cells: 0, scale: 1, rowH: base, gap: 0, pics: null, hidden: folded_, guessed: far, last: i, height: guess },
-          () => layoutLine(text, marks.get(i) ?? [], Math.max(10, wrap), TAB_SIZE),
-          () => info.get(i) ?? {},
-        );
-        if (kept && kept.text === text && kept._layout) line._layout = kept._layout;
+        const line = new FarLine(src, i, { text, sig: null, cells: 0, scale: 1, rowH: base, gap: 0, pics: null, hidden: folded_, guessed: far, last: i, height: guess, wrap, base });
+        line._stamp = stamp;
+        if ((!fresh || doc.lineEnd(i) > syntax.treeLen) && prev && prev.text === text && prev._layout) line._layout = prev._layout;
         lines[i] = line;
         tops[i] = y;
         y += guess;
         continue;
       }
       const about = info.get(i) ?? {};
-      // A paragraph's lines join into one, which wraps at the column, as Rich does. The others
-      // take no room: places in them are places in the first. The paragraph being edited
-      // keeps its lines, the rest stay as the preview showed them.
-      const last = about.join > i && !(about.join >= a && i <= b) ? about.join : i;
+      // With JOIN_PARAGRAPHS a paragraph's lines join into one, which wraps at the column, as
+      // Rich does; the others take no room, places in them are places in the first. Off, the
+      // preview keeps the file's line breaks, as Obsidian does and as editing shows them.
+      const last = JOIN_PARAGRAPHS && about.join > i && !(about.join >= a && i <= b) ? about.join : i;
       let text = doc.line(i);
       let joined = null;
       if (last > i) {
@@ -276,7 +374,7 @@ export const liveMethods = {
       const want = tops[screenFirst] + (view - old.tops[screenFirst]);
       if (Math.abs(want - view) >= 1) this.edScrollTop = want + LIVE_TOP;
     }
-    this.edLive = { key, version: ed.version, tree: syntax.tree, lines, tops, height: y, tableW, nearFrom, nearTo };
+    this.edLive = { key, version: ed.version, tree: syntax.tree, lines, tops, height: y, tableW, nearFrom, nearTo, a, b, foldV, picV, wrap, base };
     return this.edLive;
   },
 
@@ -402,7 +500,8 @@ export const liveMethods = {
     if (!spot) return null;
     const L = this.liveLayout().lines[spot.line];
     if (!L.info.task) return null;
-    const cell = L.layout.rows[spot.row].start + Math.floor(spot.cell);
+    const row = L.layout.rows[spot.row];
+    const cell = row.start + Math.floor(spot.cell - (row.indent ?? 0));
     return L.layout.kinds[cell] === "task" ? L.info.task : null;
   },
 
@@ -468,18 +567,43 @@ export const liveMethods = {
     const view = this.edScrollTop - LIVE_TOP;
     const firstLine = this.liveLineAt(Math.max(0, view));
     const lastLine = this.liveLineAt(Math.max(0, Math.min(live.height - 1, view + (this.edSize.height || 800))));
-    // A joined paragraph on screen needs the colours of all its lines.
+    // A line's colours, kept on the line per tree: they change only with the tree, and the
+    // same array each frame lets its cell colours be kept too (cellKinds below).
+    const tree = this.edSyntax.tree;
+    // Colours are asked for by runs of shown lines (a joined paragraph's lines with it): one
+    // range from the first line to the last would colour every line a folded callout hides
+    // between them, and one ask per line walks a long table's rows from its top each time.
     const tail = live.lines[lastLine];
     const lastNeeded = tail.head !== undefined ? live.lines[tail.head].last : (tail.last ?? lastLine);
-    const lineRuns = runsFor(firstLine, lastNeeded);
+    const spans = [];
+    for (let i = firstLine; i <= lastNeeded; i++) {
+      const L = live.lines[i];
+      if (L.hidden || L._runsTree === tree) continue;
+      const end = Math.max(i, L.last ?? i);
+      const span = spans[spans.length - 1];
+      if (span && span.to >= i - 1) span.to = Math.max(span.to, end);
+      else spans.push({ from: i, to: end, runs: null });
+    }
+    const runsAt = (j) => {
+      const span = spans.find((x) => x.from <= j && j <= x.to);
+      if (!span) return runsFor(j, j)[0];
+      span.runs ??= runsFor(span.from, span.to);
+      return span.runs[j - span.from];
+    };
     const runsOf = (i) => {
       const L = live.lines[i];
-      if (!(L.last > i)) return lineRuns[i - firstLine];
-      const out = [];
-      for (let j = i; j <= L.last; j++) {
-        const off = ed.doc.lineStart(j) - ed.doc.lineStart(i);
-        for (const run of lineRuns[j - firstLine] ?? []) out.push({ ...run, from: run.from + off, to: run.to + off });
+      if (L._runsTree === tree) return L._runs;
+      const last = Math.max(i, L.last ?? i);
+      let out = runsAt(i);
+      if (last > i) {
+        out = [];
+        for (let j = i; j <= last; j++) {
+          const off = ed.doc.lineStart(j) - ed.doc.lineStart(i);
+          for (const run of runsAt(j) ?? []) out.push({ ...run, from: run.from + off, to: run.to + off });
+        }
       }
+      L._runs = out;
+      L._runsTree = tree;
       return out;
     };
     const headLine = ed.doc.lineAt(ed.head);
@@ -506,7 +630,13 @@ export const liveMethods = {
       const start = ed.doc.lineStart(i);
       const end = start + text.length;
       const active = i >= activeFrom && i <= activeTo;
-      const cells = cellKinds(layout, text, runs, info);
+      // Each cell's colour, worked out once per line and tree rather than on every frame.
+      if (L._cellsTree !== this.edSyntax.tree || L._cellsRuns !== runs) {
+        L._cells = cellKinds(layout, text, runs, info);
+        L._cellsTree = this.edSyntax.tree;
+        L._cellsRuns = runs;
+      }
+      const cells = L._cells;
       const callout = info.callout ? calloutColor(t, info.callout.color) : null;
       // A table wider than the column fades at a cut edge, so it shows there's more.
       const tableMore = table ? Math.max(0, ((live.tableW.get(L.tableHead) ?? 0) + 1) * charW - wrap * charW) : 0;
@@ -555,10 +685,21 @@ export const liveMethods = {
       const codeEnd = info.code && !live.lines[i + 1]?.info.code;
       const caretLine = i === headLine;
       if (gap) out.push(div().id(`ed-gap-${i}`).h(gap).w_full().flex_none());
-      for (let r = 0; r < layout.rows.length; r++) {
+      // Only the rows on screen: a line of a hundred thousand characters wraps into a thousand
+      // rows, and drawing them all took a third of a second a frame. Rows above the screen
+      // become one spacer, so those below keep their places.
+      const rowsTop = live.tops[i] + gap;
+      const rFirst = Math.max(0, Math.min(layout.rows.length, Math.floor((view - rowsTop) / rowH)));
+      const rLast = Math.min(layout.rows.length, Math.max(rFirst, Math.ceil((view + (this.edSize.height || 800) - rowsTop) / rowH)));
+      if (rFirst > 0) out.push(div().id(`ed-skip-${i}`).h(rFirst * rowH).w_full().flex_none());
+      const taskAt = layout.kinds.indexOf("task");
+      for (let r = rFirst; r < rLast; r++) {
         const { start: from, end: to } = layout.rows[r];
+        // A table row's columns in view, with a couple to spare at each side.
+        const seenFrom = table ? Math.max(from, from + Math.floor(shift / cw) - 2) : from;
+        const seen = { from: seenFrom, to: table ? Math.min(to, seenFrom + Math.ceil((wrap * charW) / cw) + 4) : to };
         const caret = caretLine && caretPlace.row === r && !this.edReadOnly;
-        const task = layout.kinds.indexOf("task", from);
+        const task = taskAt;
         out.push(
           h_flex()
             .id(`ed-row-${i}-${r}`)
@@ -618,13 +759,13 @@ export const liveMethods = {
                     .top(0)
                     .h_full()
                     .items_center()
-                    .left(table ? -shift : lx)
+                    .left(table ? -shift + (seen.from - from) * cw : lx + (layout.rows[r].indent ?? 0) * cw)
                     .whitespace_nowrap()
                     // A table's lines, drawn rather than typed so they meet across rows.
-                    .when(table, (el) => el.children(tableLines(layout.shown, cells, from, to, cw, t.dim)))
+                    .when(table, (el) => el.children(tableLines(layout.shown, cells, from, to, seen, cw, t.dim)))
                     .when(scale !== 1, (el) => el.text_size(size * scale))
                     .children(
-                      segments(table ? tableText(layout.shown, cells) : layout.shown, cells, from, to).map((s) =>
+                      (table ? segments(tableText(layout.shown, cells, seen.from, seen.to), cells.slice(seen.from, seen.to), 0, seen.to - seen.from) : segments(layout.shown, cells, from, to)).map((s) =>
                         div()
                           .flex_none()
                           .whitespace_nowrap()
@@ -674,7 +815,7 @@ export const liveMethods = {
         );
       }
       // The pictures of a line being edited, under its text.
-      if (L.below)
+      if (L.below && rLast === layout.rows.length)
         out.push(
           h_flex()
             .id(`ed-below-${i}`)
@@ -842,28 +983,33 @@ function cellKinds(layout, text, runs, info) {
   return kinds;
 }
 
-// A table row's text with its box-drawing cells blank: tableLines draws them.
-function tableText(shown, cells) {
-  const out = new Array(shown.length);
-  for (let i = 0; i < shown.length; i++) out[i] = (cells[i] === "tpipe" || cells[i] === "trule") && shown[i] !== " " ? " " : shown[i];
+// A table row's text from..to with its box-drawing cells blank: tableLines draws them.
+function tableText(shown, cells, from, to) {
+  const out = new Array(to - from);
+  for (let i = from; i < to; i++) out[i - from] = (cells[i] === "tpipe" || cells[i] === "trule") && shown[i] !== " " ? " " : shown[i];
   return out.join("");
 }
 
 // The lines of a table row: a full-height line through each pipe, and on the header's rule
-// row one across, from the first pipe to the last.
-function tableLines(shown, cells, from, to, cw, color) {
+// row one across, from the first pipe to the last. Only the columns in `seen` get elements,
+// placed from seen.from: a wide table's row is thousands of cells, a few dozen show.
+function tableLines(shown, cells, from, to, seen, cw, color) {
   const out = [];
   let first = -1;
   let last = -1;
+  let rule = false;
   for (let i = from; i < to; i++) {
+    if (cells[i] === "trule") rule = true;
     if (cells[i] === "tpipe" && shown[i] !== " ") {
-      out.push(div().absolute().top(0).h_full().left(Math.round((i - from + 0.5) * cw)).w(1).bg(color));
+      if (i >= seen.from && i < seen.to) out.push(div().absolute().top(0).h_full().left(Math.round((i - seen.from + 0.5) * cw)).w(1).bg(color));
       if (first < 0) first = i;
       last = i;
     }
   }
-  if (cells.slice(from, to).includes("trule") && first >= 0)
-    out.push(div().absolute().left(Math.round((first - from + 0.5) * cw)).w(Math.round((last - first) * cw) + 1).h(1).top_1_2().bg(color));
+  const a = Math.max(first, seen.from - 1);
+  const b = Math.min(last, seen.to);
+  if (rule && first >= 0 && b > a)
+    out.push(div().absolute().left(Math.round((a - seen.from + 0.5) * cw)).w(Math.round((b - a) * cw) + 1).h(1).top_1_2().bg(color));
   return out;
 }
 

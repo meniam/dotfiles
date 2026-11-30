@@ -11,7 +11,8 @@
 //   src:   for each cell of `shown`, the column it came from, or -1 for a replacement
 //   kinds: for each cell, the mark's kind for replacements, else null (colour comes from runs)
 //   xs:    for each column 0..text.length, the cell the cursor sits before there
-//   rows:  [{ start, end }] cell ranges, one per screen row
+//   rows:  [{ start, end, indent }] cell ranges, one per screen row; `indent` cells of space
+//          go before a row: a list item's rows after the first start under its text
 export function layoutLine(text, marks = [], wrap = Infinity, tabSize = 4) {
   const xs = new Array(text.length + 1);
   // The text comes in pieces, joined once: QuickJS, which runs the mod, copies a string on
@@ -70,16 +71,32 @@ export function layoutLine(text, marks = [], wrap = Infinity, tabSize = 4) {
   }
   flush(Math.min(col, text.length));
   const shown = parts.join("");
-  return { shown, src, kinds, xs, rows: wrapRows(shown, wrap) };
+  return { shown, src, kinds, xs, rows: wrapRows(shown, wrap, hangOf(shown, kinds, wrap)) };
+}
+
+// How far a line's wrapped rows are indented: up to where its text starts, past the indent,
+// any quote bars, a list marker (`•`, `-`, `1.`) and a task box. As Obsidian and Typora show
+// a list and an item's indented next line; none when that takes half the width.
+const ITEM = /^[ \t]*(?:[│>] ?)*(?:(?:[-*+•]|\d{1,9}[.)]) +)?/;
+function hangOf(shown, kinds, wrap) {
+  let hang = ITEM.exec(shown)[0].length;
+  if (hang >= shown.length) return 0;
+  if (kinds[hang] === "task") {
+    while (kinds[hang] === "task") hang++;
+    while (shown[hang] === " ") hang++;
+  } else if (/^\[[ xX]\] +/.test(shown.slice(hang))) hang += /^\[[ xX]\] +/.exec(shown.slice(hang))[0].length;
+  return hang * 2 <= wrap ? hang : 0;
 }
 
 // Cuts `shown` into rows of at most `wrap` cells, after a space where there is one. A row's
 // spaces at the cut stay on it, so the next row starts with text.
-export function wrapRows(shown, wrap) {
-  const width = Math.max(1, Math.floor(wrap));
-  if (!(shown.length > width)) return [{ start: 0, end: shown.length }];
+export function wrapRows(shown, wrap, hang = 0) {
+  const full = Math.max(1, Math.floor(wrap));
+  if (!(shown.length > full)) return [{ start: 0, end: shown.length, indent: 0 }];
   const rows = [];
   let start = 0;
+  // Rows after the first are `hang` cells narrower, for their indent.
+  let width = full;
   while (shown.length - start > width) {
     let cut = start + width;
     // Spaces just past the edge go with this row.
@@ -90,10 +107,11 @@ export function wrapRows(shown, wrap) {
       if (space > start) cut = space;
     }
     if (cut >= shown.length) break;
-    rows.push({ start, end: cut });
+    rows.push({ start, end: cut, indent: rows.length ? hang : 0 });
     start = cut;
+    width = Math.max(1, full - hang);
   }
-  rows.push({ start, end: shown.length });
+  rows.push({ start, end: shown.length, indent: rows.length ? hang : 0 });
   return rows;
 }
 
@@ -114,7 +132,7 @@ export function rowOf(layout, x) {
 export function placeOf(layout, col) {
   const x = layout.xs[Math.max(0, Math.min(col, layout.xs.length - 1))];
   const row = rowOf(layout, x);
-  return { row, x: x - layout.rows[row].start };
+  return { row, x: x - layout.rows[row].start + (layout.rows[row].indent ?? 0) };
 }
 
 // The column nearest `x`, a fractional cell count into row `row`. Where hidden parts make
@@ -124,7 +142,7 @@ export function colAt(layout, row, x) {
   const { xs, rows, shown } = layout;
   const r = rows[Math.max(0, Math.min(row, rows.length - 1))];
   const last = r.end === rows[rows.length - 1].end;
-  const target = r.start + Math.max(0, x);
+  const target = r.start + Math.max(0, x - (r.indent ?? 0));
   let cell = -1;
   let dist = Infinity;
   for (let c = 0; c < xs.length; c++) {
@@ -158,7 +176,8 @@ export function spanRows(layout, fromCol, toCol) {
     if (row.start > b || (row.start === b && r > 0)) break;
     const from = Math.max(a, row.start);
     const to = Math.min(b, row.end);
-    if (to > from) out.push({ row: r, from: from - row.start, to: to - row.start });
+    const indent = row.indent ?? 0;
+    if (to > from) out.push({ row: r, from: from - row.start + indent, to: to - row.start + indent });
   }
   return out;
 }

@@ -125,6 +125,8 @@ export class Doc {
 
 // Tabs drawn as spaces: where a column of a line lands on screen, and back.
 export function visualCol(text, col, tabSize) {
+  // Without a tab a column is its own screen column: no walk along a long line.
+  if (!text.includes("\t")) return col;
   let v = 0;
   for (let i = 0; i < col && i < text.length; i++) v = text[i] === "\t" ? v + tabSize - (v % tabSize) : v + 1;
   return v + Math.max(0, col - text.length);

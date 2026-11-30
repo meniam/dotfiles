@@ -2,14 +2,33 @@
 import { appear, armed } from "./motion.js";
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { openOverlay, shared, theme, window } from "herdr";
+import { openOverlay, setShared, settings, shared, theme, window } from "herdr";
+// The path whose right-click menu is open.
+export const MENU_FOR = "myazin-files.menu-for";
 import { isLight } from "../files/file-icons.js";
 import { openFolderLabel } from "../files/shell.js";
 import { baseName, changeOf, holdsChange, markKey, TOTAL_ROWS } from "../files/model.js";
 import { viewerEntries } from "../actions/open.js";
-import { editorId, foundEditors, ownFileManager } from "../actions/outside.js";
+import { appIcons, editorId, foundEditors, ownFileManager } from "../actions/outside.js";
 import { agentName } from "../actions/agents.js";
-import { TEXT, Button, IconButton, Chevron, FileIcon, Icon, markColor, Message, Panel, PanelHeader, StatusLetter, TextBox } from "./ui.js";
+import { MENU_POPUP_HEIGHT, MENU_POPUP_WIDTH, MENU_WIDTH, SUB_SPAN } from "./context-menu.js";
+import { TEXT, Button, IconButton, Chevron, FileIcon, Icon, fieldBorder, hairline, markColor, Message, Panel, PanelHeader, StatusLetter, TextBox } from "./ui.js";
+
+// Where the menu goes for a click at `x` (window pixels; null: Herdr's pointer default).
+// Widths are the mod's, which Herdr scales by settings().zoom.
+function menuPlace(x) {
+  let width = null;
+  try {
+    width = globalThis.window?.viewport_size?.()?.width ?? null;
+  } catch {}
+  if (typeof x !== "number" || !width) return { menuX: null, popupX: null, side: "right" };
+  const zoom = settings()?.zoom || 1;
+  const menu = MENU_WIDTH * zoom, sub = SUB_SPAN * zoom;
+  // At the click; near the window's right edge, moved left only as far as it must.
+  const menuX = Math.max(0, Math.min(x, width - menu));
+  const side = menuX + menu + sub <= width ? "right" : "left";
+  return { menuX, popupX: side === "right" ? menuX : Math.max(0, menuX - sub), side };
+}
 
 const INDENT = 14;
 // Every row has a border, so the marker's doesn't move the text.
@@ -18,6 +37,23 @@ const CLEAR = "#00000000";
 // it slides.
 const FILTER_HEIGHT = 45;
 const FILTER_MOTION = { duration: 120, easing: "ease-out" };
+
+// A name with the filter's matched letters lit (files/filter.js marks): bold, in the lavender
+// of the cursor and the focused field (fieldBorder). Themes don't all have `hit`.
+function litName(name, marks, t) {
+  const lavender = fieldBorder(t, true);
+  const lit = new Set(marks);
+  const parts = [];
+  [...name].forEach((ch, i) => {
+    const on = lit.has(i);
+    if (parts.length && parts[parts.length - 1][1] === on) parts[parts.length - 1][0] += ch;
+    else parts.push([ch, on]);
+  });
+  return h_flex()
+    .min_w(0)
+    .overflow_hidden()
+    .children(parts.map(([text, on]) => div().flex_none().when(on, (el) => el.text_color(lavender).font_bold()).child(text.replace(/ /g, "\u00a0"))));
+}
 
 export const treeMethods = {
   // What a menu or an agent needs to know about a row, all of it plain data: it crosses to
@@ -39,13 +75,26 @@ export const treeMethods = {
     };
   },
 
-  showRowMenu(target) {
+  // The menu opens at the click, moved left only as far as the window's edge needs.
+  // The popup is wide enough for a submenu beside it, on the side with room (views/
+  // context-menu.js), and has no frame of Herdr's: the menu draws its own and the room for
+  // the submenu stays clear until one opens.
+  showRowMenu(target, event, cx) {
+    // The row stays marked while its menu is open: the menu's copy clears this when it
+    // closes (main.js close), and the panel's follow() notices.
+    this.menuFor = target.path;
+    setShared(MENU_FOR, target.path);
+    cx?.notify();
+    const { menuX, popupX, side } = menuPlace(event?.position?.x);
+    const y = event?.position?.y;
     openOverlay({
       mod: "myazin-files",
       kind: "popup",
-      width: 260,
-      height: 520,
-      props: { mode: "menu", target },
+      width: MENU_POPUP_WIDTH,
+      height: MENU_POPUP_HEIGHT,
+      frame: "none",
+      ...(popupX !== null && y !== undefined ? { at: { x: popupX, y } } : {}),
+      props: { mode: "menu", target, side },
     });
   },
 
@@ -60,6 +109,14 @@ export const treeMethods = {
   },
 
   // match: the row's place among the filter's matches, which decides whether it shows open.
+  // The files open in a viewer, as "<machine>\0<path>": read once for all the rows of a frame,
+  // not once per row (set openNow before drawing them).
+  openFiles() {
+    const out = new Set();
+    for (const v of Object.values(viewerEntries())) if (v.file?.path) out.add(`${v.file.on ?? ""}\0${v.file.path}`);
+    return out;
+  },
+
   row(relative, name, dir, depth, t, light, match = null) {
     const path = `${this.root}/${relative}`;
     const open = match ? match.open : this.folders.has(relative);
@@ -67,8 +124,8 @@ export const treeMethods = {
     const change = changeOf(this.marks, path);
     const inside = dir ? holdsChange(this.marks, path) : null;
     const color = markColor(change) ?? markColor(inside);
-    const selected = !dir && Object.values(viewerEntries()).some((v) => v.file?.path === path);
-    const marked = relative === this.cursor && this.showsCursor();
+    const selected = !dir && (this.openNow ?? this.openFiles()).has(`${this.on ?? ""}\0${path}`);
+    const marked = (relative === this.cursor && this.showsCursor()) || path === this.menuFor;
     return h_flex()
       .id(`files-row-${relative}`)
       .h(26)
@@ -79,8 +136,9 @@ export const treeMethods = {
       .min_w(0)
       .items_center()
       .rounded(7)
-      .border_1()
-      .border_color(marked ? t.accent : CLEAR)
+      // The keyboard cursor: a lavender hairline, as a focused field (fieldBorder).
+      .border(hairline())
+      .border_color(marked ? fieldBorder(t, true) : CLEAR)
       .text_size(TEXT.body)
       .cursor_pointer()
       .drag_paths([path], { on: this.on ?? null })
@@ -93,9 +151,9 @@ export const treeMethods = {
         else if (match) this.revealFolder(relative, cx);
         else if (event?.click_count !== 2) this.toggleFolder(relative, cx);
       })
-      .on_mouse_down("right", (_e, cx) => {
+      .on_mouse_down("right", (event, cx) => {
         cx.stop_propagation();
-        this.showRowMenu(this.targetOf(relative, dir));
+        this.showRowMenu(this.targetOf(relative, dir), event, cx);
       })
       .child(dir ? Chevron(open) : div().w(14).flex_none())
       .child(FileIcon({ icons: this.fileIcons, path, dir, open, color: t.muted, light }))
@@ -106,37 +164,46 @@ export const treeMethods = {
           .truncate()
           .when(Boolean(color), (el) => el.text_color(color))
           .when(Boolean(match && !match.hit && !color), (el) => el.text_color(t.dim))
-          .child(name),
+          .child(match?.marks?.length ? litName(name, match.marks, t) : name),
       )
-      .on_hover((hovered, cx) => {
-        if (hovered) this.hotRow = relative;
-        else if (this.hotRow === relative) this.hotRow = null;
-        cx.notify();
-      })
-      // The right-click menu, for those who don't think to right-click.
-      .when(this.hotRow === relative, (el) =>
-        el.child(
-          div()
-            .id(`files-row-more-${relative}`)
-            .flex_none()
-            .px(5)
-            .rounded(5)
-            .text_color(t.dim)
-            .hover((s) => s.bg(t.raised).text_color(t.foreground))
-            .on_click((_e, cx) => {
-              cx.stop_propagation();
-              this.showRowMenu(this.targetOf(relative, dir));
-            })
-            .child("⋯"),
-        ),
-      )
-      // The Git status stays at the row's edge, after the menu button.
+      // The Git status stays at the row's edge.
       .when(Boolean(change?.mark), (el) => el.child(StatusLetter(change)))
-      .when(Boolean(inside), (el) => el.child(div().size(6).flex_none().rounded(3).bg(color)));
+      .when(Boolean(inside), (el) => el.child(div().size(6).flex_none().rounded_full().bg(color)));
   },
 
   // The folder itself, first in the tree as in VS Code's explorer: its name in place of
   // the header's old badge, and a chevron that folds the whole tree.
+  // The tree itself, for the menu of its empty space: what that menu shows depends on.
+  treeTarget() {
+    return {
+      tree: true,
+      path: null,
+      root: this.root,
+      on: this.on ?? null,
+      loading: Boolean(this.loading),
+      dotfiles: Boolean(this.dotfiles),
+      canCollapse: !this.filterText() && this.folders.size > 0,
+    };
+  },
+
+  // The folder the tree shows, as a menu's target. `isRoot`: the menu leaves out what
+  // would move or remove the whole folder (Cut, Duplicate, Rename, Trash, Delete).
+  rootTarget() {
+    const top = this.top && markKey(this.top);
+    const key = markKey(this.root);
+    return {
+      path: this.root,
+      root: this.root,
+      on: this.on ?? null,
+      top: this.top,
+      dir: true,
+      isRoot: true,
+      relative: top && key.startsWith(`${top}/`) ? key.slice(top.length + 1) : ".",
+      changed: false,
+      staged: false,
+    };
+  },
+
   rootRow(t, light) {
     const open = !this.rootClosed;
     const color = markColor(holdsChange(this.marks, this.root));
@@ -150,6 +217,9 @@ export const treeMethods = {
       .min_w(0)
       .items_center()
       .rounded(7)
+      // Marked as a row is while its menu is open.
+      .border(hairline())
+      .border_color(this.root === this.menuFor ? fieldBorder(t, true) : CLEAR)
       .text_size(TEXT.body)
       .font_medium()
       .cursor_pointer()
@@ -158,6 +228,10 @@ export const treeMethods = {
       .on_click((_e, cx) => {
         this.rootClosed = open;
         cx.notify();
+      })
+      .on_mouse_down("right", (event, cx) => {
+        cx.stop_propagation();
+        this.showRowMenu(this.rootTarget(), event, cx);
       })
       .child(Chevron(open))
       .child(FileIcon({ icons: this.fileIcons, path: this.root, dir: true, open, color: t.muted, light }))
@@ -204,8 +278,15 @@ export const treeMethods = {
     const open = this.on
       ? []
       : [
-          ...editors.map((e) => ({ id: editorId(e), group: "Open", icon: "code", label: `Open in ${e.name}` })),
-          { id: FINDER, group: "Open", icon: "folder", label: openFolderLabel(window()?.platform, ownFileManager()) },
+          // The apps' own icons where read (actions/outside.js readAppIcons), as in the right-click menu.
+          ...editors.map((e) => ({ id: editorId(e), group: "Open", icon: "code", picture: appIcons()[e.bundle], label: `Open in ${e.name}` })),
+          {
+            id: FINDER,
+            group: "Open",
+            icon: "folder",
+            picture: ownFileManager() ? undefined : appIcons().finder,
+            label: openFolderLabel(window()?.platform, ownFileManager()),
+          },
         ];
     return this.chooser({
       id: "files-folder",
@@ -360,11 +441,17 @@ export const treeMethods = {
       .track_scroll(this.treeScroll)
       .track_focus(this.treeFocus)
       .on_key_down((event, cx) => this.treeKey(event, cx))
+      // The empty space below and between the rows (they stop their own right clicks):
+      // the header's "⋯" menu, at the click.
+      .on_mouse_down("right", (event, cx) => {
+        if (this.root) this.showRowMenu(this.treeTarget(), event, cx);
+      })
       .p(6);
     if (!this.root) body.child(Message("Select a space to see its files."));
     else if (this.filterText()) this.matchesView(body, t, light);
     else {
       const rows = this.visibleRows();
+      this.openNow = this.openFiles();
       body.child(this.rootRow(t, light));
       if (!rows.length && !this.loading && !this.rootClosed) body.child(Message("This folder is empty."));
       body.children(
@@ -373,6 +460,7 @@ export const treeMethods = {
           return r.fresh ? appear(row, r.fresh) : row;
         }),
       );
+      this.openNow = null;
       if (rows.length >= TOTAL_ROWS) body.child(Message(`Showing the first ${TOTAL_ROWS} rows.`));
       else if (this.limited) body.child(Message("File list limited to 500 entries per folder and 5,000 total."));
       // A folder revealed from the filter is scrolled to once its row is there.

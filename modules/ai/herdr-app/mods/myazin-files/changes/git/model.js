@@ -1,6 +1,9 @@
 // Pure transformations: Git output → changed files → tree/diff display rows.
 // No Herdr APIs or filesystem access belong here, so parsing stays testable.
 
+// Scopes whose file comes from a commit, not from the status.
+export const COMMIT_SCOPES = ["commit", "committed", "patch"];
+
 /** Parse `git diff --numstat -z` without losing tabs inside filenames. */
 function parseNumstat(text) {
   // Filenames such as "constructor" and "__proto__" must be ordinary keys.
@@ -114,11 +117,24 @@ export function fileTree(files, closed = new Set(), stats = () => null, tint = (
   return rows;
 }
 
-// Text draws a tab as nothing. Expand it to the next four-column stop.
+// Text draws a tab as nothing. Expand it to the next four-column stop. A line without a tab
+// comes back as is, and one with tabs is cut at them: QuickJS ran the old regex over a long
+// tabless line in time growing with its square, and a diff of long lines froze the app.
 export function expandTabs(text) {
-  return text.replace(/[^\t]*\t/g, (part) =>
-    part.slice(0, -1).padEnd(part.length - 1 - ((part.length - 1) % 4) + 4),
-  );
+  if (!text.includes("\t")) return text;
+  const parts = text.split("\t");
+  const out = [];
+  let column = 0;
+  for (let i = 0; i < parts.length; i++) {
+    out.push(parts[i]);
+    column += parts[i].length;
+    if (i < parts.length - 1) {
+      const spaces = 4 - (column % 4);
+      out.push(" ".repeat(spaces));
+      column += spaces;
+    }
+  }
+  return out.join("");
 }
 
 /**
@@ -185,14 +201,20 @@ const CONTEXT_LINES = 3;
 // Split a conflicted file into its plain lines and its marked blocks, each line
 // keeping its number in the file. A marker with no end stays plain text.
 function conflictParts(text) {
+  // A CRLF file's lines lose their \r, or `=======\r` never closes a block.
   const lines = text
-    .replace(/\n$/, "")
+    .replace(/\r?\n$/, "")
     .split("\n")
-    .map((text, index) => ({ text, line: index + 1 }));
+    .map((text, index) => ({ text: text.endsWith("\r") ? text.slice(0, -1) : text, line: index + 1 }));
   const parts = [];
   let plain = [];
+  // A block that runs to the end unclosed means no later one closes either: past its first
+  // `=======` no `>>>>>>>` follows. Trying each later `<<<<<<<` again read to the end each
+  // time, 2.8 s for 4000 stray markers.
+  let unclosed = false;
   for (let i = 0; i < lines.length; i++) {
-    const block = /^<{7}( |$)/.test(lines[i].text) ? readBlock(lines, i) : null;
+    const block = !unclosed && /^<{7}( |$)/.test(lines[i].text) ? readBlock(lines, i) : null;
+    if (!block && /^<{7}( |$)/.test(lines[i].text)) unclosed = true;
     if (!block) {
       plain.push(lines[i]);
       continue;
@@ -332,7 +354,9 @@ export function commitFiles(numstat, nameStatus) {
     .split("\0")
     .filter(Boolean)
     .map((line) => {
-      const [add, del, path] = line.split("\t");
+      // A path may hold a tab itself: everything after the second tab is the path.
+      const [add, del, ...pathParts] = line.split("\t");
+      const path = pathParts.join("\t");
       const binary = add === "-";
       return {
         path,

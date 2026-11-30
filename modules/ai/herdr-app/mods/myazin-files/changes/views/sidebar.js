@@ -1,13 +1,14 @@
 // The sidebar: its tabs, options menu, file groups and commit views.
 import { appear, arm } from "../../views/motion.js";
 import { div, list } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, TextView } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, TextView, v_virtual_list } from "gpui-base";
 import { theme, shared, setShared, settings } from "herdr";
 import { fileTree, unwrapBody, formatDate } from "../git/model.js";
 import { syncAction } from "../git/reads.js";
 import { layoutLanes } from "../git/lanes.js";
 import { recap } from "../git/github.js";
 import { exec } from "herdr";
+import { GIT_COLORS } from "../../views/ui.js";
 import { PathBuilder } from "gpui-kit";
 import {
   TEXT,
@@ -21,6 +22,7 @@ import {
   HeaderTab,
   IconButton,
   TextButton,
+  SyncButton,
   GroupHeader,
   Row,
   DiffStat,
@@ -30,7 +32,6 @@ import {
   statusColor,
   Message,
   Menu,
-  MenuLabel,
   MenuDivider,
   MenuOption,
   TextBox,
@@ -58,14 +59,28 @@ const folderTint = (file, scope) => {
 };
 
 const VIEWS = [
-  { id: "flat", label: "Flat", icon: "flat" },
-  { id: "tree", label: "Tree", icon: "tree" },
+  { id: "flat", label: "Flat list", icon: "flat" },
+  { id: "tree", label: "Tree list", icon: "tree" },
 ];
 // The changes list draws only the rows on screen, so a checkout with thousands of changes
 // stays within Herdr's render budget. Rows there can't hold handlers: the list takes the
 // click and tells a row's button from the row by how far from the right edge it was pressed.
 const ROW_BUTTON_ZONE = 38; // List padding, row padding and a small icon button, in px.
 const HEADER_BUTTON_ZONE = 100; // The same with a "Stage all" text button.
+// The groups' names in the file tree's colours (views/ui.js GIT_COLORS): unstaged blue as
+// a modified file, staged yellow as a staged one, committed green as an added one.
+const GROUP_COLORS = { unstaged: GIT_COLORS.modified, staged: GIT_COLORS.stageModified, committed: GIT_COLORS.added };
+
+// The tabs' names in a narrow panel.
+const TAB_SHORT = { Changes: "Chg", Commits: "Cmt" };
+// How wide the tabs are with their full names: a pill's padding and border (22), the text
+// at about 7 px a character (13 px text), " · n" after a name with a count, 4 between pills;
+// the strip's own -8 margin gives it 8 more.
+function fullTabsWidth(tabs) {
+  const text = (label, count) => label.length + (count == null ? 0 : 3 + String(count).length);
+  return tabs.reduce((sum, [label, count]) => sum + 22 + 7 * text(label, count), 0) + 4 * (tabs.length - 1) - 8;
+}
+
 const BULK = {
   unstaged: { action: "stage", icon: "plus", label: "Stage all" },
   staged: { action: "unstage", icon: "minus", label: "Unstage all" },
@@ -78,8 +93,8 @@ const GRAPH_PAD = 4;
 const GRAPH_MAX_LANES = 6;
 
 const LAYOUTS = [
-  { id: "inline", label: "Inline", icon: "diff-inline" },
-  { id: "split", label: "Side by side", icon: "diff-split" },
+  { id: "inline", label: "Inline diff", icon: "diff-inline" },
+  { id: "split", label: "Side-by-side diff", icon: "diff-split" },
 ];
 
 export const sidebarMethods = {
@@ -180,25 +195,51 @@ export const sidebarMethods = {
 
   // The panel's tabs. In Myazin Files' panel (hostFiles set) a Files tab comes first, and
   // the same strip heads the file tree, with `active` "files".
-  renderTabStrip(active = this.shownTab()) {
+  // `withSync`: the Git header's strip, with the sync button beside it.
+  renderTabStrip(active = this.shownTab(), withSync = false) {
     const unpushed = this.committed?.unpushed.size;
     const host = this.hostFiles;
     const open = (tab) => (cx) => {
       host?.showPart("git", cx);
       this.setTab(tab, cx);
     };
+    // A narrow panel shortens the names (TAB_SHORT) when the full ones wouldn't fit the
+    // strip's width, measured as it's drawn.
+    const tabs = [
+      ...(host ? [["Files", null]] : []),
+      ["Changes", this.total || null],
+      ["Commits", unpushed || null],
+      ...(this.hasPRsTab() ? [["PRs", this.prs?.length || null]] : []),
+    ];
+    // Beside the strip, the Push (Pull…) button drops its word when the names are short. The
+    // room that frees is taken off again here (syncSaved), or the strip, wider now, would
+    // fit the full names, bring the word back and flip on every frame.
+    const key = withSync ? "git" : "files";
+    const width = this.stripWidths?.[key] ?? 0;
+    const room = width - (withSync && this.syncCompact ? this.syncSaved() : 0);
+    const short = width > 0 && room < fullTabsWidth(tabs);
+    if (withSync) this.tabsShort = short;
+    const name = (label) => (short ? TAB_SHORT[label] ?? label : label);
     return h_flex()
+      .id("tab-strip")
       .flex_1()
       .min_w(0)
       .ml(-8) // Lines the pills up with the list rows below.
       .gap(4)
       .items_center()
+      .on_size_change((size, cx) => {
+        const width = Math.floor(size.width / (settings().zoom || 1));
+        this.stripWidths ??= {};
+        if (width === this.stripWidths[key]) return;
+        this.stripWidths[key] = width;
+        cx.notify();
+      })
       .role("tab_list")
       .when(Boolean(host), (el) =>
         el.child(
           HeaderTab({
             id: "tab-files",
-            label: "Files",
+            label: name("Files"),
             active: active === "files",
             onClick: (cx) => host.showPart("files", cx),
           }),
@@ -207,7 +248,7 @@ export const sidebarMethods = {
       .child(
         HeaderTab({
           id: "tab-changes",
-          label: "Changes",
+          label: name("Changes"),
           count: this.total || null,
           active: active === "changes",
           onClick: open("changes"),
@@ -216,7 +257,7 @@ export const sidebarMethods = {
       .child(
         HeaderTab({
           id: "tab-commit",
-          label: "Commits",
+          label: name("Commits"),
           count: unpushed || null,
           active: active === "commit",
           onClick: open("commit"),
@@ -226,7 +267,7 @@ export const sidebarMethods = {
         el.child(
           HeaderTab({
             id: "tab-prs",
-            label: "PRs",
+            label: name("PRs"),
             count: this.prs?.length || null,
             active: active === "prs",
             onClick: open("prs"),
@@ -237,7 +278,7 @@ export const sidebarMethods = {
 
   renderHeader() {
     return PanelHeader()
-      .child(this.renderTabStrip())
+      .child(this.renderTabStrip(this.shownTab(), true))
       .when(Boolean(this.renderSync()), (el) => el.child(this.renderSync()))
       .child(this.renderMore());
   },
@@ -245,14 +286,43 @@ export const sidebarMethods = {
   // Pull, Push, Publish or Fetch, whichever the branch needs now.
   renderSync() {
     const action = syncAction(this.sync);
-    if (!action || action.type === "fetch") return null;
+    if (!action || action.type === "fetch") {
+      this.syncCompact = false;
+      return null;
+    }
     const running = this.operation === action.label.toLowerCase();
-    return TextButton({
+    const label = running ? `${action.label}…` : action.label;
+    const count = running ? null : action.count;
+    // With short tab names (a narrow panel) the button keeps its icon and count only.
+    const compact = Boolean(this.tabsShort);
+    this.syncCompact = compact;
+    this.syncLabel = `${label}:${count ?? ""}`;
+    return SyncButton({
       id: "sync",
       icon: action.icon,
-      label: running ? `${action.label}…` : action.count ? `${action.label} ${action.count}` : action.label,
+      label,
+      count,
+      running,
+      compact,
+      onSize: (width, cx) => {
+        this.syncWidths ??= {};
+        const at = `${this.syncLabel}:${compact ? "compact" : "full"}`;
+        if (Math.abs((this.syncWidths[at] ?? 0) - width) < 0.5) return;
+        this.syncWidths[at] = width;
+        cx.notify();
+      },
       onClick: (cx) => this.syncNow(action.type, cx),
     });
+  },
+
+  // How much narrower the sync button is without its word: measured once both widths were
+  // drawn, else about 7 px a character and the 6 px gap.
+  syncSaved() {
+    const w = this.syncWidths ?? {};
+    const full = w[`${this.syncLabel}:full`];
+    const compact = w[`${this.syncLabel}:compact`];
+    if (full && compact) return full - compact;
+    return 6 + 7 * String(this.syncLabel ?? "").split(":")[0].length;
   },
 
   refreshAll(cx) {
@@ -298,12 +368,10 @@ export const sidebarMethods = {
       },
       trigger: IconButton({ id: "more-trigger", icon: "more", label: "Options" }),
       children: [
-        MenuLabel("Changes"),
         ...VIEWS.map((v) =>
           option("view", v, this.view === v.id, (id, cx) => this.setView(id, cx)),
         ),
         MenuDivider(),
-        MenuLabel("Repository"),
         MenuOption({
           id: "refresh",
           icon: "refresh",
@@ -349,7 +417,6 @@ export const sidebarMethods = {
             ]
           : []),
         MenuDivider(),
-        MenuLabel("Diff"),
         ...LAYOUTS.map((l) =>
           option("layout", l, this.diffLayout === l.id, (id, cx) => this.setDiffLayout(id, cx)),
         ),
@@ -358,31 +425,68 @@ export const sidebarMethods = {
   },
 
   renderChanges() {
-    const items = this.changeItems();
+    const all = this.changeItems();
+    // Messages (loading, none, errors, the limit) wrap to any height, so they sit outside
+    // the list, whose rows all have known heights (changeItemHeight).
+    const items = all.filter((item) => item.kind !== "message");
+    const before = items.length ? [] : all;
+    const after = items.length ? all.filter((item) => item.kind === "message") : [];
     this.changeItemsByKey = new Map(items.map((item) => [item.key, item]));
+    this.changeList = items;
     const body = v_flex()
       .id("changes-list-box")
       .relative()
       .flex_1()
       .min_h(0)
       .px(6)
+      // Room under the header's line, as the file tree has (p(6)): the first group
+      // otherwise sits right against it.
+      .pt(6)
+      .when(Boolean(this.changesFocus), (el) => el.track_focus(this.changesFocus).on_key_down((event, cx) => this.changesKey(event, cx)))
       .on_mouse_down("left", (e) => {
         const zoom = settings().zoom || 1;
         this.pressFromRight =
           e.local_position && e.bounds ? (e.bounds.width - e.local_position.x) / zoom : Infinity;
       })
-      .child(
-        list(
-          "changes-list",
-          items.length,
-          (i) => items[i].key,
-          (i) => this.changeItemRow(items[i]),
-        )
-          .size_full()
-          .on_item_click((key, cx) => this.clickChangeItem(key, cx)),
+      // The empty space below the rows (they stop their own right presses): the "⋮" menu
+      // at the click.
+      .on_mouse_down("right", (event, cx) => this.changesSpaceMenu(event, cx))
+      .children(before.map((item) => this.changeItemRow(item)))
+      .when(items.length > 0, (el) =>
+        el
+          .child(
+            v_virtual_list(
+              "changes-list",
+              items.length,
+              items.map((item) => this.changeItemHeight(item)),
+              (i) => items[i].key,
+              (range) => items.slice(range.start, range.end).map((item) => this.changeItemRow(item)),
+            )
+              .when(Boolean(this.changesScroll), (el) => el.track_scroll(this.changesScroll))
+              .flex_1()
+              .min_h(0)
+              .on_item_click((key, cx) => this.clickChangeItem(key, cx))
+              .on_item_secondary_click((key, event, cx) => this.changeMenu(key, event, cx)),
+          )
+          .child(Scrollbar.vertical("changes-list").absolute().inset_0()),
       )
-      .child(Scrollbar.vertical("changes-list").absolute().inset_0());
+      .children(after.map((item) => this.changeItemRow(item)));
     return v_flex().id("changes").flex_1().min_h(0).child(body).child(this.renderCommitBox());
+  },
+
+  // A row's height in the list: a group's header (30) with 4 above it after the first, any
+  // other row 26 (views/ui.js SIZE.group, ROW_HEIGHT).
+  changeItemHeight(item) {
+    if (item.kind === "group") return 30 + (item.divided ? 4 : 0);
+    return 26;
+  },
+
+  // Whether the lavender marker is on an item: the keyboard cursor while the list has the
+  // keyboard, or the item whose right-click menu is open (Myazin Files' menuFor).
+  changeMarked(key, path = null) {
+    if (key === this.changeCursor && this.changesFocus?.is_focused()) return true;
+    const menu = this.hostFiles?.menuFor;
+    return Boolean(path && menu && menu === `${this.root}/${path}`);
   },
 
   // The changes tab as plain data, one entry per row, in the order drawn.
@@ -399,7 +503,7 @@ export const sidebarMethods = {
     const staged = this.files.filter((f) => f.staged);
     const committed = this.committed?.total ? this.committed : null;
     if (!conflicts.length && !unstaged.length && !staged.length && !committed)
-      message(this.loading || !this.root ? "Loading changes…" : "No changes");
+      message(this.loading || !this.root ? "Loading changes…" : "No changes.");
     const group = (scope, label, files, detail, count = files.length) => {
       if (!files.length) return;
       const collapsed = this.collapsed.has(scope);
@@ -413,11 +517,12 @@ export const sidebarMethods = {
         collapsed,
         divided: items.some((item) => item.kind === "group"),
       });
-      if (!collapsed) items.push(...this.rowItems(scope, files));
+      if (!collapsed) for (const item of this.rowItems(scope, files, 1)) items.push(item);
     };
     group("conflict", "Conflicts", conflicts);
-    group("staged", "Staged", staged);
+    // Unstaged, Staged, Committed: the way a change goes.
     group("unstaged", "Unstaged", unstaged);
+    group("staged", "Staged", staged);
     if (committed)
       group("committed", "Committed", committed.files, `not on ${committed.name}`, committed.total);
     if (this.stashes?.length) {
@@ -443,17 +548,19 @@ export const sidebarMethods = {
     if (item.kind === "message") return div().pt(6).child(Message(item.text, item.error));
     if (item.kind === "group") {
       const bulk = BULK[item.scope];
-      return GroupHeader({
+      // The 4 above a later group is the wrapper's, so the row keeps its known height.
+      return div().flex_none().when(item.divided, (el) => el.pt(4)).child(GroupHeader({
+        marked: this.changeMarked(item.key),
         id: item.key,
         label: item.label,
         count: item.count,
         detail: item.detail,
         danger: item.scope === "conflict",
+        labelColor: GROUP_COLORS[item.scope],
         collapsed: item.collapsed,
-        divided: item.divided,
         collapsible: true,
-        action: bulk && TextButton({ id: `${bulk.action}-all`, icon: bulk.icon, label: bulk.label }),
-      });
+        action: bulk && TextButton({ id: `${bulk.action}-all`, icon: bulk.icon, label: bulk.label, framed: true }),
+      }));
     }
     if (item.kind === "stash") return this.stashRow(item.stash);
     return this.itemRow(item, false);
@@ -465,7 +572,7 @@ export const sidebarMethods = {
     const list = v_flex().id("pr-list").flex_1().min_h(0).overflow_y_scrollbar().p(6);
     if (this.prsError && !this.prs) return list.child(Message(this.prsError, true));
     if (!this.prs) return list.child(Message("Loading pull requests…"));
-    if (!this.prs.length) return list.child(Message("No open pull requests"));
+    if (!this.prs.length) return list.child(Message("No open pull requests."));
     const rank = (p) => (p.branch === this.branch ? 0 : recap(p, p.asked).you ? 1 : 2);
     const sorted = [...this.prs].sort(
       (a, b) => rank(a) - rank(b) || String(b.updated).localeCompare(String(a.updated)),
@@ -528,7 +635,7 @@ export const sidebarMethods = {
     const t = theme();
     // "On main: message" or "WIP on main: abc123 subject": the part after the colon says most.
     const text = stash.message.replace(/^(WIP )?[Oo]n [^:]+: /, "");
-    return Row({ id: `stash-${stash.ref}` })
+    return Row({ id: `stash-${stash.ref}`, depth: 1, marked: this.changeMarked(`stash:${stash.ref}`) })
       .child(Icon("archive", 14).text_color(t.muted))
       .child(div().flex_1().min_w(0).truncate().child(text || stash.ref))
       .child(
@@ -544,6 +651,9 @@ export const sidebarMethods = {
   clickChangeItem(key, cx) {
     const item = this.changeItemsByKey?.get(key);
     if (!item) return;
+    // A click gives the list the keyboard, on the clicked row, as the file tree does.
+    this.changeCursor = key;
+    this.changesFocus?.focus();
     const fromRight = this.pressFromRight ?? Infinity;
     if (item.kind === "group") {
       const bulk = BULK[item.scope];
@@ -672,6 +782,8 @@ export const sidebarMethods = {
           state: this.input,
           focused: this.typing,
           label: "Commit message",
+          // Lower than the agent's prompt field (96): the commit box stays under the list.
+          height: 84,
         }),
       )
       .child(this.renderCommitButton())
@@ -751,10 +863,11 @@ export const sidebarMethods = {
     });
   },
 
-  // A group's files as row entries, flat or nested as chosen in the options menu.
-  rowItems(scope, files) {
+  // A group's files as row entries, flat or nested as chosen in the options menu. `nest`:
+  // levels the rows step in, 1 under a collapsible group's header, so they sit inside it.
+  rowItems(scope, files, nest = 0) {
     if (this.view === "flat")
-      return files.map((file) => ({ key: `file:${scope}:${file.path}`, kind: "file", scope, file, depth: 0 }));
+      return files.map((file) => ({ key: `file:${scope}:${file.path}`, kind: "file", scope, file, depth: nest }));
     const closed = new Set(
       [...this.closed]
         .filter((key) => key.startsWith(`${scope}:`))
@@ -767,8 +880,8 @@ export const sidebarMethods = {
       (file) => folderTint(file, scope),
     ).map((row) =>
       row.kind === "folder"
-        ? { key: `folder:${scope}:${row.path}`, kind: "folder", scope, row, closed: closed.has(row.path) }
-        : { key: `file:${scope}:${row.file.path}`, kind: "file", scope, file: row.file, depth: row.depth },
+        ? { key: `folder:${scope}:${row.path}`, kind: "folder", scope, row: { ...row, depth: row.depth + nest }, closed: closed.has(row.path) }
+        : { key: `file:${scope}:${row.file.path}`, kind: "file", scope, file: row.file, depth: row.depth + nest },
     );
   },
 
@@ -807,6 +920,7 @@ export const sidebarMethods = {
     return Row({
       id: `folder-${key}`,
       depth: row.depth,
+      marked: this.changeMarked(`folder:${key}`, row.path),
       onClick: interactive ? (cx) => this.toggleFolder(scope, row.path, cx) : null,
     })
       .child(Chevron(!closed))
@@ -846,6 +960,7 @@ export const sidebarMethods = {
       id: `file-${scope}-${file.path}`,
       depth,
       selected: open?.path === file.path && open?.scope === scope,
+      marked: this.changeMarked(`file:${scope}:${file.path}`, file.path),
       onClick: interactive ? (cx) => this.pick(file, scope, cx) : null,
     })
       .when(tree, (el) => el.child(ChevronSlot()))
@@ -960,7 +1075,7 @@ export const sidebarMethods = {
       .left(x(row.lane) - 4)
       .top(COMMIT_ROW / 2 - 4)
       .size(8)
-      .rounded(4);
+      .rounded_full();
     return div()
       .relative()
       .flex_none()
@@ -978,7 +1093,7 @@ export const sidebarMethods = {
     if (this.commitsError) return list.child(Message(this.commitsError, true));
     if (!this.commits.length)
       return list.child(
-        Message(this.commitsLoading || !this.root ? "Loading history…" : "No commits yet"),
+        Message(this.commitsLoading || !this.root ? "Loading history…" : "No commits yet."),
       );
     this.groupsDrawn = 0;
     const remote = this.committed;
@@ -990,8 +1105,8 @@ export const sidebarMethods = {
         label: local,
         count: `${this.commits.length}${more}`,
         commits: this.commits,
-        withMore: true,
       });
+      this.addMore(list);
       return list;
     }
     const notPulled = (n) => (n ? `${n} not pulled` : null);
@@ -1021,8 +1136,8 @@ export const sidebarMethods = {
         count: `${onDefault.length}${more}`,
         commits: onDefault,
         detail: detail(head.target, notPulled(head.behind)),
-        withMore: true,
       });
+      this.addMore(list);
       return list;
     }
     this.addCommits(list, {
@@ -1031,12 +1146,24 @@ export const sidebarMethods = {
       count: `${pushed.length}${more}`,
       commits: pushed,
       detail: detail(head?.name, notPulled(this.behind)),
-      withMore: true,
     });
+    this.addMore(list);
     return list;
   },
 
-  addCommits(list, { scope, label, count, commits, detail, withMore = false }) {
+  // Load more goes after every group, so it shows even when the last group is empty.
+  addMore(list) {
+    if (this.commitsDone) return;
+    list.child(
+      Row({ id: "commits-more", onClick: (cx) => this.loadCommits(cx, true) })
+        .justify_center()
+        .text_size(TEXT.small)
+        .text_color(theme().muted)
+        .child(this.commitsLoading ? "Loading…" : "Load more"),
+    );
+  },
+
+  addCommits(list, { scope, label, count, commits, detail }) {
     if (!commits.length) return;
     const t = theme();
     const collapsed = this.collapsed.has(scope);
@@ -1053,14 +1180,6 @@ export const sidebarMethods = {
     );
     if (collapsed) return;
     for (const commit of commits) list.child(this.commitRow(commit));
-    if (withMore && !this.commitsDone)
-      list.child(
-        Row({ id: "commits-more", onClick: (cx) => this.loadCommits(cx, true) })
-          .justify_center()
-          .text_size(TEXT.small)
-          .text_color(t.muted)
-          .child(this.commitsLoading ? "Loading…" : "Load more"),
-      );
   },
 
   commitRow(commit) {
@@ -1141,7 +1260,8 @@ export const sidebarMethods = {
     else if (this.commitFilesLoading) message("Loading changes…");
     else if (this.commitFiles.length) {
       items.push({ key: "group-commit", kind: "group" });
-      items.push(...this.rowItems("commit", this.commitFiles));
+      // A loop, not a spread: QuickJS allows at most 65534 call arguments.
+      for (const item of this.rowItems("commit", this.commitFiles)) items.push(item);
     }
     return items;
   },

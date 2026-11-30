@@ -3,10 +3,11 @@ import { diffTabIn } from "../tabs.js";
 import { div } from "gpui-kit";
 import { h_flex, Scrollbar, v_virtual_list } from "gpui-base";
 import { spaces, panes, readTextFile, theme, shared, setShared, run, layout } from "herdr";
-import { diffRows, splitDiffRows, conflictRows } from "../git/model.js";
+import { COMMIT_SCOPES, diffRows, splitDiffRows, conflictRows } from "../git/model.js";
 import { WHOLE_FILE_LINES, languageOf, syntaxColors, tokenizeLine } from "../syntax.js";
 import { TEXT, SIZE, codeFont, codeSize, FileIcon, Panel, PaneBar, DiffStat, Message, TextButton } from "./ui.js";
 import { fileIcon, isLight } from "../file-icons.js";
+import { panelRun } from "../../actions/open.js";
 
 const TAB_OPEN_TIMEOUT_MS = 1500;
 const NO_PATCH = "No text diff: GitHub leaves out binary and very large files.";
@@ -14,8 +15,15 @@ const NO_PATCH = "No text diff: GitHub leaves out binary and very large files.";
 const CHAR_WIDTH = 0.62;
 const GUTTERS = 10;
 const rowHeight = () => Math.round(codeSize() * 1.5);
-const scrollWidth = (lengths) =>
-  Math.max(300, ...lengths.map((length) => (length * CHAR_WIDTH + GUTTERS) * codeSize()));
+// How long one frame may spend colouring diff rows, in ms.
+const HIGHLIGHT_MS = 8;
+// A loop, not Math.max(...lengths): QuickJS takes at most 65534 arguments, and a big conflict
+// has more rows than that.
+const scrollWidth = (lengths) => {
+  let longest = 0;
+  for (const length of lengths) if (length > longest) longest = length;
+  return Math.max(300, (longest * CHAR_WIDTH + GUTTERS) * codeSize());
+};
 
 export const diffMethods = {
   // A reopened tab shows the file it last showed. Never replaces a live entry,
@@ -82,9 +90,9 @@ export const diffMethods = {
     });
     if (tab) {
       run("tab.rename", { id: tab, name });
-      run("tab.select", { id: tab });
+      panelRun("tab.select", { id: tab });
     } else if (!old?.pending || Date.now() - old.pending > TAB_OPEN_TIMEOUT_MS) {
-      run("tab.new", {
+      panelRun("tab.new", {
         space: space.id,
         name,
         mod: "myazin-files",
@@ -116,10 +124,17 @@ export const diffMethods = {
     this.commitFile = selected.file ?? null;
     this.splitOffset = 0;
     this.rows = [];
+    this.pairedRows = [];
     this.note = null;
     this.diffToken++;
     this.diffLoading = false;
-    if (this.root) this.loadDiff(cx);
+    // The status was read for another file (statusFor): read it for this one, then the diff.
+    // A status of the whole repository (null, read for a commit) may be cut at the file limit.
+    if (this.root && this.statusFor !== this.path && !COMMIT_SCOPES.includes(this.scope)) {
+      this.awaitStatus = true;
+      this.diffLoading = true;
+      this.refresh(cx);
+    } else if (this.root) this.loadDiff(cx);
     cx.notify();
   },
 
@@ -209,6 +224,7 @@ export const diffMethods = {
     this.note = null;
     if (!file || (scope === "staged" && !file.staged) || (scope === "unstaged" && !file.unstaged)) {
       this.rows = [];
+      this.pairedRows = [];
       this.note = "This file has no changes left here.";
       this.diffLoading = false;
       cx.notify();
@@ -229,6 +245,7 @@ export const diffMethods = {
       } catch (error) {
         if (token === this.diffToken) {
           this.rows = [];
+          this.pairedRows = [];
           this.note = error.message;
         }
       } finally {
@@ -260,11 +277,20 @@ export const diffMethods = {
       return { lines: ["Cannot preview this file: binary, too large, or unreadable."] };
     if (text.includes("\0")) return { lines: ["Binary file · no text diff"] };
     if (!text) return { lines: ["Empty new file"] };
-    const all = text.replace(/\n$/, "").split("\n");
-    return {
-      freshLines: all.length,
-      lines: [`@@ -0,0 +1,${all.length} @@`, ...all.map((line) => `+${line}`)],
-    };
+    // Lines counted in one pass, and made only as far as showLines shows (one more marks the
+    // cut): a new file of 400 000 lines made them all for 1500 on screen.
+    const body = text.endsWith("\n") ? text.slice(0, -1) : text;
+    let count = 1;
+    for (let at = body.indexOf("\n"); at >= 0; at = body.indexOf("\n", at + 1)) count++;
+    const lines = [`@@ -0,0 +1,${count} @@`];
+    const keep = (this.settings?.limits?.diff_lines ?? Infinity) + 1;
+    for (let from = 0; lines.length < keep && from <= body.length; ) {
+      const end = body.indexOf("\n", from);
+      lines.push(`+${body.slice(from, end < 0 ? body.length : end)}`);
+      if (end < 0) break;
+      from = end + 1;
+    }
+    return { freshLines: count, lines };
   },
 
   async readDiffLines(file, path, root, on) {
@@ -314,7 +340,7 @@ export const diffMethods = {
       title,
       detail: [parts.join("/"), scope].filter(Boolean).join(" · "),
       // color: a full-colour picture, which the pane header draws untinted.
-      ...(picture ? { icon: picture, color: true } : { icon: "mods/myazin-files/changes/icons/file.svg" }),
+      ...(picture ? { icon: picture, color: true } : { icon: "mods/myazin-files/icons/file.svg" }),
       add: file?.add ?? 0,
       del: file?.del ?? 0,
     };
@@ -401,10 +427,11 @@ export const diffMethods = {
       rows.length,
       rowHeight(),
       (i) => String(i),
-      (range) =>
-        rows
-          .slice(range.start, range.end)
-          .map((row) => (split ? this.splitRow(row) : this.inlineRow(row))),
+      (range) => {
+        // The rows on screen are one frame: they share one colouring budget (frameDeadline).
+        this.syntaxSlice = null;
+        return rows.slice(range.start, range.end).map((row) => (split ? this.splitRow(row) : this.inlineRow(row)));
+      },
     ).size_full();
     return div()
       .flex_1()
@@ -482,43 +509,82 @@ export const diffMethods = {
   // Worked out once per diff, since rows are drawn on every scroll. The old and new sides
   // each carry their own open comment or string, and a hunk header starts both afresh. A
   // huge diff, or one the lexer fails on, is left to `runsOf`, a row at a time.
+  // Starts colouring a new set of rows. The rows are tokenized in order, carrying the lexer's
+  // state from line to line, but only as far as the screen needs and a few milliseconds a
+  // frame allow (highlightTo): all of five thousand rows at once took a whole frame and more.
   highlightRows() {
-    const language = languageOf(this.path);
-    const runs = new Map();
-    let before = null;
-    let after = null;
-    try {
-      if (this.rows.length <= WHOLE_FILE_LINES)
-        for (const row of this.rows) {
-          if (row.kind === "@" || row.kind === "marker") {
-            before = after = null;
-            continue;
-          }
-          if (!["+", "-", " ", "yours", "incoming"].includes(row.kind)) continue;
-          const result = tokenizeLine(row.text ?? "", language, row.kind === "-" ? before : after);
-          runs.set(row, result.runs);
-          if (row.kind === "-") before = result.state;
-          else if (row.kind === " ") before = after = result.state;
-          else after = result.state;
-        }
-    } catch {
-      runs.clear();
-    }
     this.syntaxFor = this.rows;
-    this.syntaxRuns = runs;
+    this.syntaxRuns = new Map();
+    // Rows coloured on their own (runsOf), by the row object: weak, so a conflict's paired
+    // copies go with the pairs.
+    this.syntaxAlone = new WeakMap();
+    this.syntaxIndex = new Map();
+    this.rows.forEach((row, i) => this.syntaxIndex.set(row, i));
+    this.syntaxAt = this.rows.length <= WHOLE_FILE_LINES ? 0 : this.rows.length;
+    this.syntaxState = { before: null, after: null };
   },
 
-  // A conflict's side-by-side rows are copies, so they miss the map and start fresh.
+  highlightTo(index) {
+    const language = languageOf(this.path);
+    const state = this.syntaxState;
+    const deadline = this.frameDeadline();
+    try {
+      while (this.syntaxAt <= index && this.syntaxAt < this.rows.length) {
+        if (Date.now() > deadline) return;
+        const row = this.rows[this.syntaxAt++];
+        if (row.kind === "@" || row.kind === "marker") {
+          state.before = state.after = null;
+          continue;
+        }
+        if (!["+", "-", " ", "yours", "incoming"].includes(row.kind)) continue;
+        const result = tokenizeLine(row.text ?? "", language, row.kind === "-" ? state.before : state.after);
+        this.syntaxRuns.set(row, result.runs);
+        if (row.kind === "-") state.before = result.state;
+        else if (row.kind === " ") state.before = state.after = result.state;
+        else state.after = result.state;
+      }
+    } catch {
+      this.syntaxRuns.clear();
+      this.syntaxAt = this.rows.length;
+    }
+  },
+
+  // When this frame's colouring has to stop: one budget for all its rows, set by the first
+  // that asks (renderDiffRows starts each frame afresh).
+  frameDeadline() {
+    this.syntaxSlice ??= { deadline: Date.now() + HIGHLIGHT_MS };
+    return this.syntaxSlice.deadline;
+  },
+
+  // A row the colouring hasn't reached in this frame's time shows plain, and the panel's poll
+  // (follow) redraws while it catches up. Rows it never reaches, a conflict's side-by-side
+  // copies or a diff too long to colour in order, are coloured alone while the frame has time.
   runsOf(row) {
     if (["@", "marker", "base", ""].includes(row.kind)) return null;
     if (this.syntaxFor !== this.rows) this.highlightRows();
+    const index = this.syntaxIndex.get(row);
+    if (index !== undefined && index >= this.syntaxAt) this.highlightTo(index);
     const runs = this.syntaxRuns.get(row);
     if (runs) return runs;
-    try {
-      return tokenizeLine(row.text ?? "", languageOf(this.path)).runs;
-    } catch {
-      return [{ text: row.text ?? "", kind: null }];
+    if (index !== undefined && index >= this.syntaxAt && this.syntaxAt < this.rows.length) {
+      this.syntaxBehind = true;
+      return null;
     }
+    // Coloured alone once and kept: a later frame takes up the rows this one had no time for.
+    const kept = this.syntaxAlone.get(row);
+    if (kept) return kept;
+    if (Date.now() > this.frameDeadline()) {
+      this.syntaxBehind = true;
+      return null;
+    }
+    let alone;
+    try {
+      alone = tokenizeLine(row.text ?? "", languageOf(this.path)).runs;
+    } catch {
+      alone = [{ text: row.text ?? "", kind: null }];
+    }
+    this.syntaxAlone.set(row, alone);
+    return alone;
   },
 
   // Text that isn't a token takes the theme's own colour on a change: the background and

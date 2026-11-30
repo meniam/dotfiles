@@ -99,7 +99,7 @@ const MARKDOWN_MORE = {
         if (!m || line.indent > 3) return false;
         const from = cx.lineStart;
         const kids = [cx.elt("FootnoteLabel", from, from + m[0].trimEnd().length)];
-        kids.push(...cx.parser.parseInline(line.text.slice(m[0].length), from + m[0].length));
+        for (const kid of cx.parser.parseInline(line.text.slice(m[0].length), from + m[0].length)) kids.push(kid);
         let end = from + line.text.length;
         // Indented lines after it go on with the note, across a blank line too.
         const indented = (text) => /^( {2,}|\t)\S/.test(text);
@@ -109,7 +109,7 @@ const MARKDOWN_MORE = {
             break;
           }
           if (!indented(line.text)) break;
-          kids.push(...cx.parser.parseInline(line.text, cx.lineStart));
+          for (const kid of cx.parser.parseInline(line.text, cx.lineStart)) kids.push(kid);
           end = cx.lineStart + line.text.length;
         }
         cx.addElement(cx.elt("FootnoteDef", from, end, kids));
@@ -148,6 +148,18 @@ const MARKDOWN_MORE = {
     },
   ],
 };
+
+// A list or quote longer than this many lines is worked out item by item (Syntax.markdown).
+const BIG_BLOCK_LINES = 200;
+// A long paragraph's lines are worked out this many at a time.
+const CHUNK_LINES = 100;
+// Code mode colours a line longer than LONG_LINE only around the screen, in WINDOW steps so
+// a small scroll keeps the cached colours.
+const LONG_LINE = 4000;
+// A parse step longer than this marks the text as heavy (Syntax.step).
+const HEAVY_STEP_MS = 40;
+const WINDOW = 1024;
+const CONTAINERS = new Set(["Blockquote", "BulletList", "OrderedList", "ListItem"]);
 
 // A footnote's label as superscript, `[^12]` as ¹², or `[label]` when it isn't a number.
 const SUPERSCRIPT = "⁰¹²³⁴⁵⁶⁷⁸⁹";
@@ -233,7 +245,23 @@ const fenceWord = (doc, node) => {
   return info ? doc.slice(info.from, info.to).trim().split(/[\s{]/)[0].toLowerCase() : "";
 };
 
-function lexFence(doc, node, lexed) {
+// The line columns where screen columns `from` and `to` fall on a tabbed line, `to` rounded up.
+function lineColumns(text, from, to, tab) {
+  let v = 0;
+  let a = -1;
+  for (let i = 0; i < text.length; i++) {
+    if (a < 0 && v >= from) a = i;
+    if (v >= to) return [Math.max(0, a), i];
+    v = text.charCodeAt(i) === 9 ? v + tab - (v % tab) : v + 1;
+  }
+  return [a < 0 ? text.length : a, text.length];
+}
+
+// `memo` keeps each line's result by language, state and text: markdown() starts over on
+// every edit and new tree, and lexing a 5000-line block again took 200 ms each time.
+const MEMO_LINES = 50000;
+
+function lexFence(doc, node, lexed, memo) {
   const word = fenceWord(doc, node);
   if (!word || parserFor(fenceName(word))) return;
   const language = fenceLanguage(word);
@@ -241,16 +269,23 @@ function lexFence(doc, node, lexed) {
   let last = doc.lineAt(node.to);
   if (/^\s*(```|~~~)/.test(doc.line(last)) && last >= first) last--;
   let state = null;
+  if (memo.size > MEMO_LINES) memo.clear();
   for (let line = first; line <= last; line++) {
-    const result = tokenizeLine(doc.line(line), language, state);
-    state = result.state;
-    const runs = [];
-    let at = 0;
-    for (const run of result.runs) {
-      if (run.kind) runs.push({ from: at, to: at + run.text.length, kind: run.kind });
-      at += run.text.length;
+    const text = doc.line(line);
+    const key = `${language}\0${state ? JSON.stringify(state) : ""}\0${text}`;
+    let known = memo.get(key);
+    if (!known) {
+      const result = tokenizeLine(text, language, state);
+      const runs = [];
+      let at = 0;
+      for (const run of result.runs) {
+        if (run.kind) runs.push({ from: at, to: at + run.text.length, kind: run.kind });
+        at += run.text.length;
+      }
+      memo.set(key, (known = { runs, state: result.state }));
     }
-    lexed.set(line, runs);
+    state = known.state;
+    lexed.set(line, known.runs);
   }
 }
 
@@ -317,9 +352,12 @@ export class Syntax {
   edit(changes, input) {
     this.input = input;
     this.work = null;
+    // The slowest step belonged to the parse just dropped; `heavy` stays until a whole parse.
+    this.slowest = 0;
     this.colored = null;
     this.marked = null;
     if (!changes.length) return;
+    this.editedAt = Date.now();
     if (changes.some((c) => c.reset)) {
       this.fragments = [];
       this.treeLen = 0;
@@ -342,14 +380,14 @@ export class Syntax {
     try {
       this.work ??= this.parser.startParse(this.input, this.fragments);
       while (this.work.parsedPos < upto) {
-        const done = this.work.advance();
+        const done = this.step();
         if (done) return this.finish(done, this.input.length, false);
         if (Date.now() > deadline) return false;
       }
       // Far enough: cut the parse here for a tree to draw; the rest comes later.
       this.work.stopAt(Math.max(this.work.parsedPos, upto));
       let tree = null;
-      while (!(tree = this.work.advance()));
+      while (!(tree = this.step()));
       return this.finish(tree, Math.max(upto, this.work.stoppedAt ?? upto), true);
     } catch (e) {
       console.warn(`myazin-files editor: parse failed: ${e?.message ?? e}`);
@@ -367,7 +405,7 @@ export class Syntax {
     try {
       this.work ??= this.parser.startParse(this.input, this.fragments);
       while (Date.now() <= deadline) {
-        const done = this.work.advance();
+        const done = this.step();
         if (done) {
           this.finish(done, this.input.length, false);
           return true;
@@ -382,7 +420,24 @@ export class Syntax {
     return false;
   }
 
+  // One step of Lezer's parse. A step can't be cut short: a long table, paragraph or quote is
+  // one, and after an edit inside it runs again whole (hundreds of ms in QuickJS). `heavy`
+  // says the text has such a block, so the editor stops parsing it while a key is typed
+  // and waits for a pause; a whole parse without one clears it.
+  step() {
+    const start = Date.now();
+    const done = this.work.advance();
+    const took = Date.now() - start;
+    if (took > HEAVY_STEP_MS) this.heavy = true;
+    this.slowest = Math.max(this.slowest ?? 0, took);
+    return done;
+  }
+
   finish(tree, length, partial) {
+    if (!partial) {
+      if ((this.slowest ?? 0) <= HEAVY_STEP_MS) this.heavy = false;
+      this.slowest = 0;
+    }
     this.tree = tree;
     this.treeLen = length;
     this.fragments = TreeFragment.addTree(tree, this.fragments, partial);
@@ -393,41 +448,67 @@ export class Syntax {
 
   // Coloured runs for lines first..last of `doc`: an array per line of { from, to, kind },
   // columns within the line. Kept until the text or the tree changes.
-  lineRuns(doc, first, last) {
-    const key = `${first}:${last}`;
+  //
+  // `cols` ({ from, to, tab }, screen columns, tab width) limits a long line to that window: a
+  // minified file is one line of hundreds of KB, and colouring all of it on every key
+  // took a quarter of a second. Lines up to LONG_LINE are coloured whole.
+  lineRuns(doc, first, last, cols = null) {
+    const window = cols && { from: Math.max(0, Math.floor(cols.from / WINDOW) * WINDOW), to: Math.ceil(cols.to / WINDOW) * WINDOW + WINDOW };
+    const key = window ? `${first}:${last}:${window.from}:${window.to}` : `${first}:${last}`;
     if (this.colored?.key === key && this.colored.tree === this.tree) return this.colored.runs;
     const runs = [];
     for (let i = first; i <= last; i++) runs.push([]);
     if (this.parser && this.tree !== Tree.empty) {
-      const from = doc.lineStart(first);
-      const to = doc.lineEnd(last);
+      // Ranges to colour, in order: runs of short lines whole, long lines by the window.
+      const ranges = [];
+      let start = null;
+      for (let i = first; i <= last; i++) {
+        const lineStart = doc.lineStart(i);
+        const length = doc.lineEnd(i) - lineStart;
+        if (!window || length <= LONG_LINE) {
+          if (start === null) start = lineStart;
+          continue;
+        }
+        if (start !== null) ranges.push([start, Math.max(start, lineStart - 1)]);
+        start = null;
+        // On a tabbed line the window's screen columns become line columns by one walk.
+        const text = doc.line(i);
+        const [from, to] = text.includes("\t") ? lineColumns(text, window.from, window.to, cols.tab || 1) : [window.from, window.to];
+        const a = lineStart + Math.min(length, from);
+        const b = lineStart + Math.min(length, to);
+        if (b > a) ranges.push([a, b]);
+      }
+      if (start !== null) ranges.push([start, doc.lineEnd(last)]);
       let line = first;
-      highlightTree(
-        this.tree,
-        HIGHLIGHT,
-        (start, end, classes) => {
-          const kind = classes.split(" ").pop();
-          while (line < last && doc.lineStart(line + 1) <= start) line++;
-          let at = start;
-          let l = line;
-          while (at < end && l <= last) {
-            const lineStart = doc.lineStart(l);
-            const lineEnd = doc.lineEnd(l);
-            const stop = Math.min(end, lineEnd);
-            if (stop > at) runs[l - first].push({ from: at - lineStart, to: stop - lineStart, kind });
-            if (end <= lineEnd) break;
-            l++;
-            at = doc.lineStart(l);
-          }
-        },
-        from,
-        to,
-      );
+      const put = (start, end, classes) => {
+        const kind = classes.split(" ").pop();
+        while (line < last && doc.lineStart(line + 1) <= start) line++;
+        let at = start;
+        let l = line;
+        while (at < end && l <= last) {
+          const lineStart = doc.lineStart(l);
+          const lineEnd = doc.lineEnd(l);
+          const stop = Math.min(end, lineEnd);
+          if (stop > at) runs[l - first].push({ from: at - lineStart, to: stop - lineStart, kind });
+          if (end <= lineEnd) break;
+          l++;
+          at = doc.lineStart(l);
+        }
+      };
+      for (const [from, to] of ranges) highlightTree(this.tree, HIGHLIGHT, put, from, to);
     }
     if (this.fences) {
-      const { lexed } = this.markdown(doc);
+      // markdown() only when a fenced block is in these lines: in code mode a big file's
+      // block index cost 46 ms a keystroke for nothing.
+      const inFence = (i) => {
+        for (let n = this.tree.resolveInner(doc.lineStart(i), 1); n; n = n.parent) if (n.name === "FencedCode") return true;
+        return false;
+      };
+      let fenced = false;
+      for (let i = first; i <= last && !fenced; i++) fenced = inFence(i);
+      const lexed = fenced ? this.markdown(doc).lexed : null;
       for (let i = first; i <= last; i++) {
-        if (lexed.has(i)) runs[i - first] = lexed.get(i);
+        if (lexed?.has(i)) runs[i - first] = lexed.get(i);
         else
           for (const m of mentionsIn(this.tree, doc, i)) {
             runs[i - first] = runs[i - first].filter((r) => r.to <= m.from || r.from >= m.to);
@@ -603,7 +684,7 @@ export class Syntax {
               about(doc.lineAt(node.from)).fence = true;
               about(doc.lineAt(node.to)).fence = true;
             }
-            if (name === "FencedCode") lexFence(doc, node.node, lexed);
+            if (name === "FencedCode") lexFence(doc, node.node, lexed, (this.fenceMemo ??= new Map()));
             // A closed ```mermaid block: its source, for views/live.js to draw as a picture.
             const word = name === "FencedCode" ? fenceWord(doc, node.node) : "";
             const first = doc.lineAt(node.from);
@@ -710,21 +791,73 @@ export class Syntax {
       const list = marks.get(line);
       if (!list || list.length < 2) return;
       list.sort((a, b) => a.from - b.from || b.to - a.to);
-      marks.set(line, list.filter((m, i) => !list.slice(0, i).some((o) => m.from < o.to && m.to > o.from)));
+      // Sorted by start, a mark overlaps an earlier one exactly when it starts before the
+      // furthest end so far: one pass, not a comparison with every earlier mark.
+      let end = -Infinity;
+      marks.set(
+        line,
+        list.filter((m) => {
+          const keep = m.from >= end;
+          if (m.to > end) end = m.to;
+          return keep;
+        }),
+      );
     };
     // The top-level blocks, each worked out when a line of it is first asked for: QuickJS can't
     // walk a long file's whole tree in one frame, and a frame needs only what's on screen.
     const blocks = [];
-    if (this.parser && this.tree !== Tree.empty)
-      for (let node = this.tree.topNode.firstChild; node; node = node.nextSibling) {
-        const first = doc.lineAt(node.from);
-        let last = doc.lineAt(node.to);
-        if (last > first && doc.lineStart(last) === node.to) last--;
-        blocks.push({ node, first, last, done: false });
+    // Every quote at the top or inside a split container, whole: views/live.js finds folded
+    // callouts in these, whatever the blocks below were cut into.
+    const quotes = [];
+    // A long list or quote is one block at the top; its items are worked out one by one
+    // instead, after the container itself (a callout's title, its lines' colour). A long
+    // paragraph (a quote's text is one) is cut into runs of lines.
+    // A block's lines: from its first to the one it ends on, or the one before when it ends
+    // where a line starts.
+    const linesOf = (node) => {
+      const first = doc.lineAt(node.from);
+      let last = doc.lineAt(node.to);
+      if (last > first && doc.lineStart(last) === node.to) last--;
+      return [first, last];
+    };
+    // Blocks are found by position: their lines are looked up only when they're worked out,
+    // as a file of 15 000 paragraphs spent 22 ms a keystroke on that alone. A small block
+    // (by length) can't be a big one by lines, so it needs no lookup either.
+    const BIG_CHARS = BIG_BLOCK_LINES * 2;
+    const addBlocks = (parent) => {
+      for (let node = parent.firstChild; node; node = node.nextSibling) {
+        const big = node.to - node.from > BIG_CHARS;
+        let first;
+        let last;
+        if (big || node.name === "Blockquote") [first, last] = linesOf(node);
+        if (node.name === "Blockquote") quotes.push({ node, first, last });
+        if (!big) {
+          blocks.push({ node, from: node.from, to: Math.max(node.to, node.from + 1), done: false });
+          continue;
+        }
+        if (last - first > BIG_BLOCK_LINES && CONTAINERS.has(node.name) && node.firstChild) {
+          enter(node.cursor());
+          addBlocks(node);
+        } else if (last - first > BIG_BLOCK_LINES && node.name === "Paragraph") {
+          // The paragraph itself first (its joins), then its children by runs of lines.
+          enter(node.cursor());
+          for (let at = first; at <= last; at += CHUNK_LINES) {
+            const to = Math.min(last, at + CHUNK_LINES - 1);
+            blocks.push({ node, first: at, last: to, from: doc.lineStart(at), to: doc.lineEnd(to) + 1, chunk: true, done: false });
+          }
+        } else if (last - first > BIG_BLOCK_LINES && node.name === "Table") {
+          // A long table by runs of rows too; the column widths are measured once for all.
+          const grid = {};
+          for (let at = first; at <= last; at += CHUNK_LINES) {
+            const end = Math.min(last, at + CHUNK_LINES - 1);
+            blocks.push({ node, first: at, last: end, from: doc.lineStart(at), to: doc.lineEnd(end) + 1, table: grid, done: false });
+          }
+        } else blocks.push({ node, first, last, from: node.from, to: Math.max(node.to, node.from + 1), done: false });
       }
-    const work = (block) => {
-      block.done = true;
-      const cursor = block.node.cursor();
+    };
+    if (this.parser && this.tree !== Tree.empty) addBlocks(this.tree.topNode);
+    // One node and everything in it.
+    const walk = (cursor) => {
       let depth = 0;
       for (;;) {
         if (enter(cursor) !== false && cursor.firstChild()) {
@@ -737,20 +870,50 @@ export class Syntax {
         }
         if (depth === 0) break;
       }
+    };
+    // A long paragraph's children already worked out, by where they start.
+    const seenIn = new Map();
+    const work = (block) => {
+      block.done = true;
+      if (block.first === undefined) [block.first, block.last] = linesOf(block.node);
+      if (block.table) {
+        this.tableMarks(doc, block.node.from, block.node.to, add, block.first, block.last, block.table);
+        for (let line = block.first; line <= block.last; line++) about(line).table = true;
+      } else if (!block.chunk) walk(block.node.cursor());
+      else {
+        // The paragraph's children that reach into these lines, each worked out once whichever
+        // run asks first: `**bold` on one run's last line and `**` on the next run's first
+        // belong to both. Marks it adds to lines of a run done before are sorted again there.
+        if (!seenIn.has(block.node)) seenIn.set(block.node, new Set());
+        const seen = seenIn.get(block.node);
+        const cursor = block.node.cursor();
+        if (cursor.childAfter(block.from))
+          do {
+            if (cursor.from >= block.to + 1) break;
+            if (seen.has(cursor.from)) continue;
+            seen.add(cursor.from);
+            walk(cursor.node.cursor());
+            for (let line = doc.lineAt(cursor.from), end = doc.lineAt(cursor.to); line <= end; line++)
+              if ((line < block.first || line > block.last) && !htmlLater.has(line)) tidy(line);
+          } while (cursor.nextSibling());
+      }
       for (let line = block.first; line <= block.last; line++) if (!htmlLater.has(line)) tidy(line);
     };
     // The block holding `line`, worked out if it isn't yet.
+    // Blocks come in text order and may share a line (a quote's first `>` and its paragraph):
+    // every one holding the line is worked out.
+    // A block holds a line when it starts on or before the line's end and ends after its start
+    // (`to` is past the end; a block ending where a line starts doesn't hold that line).
     const ready = (line) => {
-      for (let lo = 0, hi = blocks.length - 1; lo <= hi; ) {
+      const start = doc.lineStart(line);
+      const end = doc.lineEnd(line);
+      let lo = 0;
+      for (let hi = blocks.length; lo < hi; ) {
         const mid = (lo + hi) >> 1;
-        const block = blocks[mid];
-        if (line < block.first) hi = mid - 1;
-        else if (line > block.last) lo = mid + 1;
-        else {
-          if (!block.done) work(block);
-          break;
-        }
+        if (blocks[mid].to <= start) lo = mid + 1;
+        else hi = mid;
       }
+      for (let k = lo; k < blocks.length && blocks[k].from <= end; k++) if (!blocks[k].done) work(blocks[k]);
       const html = htmlLater.get(line);
       if (html) {
         htmlLater.delete(line);
@@ -762,76 +925,95 @@ export class Syntax {
       get: (line) => (ready(line), map.get(line)),
       has: (line) => (ready(line), map.has(line)),
     });
-    this.marked = { tree: this.tree, doc, length: doc.length, marks: lazy(marks), info: lazy(info), lexed: lazy(lexed), blocks };
+    this.marked = { tree: this.tree, doc, length: doc.length, marks: lazy(marks), info: lazy(info), lexed: lazy(lexed), blocks, quotes };
     return this.marked;
   }
 
   // A table as a grid: pipes become lines, the cells of a column pad to its widest, and the
   // row of dashes becomes a rule.
-  tableMarks(doc, from, to, add) {
-    const rows = [];
-    for (let line = doc.lineAt(from), last = doc.lineAt(to); line <= last; line++) {
-      const text = doc.line(line);
-      const pipes = [];
-      for (let i = 0; i < text.length; i++) {
-        if (text[i] === "\\") i++;
-        else if (text[i] === "|") pipes.push(i);
-      }
-      // Cells between pipes, and before the first or after the last when the row has text there.
-      const bounds = [...pipes];
-      const edges = [-1, ...pipes, text.length];
-      const cells = [];
-      for (let j = 0; j + 1 < edges.length; j++) {
-        const a = edges[j] + 1;
-        const b = edges[j + 1];
-        if ((j === 0 && b === 0) || (j === edges.length - 2 && a === text.length)) continue;
-        const lead = /^\s*/.exec(text.slice(a, b))[0].length;
-        const trail = /\s*$/.exec(text.slice(a + lead, b))[0].length;
-        // Markup inside the cell hides as it does outside a table, and the column is as wide
-        // as what shows: `code`'s backticks, a link's brackets and address.
-        const hidden = [];
-        const body = text.slice(a + lead, b - trail);
-        for (const m of body.matchAll(/(`+)([^`]+?)\1|\[([^\]]*)\]\([^)]*\)/g)) {
-          const at = a + lead + m.index;
-          if (m[1]) {
-            hidden.push([at, at + m[1].length]);
-            hidden.push([at + m[0].length - m[1].length, at + m[0].length]);
-          } else {
-            hidden.push([at, at + 1]);
-            hidden.push([at + 1 + m[3].length, at + m[0].length]);
-          }
-        }
-        const gone = hidden.reduce((n, [x, y]) => n + y - x, 0);
-        cells.push({ a, b, lead, trail, hidden, len: Math.max(0, b - a - lead - trail - gone) });
-      }
-      const rule = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(text);
-      rows.push({ line, start: doc.lineStart(line), text, pipes: bounds, cells, rule });
+  // A table as a grid: pipes become lines, the cells of a column pad to its widest, and the
+  // row of dashes becomes a rule. Only lines first..last get marks (a big table is worked
+  // out in runs of lines, see markdown()); the widths come from every row.
+  // `grid` keeps the rows and widths between the runs of one table.
+  tableMarks(doc, from, to, add, first = doc.lineAt(from), last = doc.lineAt(to), grid = {}) {
+    if (!grid.rows) {
+      grid.rows = [];
+      for (let line = doc.lineAt(from), end = doc.lineAt(to); line <= end; line++) grid.rows.push(this.tableRow(doc.line(line)));
+      grid.widths = [];
+      for (const row of grid.rows) if (!row.rule) row.cells.forEach((c, j) => (grid.widths[j] = Math.max(grid.widths[j] ?? 0, c.len)));
     }
-    const widths = [];
-    for (const row of rows) if (!row.rule) row.cells.forEach((c, j) => (widths[j] = Math.max(widths[j] ?? 0, c.len)));
-    for (const row of rows) {
-      const at = row.start;
-      if (row.rule) {
-        row.cells.forEach((c, j) => add(at + c.a, at + c.b, "─".repeat((widths[j] ?? c.len) + 2), "trule"));
-        row.pipes.forEach((p, k) => add(at + p, at + p + 1, k === 0 && p === 0 ? "├" : k === row.pipes.length - 1 && p === row.text.length - 1 ? "┤" : "┼", "tpipe"));
-        continue;
+    const top = doc.lineAt(from);
+    for (let line = Math.max(first, top); line <= last && line - top < grid.rows.length; line++)
+      this.tableRowMarks(doc, line, grid.rows[line - top], grid.widths, add);
+  }
+
+  // One table row's pipes and cells, kept by its text: after an edit only the changed row is
+  // looked at again, and a 3000-row table took 180 ms a time.
+  tableRow(text) {
+    this.tableMemo ??= new Map();
+    const known = this.tableMemo.get(text);
+    if (known) return known;
+    if (this.tableMemo.size > MEMO_LINES) this.tableMemo.clear();
+    const pipes = [];
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] === "\\") i++;
+      else if (text[i] === "|") pipes.push(i);
+    }
+    // Cells between pipes, and before the first or after the last when the row has text there.
+    const bounds = [...pipes];
+    const edges = [-1, ...pipes, text.length];
+    const cells = [];
+    for (let j = 0; j + 1 < edges.length; j++) {
+      const a = edges[j] + 1;
+      const b = edges[j + 1];
+      if ((j === 0 && b === 0) || (j === edges.length - 2 && a === text.length)) continue;
+      const lead = /^\s*/.exec(text.slice(a, b))[0].length;
+      const trail = /\s*$/.exec(text.slice(a + lead, b))[0].length;
+      // Markup inside the cell hides as it does outside a table, and the column is as wide
+      // as what shows: `code`'s backticks, a link's brackets and address.
+      const hidden = [];
+      const body = text.slice(a + lead, b - trail);
+      for (const m of body.matchAll(/(`+)([^`]+?)\1|\[([^\]]*)\]\([^)]*\)/g)) {
+        const at = a + lead + m.index;
+        if (m[1]) {
+          hidden.push([at, at + m[1].length]);
+          hidden.push([at + m[0].length - m[1].length, at + m[0].length]);
+        } else {
+          hidden.push([at, at + 1]);
+          hidden.push([at + 1 + m[3].length, at + m[0].length]);
+        }
       }
-      // Pipes, with any padding a cell lacks of its own put before the next pipe.
-      const before = new Map();
-      row.cells.forEach((c, j) => {
-        for (const [x, y] of c.hidden) add(at + x, at + y);
-        const pad = (widths[j] ?? c.len) - c.len + 1;
-        if (c.lead) add(at + c.a, at + c.a + c.lead, " ", null);
-        else before.set(c.a - 1, (before.get(c.a - 1) ?? "") + "\u0001");
-        if (c.trail) add(at + c.b - c.trail, at + c.b, " ".repeat(pad), null);
-        else before.set(c.b, " ".repeat(pad) + (before.get(c.b) ?? ""));
-      });
-      for (const p of row.pipes) {
-        const extra = before.get(p) ?? "";
-        const pre = extra.replace(/\u0001/g, "");
-        const post = extra.includes("\u0001") ? " " : "";
-        add(at + p, at + p + 1, pre + "│" + post, "tpipe");
-      }
+      const gone = hidden.reduce((n, [x, y]) => n + y - x, 0);
+      cells.push({ a, b, lead, trail, hidden, len: Math.max(0, b - a - lead - trail - gone) });
+    }
+    const rule = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(text);
+    const row = { text, pipes: bounds, cells, rule };
+    this.tableMemo.set(text, row);
+    return row;
+  }
+
+  tableRowMarks(doc, line, row, widths, add) {
+    const at = doc.lineStart(line);
+    if (row.rule) {
+      row.cells.forEach((c, j) => add(at + c.a, at + c.b, "─".repeat((widths[j] ?? c.len) + 2), "trule"));
+      row.pipes.forEach((p, k) => add(at + p, at + p + 1, k === 0 && p === 0 ? "├" : k === row.pipes.length - 1 && p === row.text.length - 1 ? "┤" : "┼", "tpipe"));
+      return;
+    }
+    // Pipes, with any padding a cell lacks of its own put before the next pipe.
+    const before = new Map();
+    row.cells.forEach((c, j) => {
+      for (const [x, y] of c.hidden) add(at + x, at + y);
+      const pad = (widths[j] ?? c.len) - c.len + 1;
+      if (c.lead) add(at + c.a, at + c.a + c.lead, " ", null);
+      else before.set(c.a - 1, (before.get(c.a - 1) ?? "") + "\u0001");
+      if (c.trail) add(at + c.b - c.trail, at + c.b, " ".repeat(pad), null);
+      else before.set(c.b, " ".repeat(pad) + (before.get(c.b) ?? ""));
+    });
+    for (const p of row.pipes) {
+      const extra = before.get(p) ?? "";
+      const pre = extra.replace(/\u0001/g, "");
+      const post = extra.includes("\u0001") ? " " : "";
+      add(at + p, at + p + 1, pre + "│" + post, "tpipe");
     }
   }
 

@@ -10,7 +10,7 @@
 // git/reads.js reads from Git, git/model.js parses its output, views/ui.js holds every look
 // but the token colours: syntax.js colours a diff's code, and Myazin Files has the same file.
 import { View } from "gpui-kit";
-import { TextareaState } from "gpui-base";
+import { TextareaState, VirtualListScrollHandle } from "gpui-base";
 import { props, shared, setShared, nextCommand, layout, run, notify, closeOverlay, checking } from "herdr";
 import { readRadar, announce } from "./git/github.js";
 import { loadSettings, duration } from "../settings.js";
@@ -19,6 +19,7 @@ import { panelCommands } from "./panel.js";
 import { claimDiffTab } from "./tabs.js";
 import { gitMethods } from "./git/repository.js";
 import { sidebarMethods } from "./views/sidebar.js";
+import { changesKeyMethods } from "./views/keys.js";
 import { diffMethods } from "./views/diff.js";
 import { paneHeaderMethods } from "./views/pane-header.js";
 
@@ -83,7 +84,12 @@ class MyazinGit extends View {
     this.splitOffset = 0;
     this.diffToken = 0;
     this.resetCommits();
-    if (this.mode === "sidebar") this.initCommitBox(cx);
+    if (this.mode === "sidebar") {
+      this.initCommitBox(cx);
+      // The Changes list's keyboard (views/keys.js).
+      this.changesFocus = cx.focus_handle();
+      this.changesScroll = VirtualListScrollHandle.new();
+    }
 
     if (checking()) return;
     this.restoreDiffSelection(p);
@@ -215,6 +221,12 @@ class MyazinGit extends View {
   }
 
   follow(cx) {
+    // The diff's colouring stopped short of the screen in the last frame: draw again, and it
+    // goes on from where it was (views/diff.js runsOf).
+    if (this.syntaxBehind) {
+      this.syntaxBehind = false;
+      cx.notify();
+    }
     const style = shared("myazin-git.diff-layout");
     if (style && style !== this.diffLayout) {
       this.diffLayout = style;
@@ -247,6 +259,6 @@ class MyazinGit extends View {
   }
 }
 
-Object.assign(MyazinGit.prototype, gitMethods, sidebarMethods, diffMethods, paneHeaderMethods);
+Object.assign(MyazinGit.prototype, gitMethods, sidebarMethods, changesKeyMethods, diffMethods, paneHeaderMethods);
 
 export default MyazinGit;

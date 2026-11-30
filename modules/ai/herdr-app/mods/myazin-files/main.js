@@ -23,7 +23,7 @@ import { arm } from "./views/motion.js";
 import MyazinGit from "./changes/main.js";
 import { View } from "gpui-kit";
 import { InputState, ScrollHandle, TextareaState, VirtualListScrollHandle } from "gpui-base";
-import { appHome, checking, exec, nextCommand, props, setShared, shared, spaces, window } from "herdr";
+import { appHome, checking, exec, nextCommand, props, run, setShared, shared, spaces, window } from "herdr";
 import { loadSettings, duration } from "./settings.js";
 import { DEFAULT_SETTINGS } from "./defaults.js";
 import { followFileIcons } from "./files/file-icons.js";
@@ -41,6 +41,7 @@ import { viewerMethods } from "./views/viewer.js";
 import { editorMethods } from "./views/editor.js";
 import { liveMethods } from "./views/live.js";
 import { contextMenuMethods } from "./views/context-menu.js";
+import { fileOpMethods } from "./actions/fileops.js";
 
 const SYNC_MS = 300;
 const CLEANUP_KEY = "myazin-files.cleanup";
@@ -59,6 +60,9 @@ const cleanupProtectedOwners = new Set();
 // (props.view "changes"), the diff tab (mode "diff"), a pane header (Herdr's props.pane) and
 // a panel key's overlay (props.overlay without a mode; Files' own menu has mode "menu").
 const PART = "myazin-files.part";
+// What the panel showed on each Herdr tab: { [tab id]: { part, git } }, git being Changes,
+// Commits or PRs. Switching tabs brings it back (followTab).
+const PART_BY_TAB = "myazin-files.part-by-tab";
 const isGitCopy = (p) =>
   p.view === "changes" || p.mode === "diff" || Boolean(p.pane) || Boolean(p.overlay && !p.mode);
 
@@ -75,6 +79,8 @@ class BetterFiles extends View {
     if (this.mode === "menu") {
       this.menuTarget = p.target;
       this.menuSpace = spaces().find((s) => s.active)?.id;
+      // It fades in (views/context-menu.js menuView).
+      arm("context-menu", cx);
       return;
     }
     if (checking()) {
@@ -194,16 +200,36 @@ class BetterFiles extends View {
     cx.spawn(async (cx) => {
       // "focus" gives the tree the keyboard, for a key bound to myazin-files.focus.
       for (;;) {
-        const command = await nextCommand();
+        let command = await nextCommand();
+        // "again:<command>": the key was pressed with this panel already shown
+        // (myazin-tabs.focus:files:<command>). On what it would show, it hides the panel.
+        if (command.startsWith("again:")) {
+          command = command.slice(6);
+          const showing =
+            command === "search" ? this.part === "files" && this.filterOpen
+            : command === "changes" ? this.part === "git" && this.git?.tab === "changes"
+            : false;
+          if (showing) {
+            if (command === "search") this.closeFilter(cx);
+            run("layout.hide", { id: "panel" });
+            continue;
+          }
+        }
         if (command === "focus") {
           this.showPart("files", cx);
           this.focusTree(cx);
+        } else if (command === "search") {
+          // The tree's filter row, open and typed into (myazin-tabs.focus:files:search).
+          this.showPart("files", cx);
+          this.openFilter(cx);
         } else if (command === "refresh") {
           if (this.part === "git") this.git?.command("refresh", cx);
           else this.refresh(cx);
         } else if (["changes", "commit", "prs"].includes(command)) {
           this.showPart("git", cx);
           this.git?.command(command, cx);
+          // cmd-shift-g gives the Changes list the keyboard, as cmd-shift-e gives the tree.
+          if (command === "changes") this.git?.focusChanges(cx);
         } else this.git?.command(command, cx);
       }
     });
@@ -214,6 +240,7 @@ class BetterFiles extends View {
   // they're downloaded again after a day.
   async close() {
     this.closed = true;
+    if (this.mode === "menu") setShared("myazin-files.menu-for", null);
     this.git?.close();
     // Unsaved edits wait as a draft for the next time this file is edited.
     if (this.ed?.dirty) await this.writeDraft().catch(() => {});
@@ -376,6 +403,47 @@ class BetterFiles extends View {
     }
     this.pruneViewers();
     this.syncCompose(cx);
+    this.followTab(cx);
+    this.followExpand(cx);
+    this.followTreeAsk(cx);
+    this.followGitAsk(cx);
+    // The right-click menu closed: its row isn't marked any more.
+    if (this.menuFor && shared("myazin-files.menu-for") !== this.menuFor) {
+      this.menuFor = null;
+      cx.notify();
+    }
+  }
+
+  // Each Herdr tab keeps its own half of the panel: Files on one, Changes on another. A tab
+  // that never had a choice starts on Files. Whether the panel is open at all is
+  // myazin-tabs' (panel.remember).
+  followTab(cx) {
+    if (!this.git) return;
+    const all = spaces();
+    const tab = all.find((s) => s.active)?.tabs?.find((t) => t.active)?.id ?? null;
+    if (!tab) return;
+    if (!this.partByTab) {
+      try { this.partByTab = JSON.parse(localStorage.getItem(PART_BY_TAB) ?? "{}"); } catch {}
+      if (!this.partByTab || typeof this.partByTab !== "object" || Array.isArray(this.partByTab)) this.partByTab = {};
+    }
+    const saved = this.partByTab[tab];
+    // The copy starts when the panel first shows, often with a command (Changes) already
+    // applied: its first tab keeps what it shows.
+    if (this.partTab === undefined) this.partTab = tab;
+    if (tab !== this.partTab) {
+      this.partTab = tab;
+      const want = saved?.part === "git" ? "git" : "files";
+      if (want === "git" && saved.git && saved.git !== this.git.tab) this.git.command(saved.git, cx);
+      this.showPart(want, cx);
+      return;
+    }
+    const now = { part: this.part, git: this.git.tab };
+    if (saved?.part === now.part && saved?.git === now.git) return;
+    this.partByTab[tab] = now;
+    // Closed local tabs are forgotten; a remote one (machine/ id) may only be offline.
+    const open = new Set(all.flatMap((s) => (s.tabs ?? []).map((t) => t.id)));
+    for (const id of Object.keys(this.partByTab)) if (!open.has(id) && !id.includes("/")) delete this.partByTab[id];
+    localStorage.setItem(PART_BY_TAB, JSON.stringify(this.partByTab));
   }
 
   // Files or Git in the panel, from its tab strip.
@@ -410,6 +478,7 @@ Object.assign(
   editorMethods,
   liveMethods,
   contextMenuMethods,
+  fileOpMethods,
 );
 
 export default BetterFiles;

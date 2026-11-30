@@ -206,12 +206,16 @@ export function imageLine(line, refs, folder) {
 // or under a list item are left to TextView. Front matter comes first as a `yaml` code block,
 // as GitHub shows it apart from the text: TextView would draw its `---` as a rule and the
 // YAML as one long heading.
+// A link label as CommonMark matches it: case and runs of white space don't count.
+const label = (text) => text.trim().replace(/\s+/g, " ").toLowerCase();
+
 export function markdownBlocks(text, folder) {
   const all = String(text ?? "").split("\n");
   const front = frontMatter(all);
   const source = front ? all.slice(front.end + 1) : all;
   const refs = new Map();
-  const definitions = [];
+  // Each definition's line, by its label.
+  const definitions = new Map();
   let fence = null;
   for (const line of source) {
     const opens = FENCE.exec(line);
@@ -226,17 +230,30 @@ export function markdownBlocks(text, folder) {
     const ref = REFERENCE.exec(line);
     if (ref) {
       refs.set(ref[1].toLowerCase(), ref[2]);
-      definitions.push(line);
+      if (!definitions.has(label(ref[1]))) definitions.set(label(ref[1]), line);
     }
   }
-  const appendix = definitions.length ? `\n\n${definitions.join("\n")}` : "";
+  // The definitions a piece names in brackets go under it: all of them under every piece
+  // made 600 sections of 600 definitions, 9 million characters drawn each frame.
+  const appendixFor = (text) => {
+    if (!definitions.size) return "";
+    const used = new Set();
+    for (let at = text.indexOf("["); at >= 0; at = text.indexOf("[", at + 1)) {
+      const close = text.indexOf("]", at + 1);
+      if (close < 0) break;
+      const name = label(text.slice(at + 1, close));
+      if (definitions.has(name)) used.add(definitions.get(name));
+    }
+    return used.size ? `\n\n${[...used].join("\n")}` : "";
+  };
   const seen = new Map();
   const blocks = front ? [{ type: "code", lang: "yaml", text: front.text }] : [];
   let lines = [];
   let anchor = null;
   const flush = () => {
     if (lines.some((line) => line.trim() && !REFERENCE.test(line))) {
-      const block = { type: "text", text: lines.join("\n") + appendix };
+      const text = lines.join("\n");
+      const block = { type: "text", text: text + appendixFor(text) };
       if (anchor) block.anchor = anchor;
       blocks.push(block);
     }
@@ -284,6 +301,51 @@ export function markdownBlocks(text, folder) {
     const only = block.type === "images" && block.rows.length === 1 && block.rows[0].items.length === 1 && !block.rows[0].bullet ? block.rows[0].items[0] : null;
     return only && !only.href && !only.width && !only.height ? { type: "image", alt: only.alt, ...(only.path ? { path: only.path } : { url: only.url }) } : block;
   });
+}
+
+// Every picture the live preview can show, from one pass over the lines: the pictures of
+// markdownBlocks without building its blocks (40 to 110 ms on a big file, after each save).
+export function markdownImages(text, folder) {
+  // The same passes as markdownBlocks: definitions outside fences and front matter, then
+  // pictures outside code, with the same rule for what opens and closes a fence.
+  const all = String(text ?? "").split("\n");
+  const front = frontMatter(all);
+  const source = front ? all.slice(front.end + 1) : all;
+  const refs = new Map();
+  let fence = null;
+  for (const line of source) {
+    const opens = FENCE.exec(line);
+    if (fence) {
+      if (opens && opens[2][0] === fence[0] && opens[2].length >= fence.length && !opens[3].trim()) fence = null;
+      continue;
+    }
+    if (opens) {
+      fence = opens[2];
+      continue;
+    }
+    const c = line.charCodeAt(0);
+    if (c !== 91 && c !== 32) continue;
+    const ref = REFERENCE.exec(line);
+    if (ref) refs.set(ref[1].toLowerCase(), ref[2]);
+  }
+  const out = [];
+  let code = null;
+  for (const line of source) {
+    if (code) {
+      const closes = FENCE.exec(line);
+      if (closes && closes[2][0] === code[0] && closes[2].length >= code.length && !closes[3].trim()) code = null;
+      continue;
+    }
+    const opens = FENCE.exec(line);
+    if (opens && !(opens[2][0] === "`" && opens[3].includes("`"))) {
+      code = opens[2];
+      continue;
+    }
+    if (!/[!<]/.test(line) || HEADING.test(line)) continue;
+    const row = imageLine(line, refs, folder);
+    if (row) for (const item of row.items) out.push(item);
+  }
+  return out;
 }
 
 export function languageOf(path) {
@@ -469,11 +531,27 @@ export const changeOf = (marks, path) => {
 
 // The change a folder takes its colour from, as in VS Code: the first one inside it, in path
 // order, that isn't deleted, ignored or a submodule.
+// Worked out once per set of marks for every folder, by walking each change's path up: the
+// tree asks for each folder on every frame, and scanning all changes for each of them took
+// most of a second in a repository with thousands of changes. Marks are replaced, never
+// changed in place, so the object itself is the key.
+const FOLDER_CHANGES = new WeakMap();
 export const holdsChange = (marks, folder) => {
-  const prefix = `${markKey(folder)}/`;
-  for (const [path, change] of Object.entries(marks))
-    if (path.startsWith(prefix) && !QUIET.has(change.kind)) return change;
-  return null;
+  let folders = FOLDER_CHANGES.get(marks);
+  if (!folders) {
+    folders = new Map();
+    for (const [path, change] of Object.entries(marks)) {
+      if (QUIET.has(change.kind)) continue;
+      for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) {
+        const dir = path.slice(0, at);
+        // Its folders above were set by the same earlier change.
+        if (folders.has(dir)) break;
+        folders.set(dir, change);
+      }
+    }
+    FOLDER_CHANGES.set(marks, folders);
+  }
+  return folders.get(markKey(folder).replace(/\/+$/, "")) ?? null;
 };
 
 // Read-only view text: what can't be shown says why.

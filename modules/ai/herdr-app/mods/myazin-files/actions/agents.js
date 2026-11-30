@@ -1,6 +1,7 @@
 // Handing a file to an agent: one running, a sub-agent under it, or a new one. The file's
 // path goes, not its text: the agent reads it, and sees it as it is by then.
 import { agents, hc, run, shared, setShared } from "herdr";
+import { panelRun } from "./open.js";
 
 const NEW_AGENT = "new:";
 const SPAWN = "spawn:";
@@ -20,6 +21,7 @@ export const agentMethods = {
       isNew: true,
       run: a.run,
       tab_name: `new ${a.name}`,
+      program: { key: a.key, name: a.name, icon: a.icon ?? null, tint: Boolean(a.tint) },
     }));
   },
 
@@ -125,7 +127,7 @@ export const agentMethods = {
     if (!agent || !prompt || this.sending) return;
     const message = `${prompt}\n\n${target.dir ? "Folder" : "File"}: ${target.path}`;
     if (agent.isNew) {
-      run("tab.new", { folder: target.root, argv: agent.run, task: message });
+      panelRun("tab.new", { folder: target.root, argv: agent.run, task: message });
       this.say(`Started ${agentName(agent)} in a new tab.`, cx);
       this.closeComposer(cx);
       return;
