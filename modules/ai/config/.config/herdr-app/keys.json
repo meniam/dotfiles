@@ -77,7 +77,8 @@
     "cmd-alt-s": "myazin-panels.side",
     "cmd-alt-m": "myazin-panels.brief",
     "cmd-alt-a": "myazin-panels.subagents",
-    "cmd-alt-c": "myazin-panels.copy"
+    "cmd-alt-c": "myazin-panels.copy",
+    "cmd-shift-s": "mod.open:myazin-sentry"
   },
   "terminal": {
     "cmd-f": "terminal.search",
@@ -98,5 +99,8 @@
   },
   "layout:better": {
     "cmd-shift-enter": "myazin-panels.toggle"
+  },
+  "mod:myazin-sentry": {
+    "escape": "myazin-sentry.escape"
   }
 }

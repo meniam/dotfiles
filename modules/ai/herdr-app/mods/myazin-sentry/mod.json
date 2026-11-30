@@ -1,0 +1,24 @@
+{
+  "$schema": "./mod.schema.json",
+  "version": "1.0.1",
+  "place": "none",
+  "title": "Myazin's Sentry",
+  "overlay": {
+    "kind": "popup",
+    "at": "top",
+    "offset": 40,
+    "width": 0.8,
+    "height": 0.8
+  },
+  "settings": {
+    "connection": {
+      "profile": "4p"
+    },
+    "folders": {
+      "4partners-web": "~/www/4p/catalog",
+      "4partners-console": "~/www/4p/catalog",
+      "4partners-imports": "~/www/4p/catalog",
+      "4p-partnersfront": "~/www/4p/4p-partners-front"
+    }
+  }
+}
