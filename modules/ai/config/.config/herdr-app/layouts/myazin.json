@@ -131,7 +131,7 @@
                     "width": 1,
                     "color": "#33363b"
                   },
-                  "veil": 0.4000000059604645,
+                  "veil": 0.05,
                   "radius": 10,
                   "gap": 8,
                   "lone": true

@@ -72,6 +72,9 @@
     "cmd-shift-right": "pane.go:right",
     "cmd-alt-,": "mod.open:myazin-settings",
     "cmd-shift-e": "myazin-tabs.focus:files",
+    "cmd-shift-f": "myazin-tabs.focus:files:search",
+    "cmd-alt-e": "myazin-tabs.editor",
+    "cmd-shift-g": "myazin-tabs.focus:files:changes",
     "cmd-alt-p": "mod.open:picker",
     "cmd-alt-f": "myazin-panels.fork",
     "cmd-alt-s": "myazin-panels.side",
@@ -90,11 +93,15 @@
     "alt-right": "send:\u001bf",
     "alt-backspace": "send:\u0017",
     "cmd-backspace": "send:\u0015",
+    "cmd-l": "send:\u000c",
     "cmd-shift-enter": "pane.zoom"
   },
   "layout:myazin": {
     "cmd-shift-enter": "myazin-panels.toggle",
     "cmd-shift-e": "myazin-tabs.focus:files",
+    "cmd-shift-f": "myazin-tabs.focus:files:search",
+    "cmd-alt-e": "myazin-tabs.editor",
+    "cmd-shift-g": "myazin-tabs.focus:files:changes",
     "cmd-shift-9": "myazin-tabs.panel:files"
   },
   "layout:better": {

@@ -22,7 +22,7 @@ export const DEFAULT_SETTINGS = {
     changes: true,
   },
   panel: {
-    remember_per_space: true,
+    remember: "tab",
     focus_delay: "80ms",
   },
   close: {

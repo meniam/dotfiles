@@ -198,11 +198,20 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "remember_per_space": {
-              "title": "Panel per space",
-              "description": "Each space remembers whether its side panel was open and which one; switching spaces brings that back.",
-              "type": "boolean",
-              "default": true
+            "remember": {
+              "title": "Remember the panel",
+              "description": "Whether the side panel was open, and which one, kept per tab or per space; switching brings that back. Off: the panel stays as it is.",
+              "enum": [
+                "tab",
+                "space",
+                "off"
+              ],
+              "x-labels": {
+                "tab": "Per Tab",
+                "space": "Per Space",
+                "off": "Off"
+              },
+              "default": "tab"
             },
             "focus_delay": {
               "title": "Focus delay",

@@ -14,6 +14,7 @@ import { spaces, panes, run, openOverlay, theme, window, shared, layout, setting
 import { loadSettings, duration } from "../settings.js";
 import { DEFAULT_SETTINGS } from "../defaults.js";
 import { nameMethods, titleText } from "../actions/names.js";
+import { editorMethods } from "../actions/editor.js";
 import { TEXT, Icon, IconButton, DropLine, TabIcon, StatusMark, panesByTab, iconSources } from "./ui.js";
 
 const TAB_HEIGHT = 29;
@@ -73,6 +74,7 @@ export class Bar {
         if (command.startsWith("panel:")) this.togglePanel(command.slice(6));
         else if (command.startsWith("focus:")) this.focusPanel(command.slice(6), cx);
         else if (command.startsWith("list:")) this.openList(command.slice(5));
+        else if (command === "editor" || command.startsWith("editor:")) this.openInEditor(command.slice(7));
         else if (command === "last") this.lastTab();
         else if (command === "move-left" || command === "move-right") this.moveTab(command === "move-left" ? -1 : 1);
       }
@@ -141,28 +143,49 @@ export class Bar {
   }
 
   // Herdr hands "<mod>.focus" only to a shown copy, so the panel is shown first and the
-  // command follows once it has drawn.
-  focusPanel(id, cx) {
+  // command follows once it has drawn. "focus:files:search" sends "<mod>.search" instead.
+  focusPanel(target, cx) {
+    const [id, command = "focus"] = target.split(":");
     const seen = this.panelSeen;
     if (!seen?.ids.includes(id)) return;
     const mod = this.panelMods?.[id];
     if (!mod) return;
-    if (!seen.hidden && seen.active === id) return run(`${mod}.focus`);
+    // Already shown: "again:" lets the mod hide the panel if it shows that already.
+    if (!seen.hidden && seen.active === id) return run(`${mod}.${command === "focus" ? "" : "again:"}${command}`);
     run("layout.select", { stack: "panel-body", child: id });
     run("layout.show", { id: "panel" });
-    cx.timer.after(duration(this.settings.panel.focus_delay, 80), () => run(`${mod}.focus`));
+    cx.timer.after(duration(this.settings.panel.focus_delay, 80), () => run(`${mod}.${command}`));
   }
 
-  // The side panel is remembered per space: switching shows that space's choice
-  // (closed if it never had one), and opening or closing it records it.
+  // The side panel is remembered per tab or per space (panel.remember): switching shows
+  // that tab's or space's choice (closed if it never had one), and opening or closing it
+  // records it.
   syncPanel(space, panel, body, enabled) {
-    if (!this.settings.panel.remember_per_space || !space || !panel) return;
+    const mode = this.settings.panel.remember;
+    if ((mode !== "tab" && mode !== "space") || !space || !panel) return;
+    const key = mode === "tab" ? space.tabs?.find((tab) => tab.active)?.id : space.id;
+    if (!key) return;
     const now = panel.hidden ? null : body?.active ?? null;
-    if (space.id !== this.space) {
+    // A tab or space that appeared since the last look (a file's or diff's tab opened from
+    // the panel, cmd-t) keeps the panel as it is: it inherits, rather than closing it.
+    // "Appeared": first seen under 3 s ago, since a new tab can be listed a tick before it's
+    // selected.
+    const ids = new Set(spaces().flatMap((sp) => [sp.id, ...(sp.tabs ?? []).map((tab) => tab.id)]));
+    const nowMs = Date.now();
+    this.bornAt ??= new Map();
+    for (const id of ids) if (!this.bornAt.has(id)) this.bornAt.set(id, this.seenIds ? nowMs : 0);
+    for (const id of this.bornAt.keys()) if (!ids.has(id)) this.bornAt.delete(id);
+    // So does a tab Myazin Files just opened or selected (a file's viewer, a diff: shared
+    // myazin-files.opened, actions/open.js panelRun): closing the panel under the click would
+    // hide what was clicked. Coming back to that tab later restores its own state.
+    const opened = nowMs - (Number(shared("myazin-files.opened")) || 0) < 2000;
+    const fresh = opened || (!(key in this.panels) && nowMs - (this.bornAt.get(key) ?? 0) < 3000);
+    this.seenIds = ids;
+    if (key !== this.space) {
       const first = this.space === undefined;
-      this.space = space.id; this.pending = null;
-      if (!(first && !(space.id in this.panels))) {
-        const stored = this.panels[space.id] ?? null, want = enabled.includes(stored) ? stored : null;
+      this.space = key; this.pending = null;
+      if (!(first && !(key in this.panels)) && !fresh) {
+        const stored = this.panels[key] ?? null, want = enabled.includes(stored) ? stored : null;
         if (want !== now) {
           this.pending = { want, until: Date.now() + 1000 };
           if (want) { run("layout.select", { stack: "panel-body", child: want }); run("layout.show", { id: "panel" }); }
@@ -176,11 +199,10 @@ export class Bar {
       if (this.pending.want !== now && Date.now() < this.pending.until) return;
       this.pending = null;
     }
-    if (this.panels[space.id] === now) return;
-    this.panels[space.id] = now;
-    // Closed local spaces are forgotten; a remote one (machine/ id) may only be offline.
-    const open = new Set(spaces().map((sp) => sp.id));
-    for (const id of Object.keys(this.panels)) if (!open.has(id) && !id.includes("/")) delete this.panels[id];
+    if (this.panels[key] === now) return;
+    this.panels[key] = now;
+    // Closed local spaces and tabs are forgotten; a remote one (machine/ id) may only be offline.
+    for (const id of Object.keys(this.panels)) if (!ids.has(id) && !id.includes("/")) delete this.panels[id];
     localStorage.setItem("panels", JSON.stringify(this.panels));
   }
 
@@ -448,4 +470,4 @@ export class Bar {
   }
 }
 
-Object.assign(Bar.prototype, nameMethods);
+Object.assign(Bar.prototype, nameMethods, editorMethods);
