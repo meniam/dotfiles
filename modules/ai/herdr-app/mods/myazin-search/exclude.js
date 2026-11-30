@@ -2,6 +2,7 @@
 // with props { view: "exclude", root, on }; these methods run that copy. Every change is saved
 // at once to data/myazin-search/projects.json, beside the mod rather than in its folder: a
 // write into the mod's own folder would reload it and close the dialog.
+import { fieldBorder, fieldLine } from "./field.js";
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { appHome, closeOverlay, exec, props, readTextFile, writeTextFile } from "herdr";
@@ -169,7 +170,7 @@ export const excludeMethods = {
         .when(Boolean(this.ex.on), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(`on ${this.ex.on}`)))
         .child(div().flex_1())
         .child(div().text_size(11.5).text_color(n ? t.lavender : t.dim).child(n ? `${n} left out` : "nothing left out")))
-      .child(h_flex().h(36).flex_none().px(15).gap(10).items_center().rounded(9).border_1().border_color(t.lavender).bg(t.background)
+      .child(h_flex().h(36).flex_none().px(15).gap(10).items_center().rounded(9).border(fieldLine()).border_color(fieldBorder(t, true))
         .child(Input.new(this.exInput).flex_1().h_full().text_size(12.8).text_color(t.foreground))
         .child(div().text_size(11).text_color(t.dim).child("Esc")))
       .when(this.ex.everywhere.length > 0, (el) => el.child(div().px(16).text_size(11.5).text_color(t.dim).truncate()

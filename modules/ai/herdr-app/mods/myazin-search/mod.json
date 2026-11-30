@@ -1,6 +1,6 @@
 {
   "$schema": "./mod.schema.json",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "place": "none",
   "title": "Myazin's Search",
   "overlay": {

@@ -1,6 +1,7 @@
 // Adapted from Herdr's shipped agents mod, with grouping by main space and by
 // name prefix. Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 
+import { appear, arm, armed } from "../motion.js";
 import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import {
@@ -538,6 +539,8 @@ export class Agents {
 
   toggleFold(id, cx) {
     if (!this.folded.delete(id)) this.folded.add(id);
+    // Opening, its rows fade in (motion.js).
+    else arm(`fold:${id}`, cx);
     cx.notify();
   }
 
@@ -590,7 +593,9 @@ export class Agents {
     const members = this.folded.has(group.id)
       ? []
       : group.members.flatMap((a, i) => this.agentWithSubs(a, i, view, t));
-    return [this.groupHeader(group, index, view, t), ...members];
+    // Just opened, the group's rows fade in (motion.js).
+    const fresh = armed(`fold:${group.id}`);
+    return [this.groupHeader(group, index, view, t), ...(fresh ? members.map((el) => appear(el, `fold:${group.id}`)) : members)];
   }
 
   // Folded, a group's header also says its most urgent state.
@@ -618,7 +623,8 @@ export class Agents {
     const subs = this.tree(view.all, a.address, [], view.childrenByParent);
     const row = this.agentRow(a, subs, view, t);
     if (this.folded.has(a.address)) return [row];
-    return [row, ...subs.map((s) => this.subRow(t, s, view.shown, view.byPriority))];
+    const fresh = armed(`fold:${a.address}`) ? (el) => appear(el, `fold:${a.address}`) : (el) => el;
+    return [row, ...subs.map((s) => fresh(this.subRow(t, s, view.shown, view.byPriority)))];
   }
 
   // The rail's row: the agent's program icon (its number when it has none), with its state in

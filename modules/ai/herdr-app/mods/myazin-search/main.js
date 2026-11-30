@@ -4,6 +4,7 @@
 // what agents printed, # to pull requests, $ to Linear and GitHub issues. Enter goes there or runs it;
 // Shift+Enter peeks at an agent; Cmd+Enter hands an agent a message, or a file; Tab shows all
 // of a section. Esc goes back, then closes.
+import { fieldBorder, fieldLine } from "./field.js";
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import {
@@ -753,7 +754,7 @@ export default class MyazinSearch extends View {
         cx.notify();
       })
       .when(Boolean(this.compose), (el) => el.child(
-        v_flex().gap(8).px(15).py(10).rounded(9).border_1().border_color(t.lavender).bg(t.background)
+        v_flex().gap(8).px(15).py(10).rounded(9).border(fieldLine()).border_color(fieldBorder(t, true))
           .child(h_flex().gap(10).items_center()
             .child(div().flex_1().truncate().text_size(12).text_color(t.lavender).child(chip))
             .child(div().text_size(11).text_color(t.dim).child("Esc")))
@@ -763,7 +764,7 @@ export default class MyazinSearch extends View {
           ))),
       ))
       .when(!this.compose, (el) => el.child(
-        h_flex().h(36).flex_none().px(15).gap(10).items_center().rounded(9).border_1().border_color(t.lavender).bg(t.background)
+        h_flex().h(36).flex_none().px(15).gap(10).items_center().rounded(9).border(fieldLine()).border_color(fieldBorder(t, true))
           .child(svg("mods/workspace-chrome/search.svg").size(15).text_color(t.dim))
           .when(Boolean(chip), (el) => el.child(div().flex_none().max_w(260).truncate().text_size(12).text_color(t.lavender).child(chip)))
           .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground))

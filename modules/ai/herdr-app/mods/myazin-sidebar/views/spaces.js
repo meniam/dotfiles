@@ -1,5 +1,7 @@
 // The spaces list: right-aligned branches, ahead/behind counts and nested worktrees.
 // Repository facts follow each space's first terminal.
+import { appear, arm, armed } from "../motion.js";
+import { fieldBorder, fieldLine } from "../field.js";
 import { div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, InputState, Input } from "gpui-base";
 import {
@@ -62,6 +64,10 @@ function countAgents(list) {
   return by;
 }
 
+// The filter row's height (a 28px field and 6px below) and how it slides.
+const FILTER_HEIGHT = 34;
+const FILTER_MOTION = { duration: 120, easing: "ease-out" };
+
 export class Spaces {
   // ── Lifecycle and refresh scheduling ──────────────────────────────────────
 
@@ -107,16 +113,19 @@ export class Spaces {
     this.filter = InputState.new({ placeholder: "Filter spaces" });
     this.filter.on("change", (_e, cx) => cx.notify());
     this.filter.on("submit", (_e, cx) => this.showFirstMatch(cx));
-    // The header's filter button shows and hides the field; kept across restarts.
-    this.filterShown = localStorage.getItem("spaces.filterShown") !== "false";
-    // Unfocused, the filter blends into the panel; focused, it gets the input colour back,
-    // the way Myazin Files draws its filter.
+    // The header's filter button shows the field. It hides again once it has neither the
+    // keyboard nor words, as Myazin Files' filter does, so it starts hidden.
+    this.filterShown = false;
     this.filter.on("focus", (_e, cx) => {
       this.filterFocused = true;
       cx.notify();
     });
     this.filter.on("blur", (_e, cx) => {
       this.filterFocused = false;
+      if (!this.filter.value().trim()) {
+        this.setFilterShown(false);
+        this.filterClosedAt = Date.now();
+      }
       cx.notify();
     });
     // Each tab's last state and when it changed (ms), kept across restarts, for Recent.
@@ -165,7 +174,7 @@ export class Spaces {
           else if (command === "prev") this.step(-1);
           else if (command === "filter" && this.settings.filter !== "off") {
             this.setFilterShown(true);
-            this.filter.focus();
+            cx.timer.after(16, () => this.filter.focus());
           }
           cx.notify();
         }
@@ -277,7 +286,9 @@ export class Spaces {
         out.push(wrap(this.folderHeader(f, m, members, t, collapsed)));
         if (!plan.open(f)) continue;
         // Expanded, a folder's spaces hang from a line under its tile.
-        const inside = collapsed ? wrap : (el) => wrap(div().flex_none().ml(16).pl(2).border_l_1().border_color(t.border).child(el));
+        const line = collapsed ? wrap : (el) => wrap(div().flex_none().ml(16).pl(2).border_l_1().border_color(t.border).child(el));
+        const fresh = `fold:${m ?? "local"}:${f.id}`;
+        const inside = armed(fresh) ? (el) => appear(line(el), fresh) : line;
         for (const r of members) out.push(draw(r, inside));
       }
       for (const r of plan.loose) out.push(draw(r, wrap));
@@ -401,7 +412,11 @@ export class Spaces {
           this.pressed = null;
           this.over = null;
           this.overFolder = null;
-        } else this.toggleFolder(m, f.id);
+        } else {
+          // Opening, its spaces fade in (motion.js).
+          if (f.folded) arm(`fold:${m ?? "local"}:${f.id}`, cx);
+          this.toggleFolder(m, f.id);
+        }
         cx.notify();
       })
       .on_mouse_down("right", (_e, cx) => {
@@ -1184,8 +1199,14 @@ export class Spaces {
       iconSize: 14,
       muted: !shown,
       onClick: (cx) => {
+        // A press on the button blurs an empty field first, which hides it; that press
+        // meant "close", so it doesn't open the field again.
+        if (!shown && Date.now() - (this.filterClosedAt ?? 0) < 400) return;
         this.setFilterShown(!shown);
-        if (!shown) this.filter.focus();
+        if (!shown) cx.timer.after(16, (cx) => {
+          this.filter.focus();
+          cx.notify();
+        });
         cx.notify();
       },
     });
@@ -1196,7 +1217,6 @@ export class Spaces {
     if (this.filterShown === shown) return;
     this.filterShown = shown;
     if (!shown) this.filter.set_value("");
-    localStorage.setItem("spaces.filterShown", String(shown));
   }
 
   sortMenu() {
@@ -1235,13 +1255,15 @@ export class Spaces {
     });
   }
 
+  // On the rail only the + is left: centred, as the rows under it are.
   header(t, collapsed) {
     return h_flex()
       .h(31)
-      .pl(16)
-      .pr(10)
+      .pl(collapsed ? 0 : 16)
+      .pr(collapsed ? 0 : 10)
       .items_center()
-      .justify_between()
+      .when(collapsed, (el) => el.justify_center())
+      .when(!collapsed, (el) => el.justify_between())
       .text_size(TEXT.label)
       .text_color(t.dim)
       .when(!collapsed, (el) => el.child("Spaces"))
@@ -1250,8 +1272,26 @@ export class Spaces {
 
   // The header and, unless folded to the rail or turned off, the filter under it.
   headerAndFilter(t, collapsed) {
-    const filter = !collapsed && this.settings.filter === "always" && this.filterShown;
-    return v_flex().flex_none().child(this.header(t, collapsed)).when(filter, (el) => el.child(this.filterRow(t)));
+    const filter = !collapsed && this.settings.filter === "always";
+    // The field slides open and shut: always drawn while the filter is on, its height and
+    // opacity change and Herdr animates them (FILTER_MOTION).
+    const open = filter && this.filterShown;
+    return v_flex()
+      .flex_none()
+      .child(this.header(t, collapsed))
+      .when(filter, (el) =>
+        el.child(
+          div()
+            .id("spaces-filter-slide")
+            .flex_none()
+            .overflow_hidden()
+            .h(open ? FILTER_HEIGHT : 0)
+            .opacity(open ? 1 : 0)
+            .transition("height", FILTER_MOTION)
+            .transition("opacity", FILTER_MOTION)
+            .child(this.filterRow(t)),
+        ),
+      );
   }
 
   // The filter field (settings.filter "always"); Esc empties it, Enter shows the first match.
@@ -1277,9 +1317,8 @@ export class Spaces {
           .h(28)
           .px(10)
           .rounded(8)
-          .border_1()
-          .border_color(t.border)
-          .bg(this.filterFocused ? t.input : t.background)
+          .border(fieldLine())
+          .border_color(fieldBorder(t, this.filterFocused))
           .text_size(TEXT.small)
           .text_color(t.foreground),
       );

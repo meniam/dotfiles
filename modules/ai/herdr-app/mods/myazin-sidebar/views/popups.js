@@ -6,6 +6,7 @@
 // They change shared state only; work that outlives the popup (a new space in a folder, a
 // machine command) is asked of the list through shared "myazin-sidebar.ask".
 // Ideas from falcon-sidebar (HugoFMiranda/herdr-falconherd), code our own.
+import { fieldBorder, fieldLine } from "../field.js";
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { props, closeOverlay, openOverlay, theme, setShared, pickFolder, home } from "herdr";
@@ -270,6 +271,17 @@ export class FolderDialog {
     this.name = InputState.new({ value: f.name ?? "" });
     this.start = InputState.new({ value: f.start ?? "", placeholder: "~/code/my-project" });
     this.rules = InputState.new({ value: f.rules ?? "", placeholder: "my-project, ~/code/client-*" });
+    // Which field has the keyboard, for its lavender border.
+    for (const input of [this.name, this.start, this.rules]) {
+      input.on("focus", (_e, cx) => {
+        this.focusedInput = input;
+        cx.notify();
+      });
+      input.on("blur", (_e, cx) => {
+        if (this.focusedInput === input) this.focusedInput = null;
+        cx.notify();
+      });
+    }
     // The rules follow the start folder, and the name its last part, until given their own.
     this.rulesFollow = !f.rules || f.rules === f.start;
     this.nameFollows = !f.name || f.name === "New folder" || f.name === lastName(f.start);
@@ -324,9 +336,8 @@ export class FolderDialog {
                 .h(34)
                 .px(10)
                 .rounded(8)
-                .border_1()
-                .border_color(t.input)
-                .bg(t.background)
+                .border(fieldLine())
+                .border_color(fieldBorder(t, this.focusedInput === input))
                 .text_size(TEXT.body)
                 .text_color(t.foreground),
             )

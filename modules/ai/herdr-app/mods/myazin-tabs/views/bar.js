@@ -374,7 +374,10 @@ export class Bar {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    const enabled = (shared("workspace.panels") ?? ["files", "changes"]).filter((id) => s.buttons[id] !== false);
+    // A button only for a panel the layout has (Myazin Files holds Changes as a tab now).
+    const enabled = (shared("workspace.panels") ?? ["files", "changes"]).filter(
+      (id) => s.buttons[id] !== false && (body?.children ?? []).some((c) => c.id === id),
+    );
     // The panel restore reads what this render saw; layout() outside render lacks hidden.
     this.afterRender(cx, () => {
       this.syncPanel(space, panel, body, enabled);

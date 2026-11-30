@@ -91,6 +91,7 @@ function harness(stored = {}, options = {}) {
     panes: () => live.panes,
     machines: () => live.machines,
     theme: () => colors,
+    settings: () => ({ zoom: 1 }),
     layout: () => ({ id: "sidebar", size: { px: 268 } }),
     window: () => ({ active: live.active ?? true }),
     props: () => ({}),
@@ -142,6 +143,8 @@ function harness(stored = {}, options = {}) {
   vm.createContext(context);
   for (const file of [
     "settings.js",
+    "field.js",
+    "motion.js",
     "defaults.js",
     "git/checkouts.js",
     "views/find-node.js",
@@ -1006,6 +1009,7 @@ test("the filter keeps spaces whose name, branch or repository hold every word",
   h.mod.git['[null,"/b"]'] = { name: "4p-catalog", branch: "main", repo: "rb", linked: false };
   const ids = () => Array.from(h.mod.ordered(), (r) => r.w.id);
   assert.deepEqual(ids(), ["a", "b", "c"]);
+  h.mod.setFilterShown(true); // The field starts hidden; the header's button shows it.
   h.mod.filter.set_value("asana");
   assert.deepEqual(ids(), ["a"], "by branch");
   h.mod.filter.set_value("4p main");
@@ -1079,6 +1083,7 @@ test("a folded folder hides its spaces from the list and from next/prev, but not
   const tree = h.mod.body(h.colors, false);
   assert.ok(find(tree, "folder-local-f1"));
   assert.equal(find(tree, "space-api"), undefined);
+  h.mod.setFilterShown(true);
   h.mod.filter.set_value("api");
   assert.deepEqual([...h.mod.visibleIds()], ["api"]);
 });

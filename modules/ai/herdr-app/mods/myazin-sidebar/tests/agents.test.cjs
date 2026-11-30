@@ -89,7 +89,7 @@ function read(file) {
 
 function load(h, file, name) {
   if (!h.kitLoaded) {
-    vm.runInContext(read("settings.js") + read("defaults.js") + read("views/find-node.js") + read("views/ui.js"), h.context);
+    vm.runInContext(read("settings.js") + read("motion.js") + read("defaults.js") + read("views/find-node.js") + read("views/ui.js"), h.context);
     h.kitLoaded = true;
   }
   const source = read(file);

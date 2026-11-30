@@ -4,6 +4,7 @@
 // reloads a mod when that file is saved. Nothing is copied elsewhere: the
 // owner's mods are never replaced by an update. Started from Better Config
 // (munza/herdr-mods), see meta.json.
+import { fieldBorder, fieldLine } from "./field.js";
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, Input, EditorState, Editor, Select, Popup } from "gpui-base";
 import { appHome, exec, home, playSound, readTextFile, writeTextFile, theme, props, closeOverlay, run, window, layout, shared, setShared } from "herdr";
@@ -72,6 +73,14 @@ export default class MyazinSettings extends View {
     // Made here, since Herdr allows making a text box only outside render.
     this.installedSearch = InputState.new({ placeholder: "Search mods" });
     this.installedSearch.on("change", (_e, cx) => cx.notify());
+    this.installedSearch.on("focus", (_e, cx) => {
+      this.installedFocused = true;
+      cx.notify();
+    });
+    this.installedSearch.on("blur", (_e, cx) => {
+      this.installedFocused = false;
+      cx.notify();
+    });
     this.loaded = false;
     this.section = null;
     this.inputs = {}; // "mod:key" → { state, focused, shown }
@@ -548,9 +557,8 @@ export default class MyazinSettings extends View {
   boxFrame(t, id, box) {
     return div()
       .rounded(7)
-      .border_1()
-      .border_color(this.refused[id] ? t.ansi1 : box.focused ? t.accent : t.border)
-      .bg(t.background);
+      .border(fieldLine())
+      .border_color(this.refused[id] ? t.ansi1 : fieldBorder(t, box.focused));
   }
 
   textBox(t, mod, field, value) {
@@ -768,9 +776,8 @@ export default class MyazinSettings extends View {
               .flex()
               .items_center()
               .rounded(7)
-              .border_1()
-              .border_color(t.border)
-              .bg(t.background)
+              .border(fieldLine())
+              .border_color(fieldBorder(t, this.installedFocused))
               .text_size(13)
               .child(Input.new(this.installedSearch).h(26).w_full().text_color(t.foreground)),
           ),
