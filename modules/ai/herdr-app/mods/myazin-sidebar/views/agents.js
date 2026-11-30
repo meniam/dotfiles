@@ -389,7 +389,8 @@ export class Agents {
         .flex()
         .items_center()
         .child("Needs you");
-    // Idle: a ring; done: a dot.
+    // Idle: a ring; done: a check mark.
+    if (a.status === "done") return Icon("check", 12).mx(1).flex_none().text_color(color);
     if (a.status === "idle")
       return div()
         .size(7)

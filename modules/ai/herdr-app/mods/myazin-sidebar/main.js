@@ -9,7 +9,7 @@ import { Lists } from "./views/lists.js";
 import { Footer } from "./views/footer.js";
 import { PanelToggle } from "./views/panel-toggle.js";
 import { Brand } from "./views/brand.js";
-import { FolderMenu, MachineMenu, FolderDialog } from "./views/popups.js";
+import { FolderMenu, MachineMenu, ListMenu, FolderDialog } from "./views/popups.js";
 
 const PARTS = {
   brand: Brand,
@@ -20,6 +20,7 @@ const PARTS = {
   // Popups the spaces list opens.
   "folder-menu": FolderMenu,
   "machine-menu": MachineMenu,
+  "list-menu": ListMenu,
   "folder-dialog": FolderDialog,
 };
 

@@ -655,8 +655,17 @@ test("a worktree stays under its main space, which sorts by the latest change in
   assert.deepEqual(ids(h), ["other", "main", "child"]);
 });
 
-test("the sort menu sits beside New space, shows the choice, and remembers a pick", () => {
+test("the list's header has no sort or New folder: they're in its right-click menu", () => {
   const h = sortable();
+  const header = h.mod.header(h.colors, false);
+  assert.equal(find(header, "space-sort"), undefined);
+  assert.equal(find(header, "space-new-folder"), undefined);
+  assert.ok(find(header, "space-new"));
+});
+
+test("the lists view's sort menu sits beside New space, shows the choice, and remembers a pick", () => {
+  const h = sortable();
+  h.mod.header = () => h.mod.headerButtons();
   const header = h.mod.header(h.colors, false);
   const trigger = find(header, "space-sort");
   assert.ok(trigger, "the menu's button is in the header");

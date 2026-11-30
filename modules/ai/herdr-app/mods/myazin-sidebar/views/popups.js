@@ -2,6 +2,7 @@
 //   folder-menu (props.machine, props.folder): color, New space here, Edit, Move up/down, Delete.
 //   machine-menu (props.machine, props.state): New space, New folder, its color; another
 //     machine also Update hc there and Forget.
+//   list-menu: the list's empty space, New space and New folder, then the sort.
 //   folder-dialog (props.machine, props.folder, props.fresh): name, start folder, rules.
 // They change shared state only; work that outlives the popup (a new space in a folder, a
 // machine command) is asked of the list through shared "myazin-sidebar.ask".
@@ -9,7 +10,7 @@
 import { fieldBorder, fieldLine } from "../field.js";
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { props, closeOverlay, openOverlay, theme, setShared, pickFolder, home } from "herdr";
+import { props, closeOverlay, openOverlay, run, theme, setShared, pickFolder, home } from "herdr";
 import { Icon, TEXT } from "./ui.js";
 import {
   ASK,
@@ -21,6 +22,7 @@ import {
   changeFolders,
   newFolderId,
 } from "./folders.js";
+import { SPACE_SORTS, spaceSortOf } from "./spaces-order.js";
 
 const close = () => closeOverlay(props()?.overlay);
 const ask = (action, extra) => setShared(ASK, { action, ...extra, at: Date.now() });
@@ -29,7 +31,8 @@ const lastName = (p) => {
   return s === "~" ? "" : s;
 };
 
-function item(t, id, label, action, { danger = false, icon = null } = {}) {
+// `checked`: the option in force, with a check mark at the end (the list's sort).
+function item(t, id, label, action, { danger = false, icon = null, checked = false } = {}) {
   return h_flex()
     .id(id)
     .h(30)
@@ -43,7 +46,8 @@ function item(t, id, label, action, { danger = false, icon = null } = {}) {
     .hover((s) => s.bg(t.hover))
     .on_click((_e, cx) => action(cx))
     .when(Boolean(icon), (el) => el.child(Icon(icon, 13).text_color(t.muted)))
-    .child(label);
+    .child(div().flex_1().child(label))
+    .when(checked, (el) => el.child(Icon("check", 13).text_color(t.muted)));
 }
 
 // The color grid as in the space menu, the current color ringed; with a color picked, a last
@@ -86,9 +90,31 @@ function swatches(t, id, current, pick) {
 
 const divider = (t) => div().h(1).mx(8).my(4).flex_none().bg(t.border);
 
-function box(t, handle) {
+// A menu fades in (FADE): its first frame is drawn transparent, then made opaque, and Herdr
+// animates the change. The flip waits for that frame, up to ~0.3 s; a new id each time, since
+// Herdr keeps a transition's last value per element. Closing is instant.
+const FADE = { duration: 120, easing: "ease-out" };
+function fadeIn(view, cx) {
+  view.fadeId = `myazin-sidebar-popup-${Date.now()}`;
+  view.shown = false;
+  view.drawn = false;
+  let tries = 0;
+  const flip = (cx) => {
+    if (!view.drawn && ++tries < 20) return cx.timer.after(16, flip);
+    view.shown = true;
+    cx.notify();
+  };
+  cx.timer.after(16, flip);
+}
+
+// `view`: a menu that called fadeIn. Opened with frame: "none" (props.frame), the box draws
+// Herdr's border, corners and shadow itself, so the whole menu fades, not only its rows.
+function box(t, handle, view = null) {
+  if (view) view.drawn = true;
   return v_flex()
-    .id("myazin-sidebar-popup")
+    .id(view?.fadeId ?? "myazin-sidebar-popup")
+    .when(Boolean(view), (el) => el.opacity(view.shown === false ? 0 : 1).transition("opacity", FADE))
+    .when(Boolean(props()?.frame), (el) => el.rounded(9).border_1().border_color(t.border).shadow_lg())
     .track_focus(handle)
     .w_full()
     .min_h(0)
@@ -119,6 +145,7 @@ export class FolderMenu {
     this.asking = false;
     this.handle = cx.focus_handle();
     this.handle.focus();
+    fadeIn(this, cx);
   }
 
   render() {
@@ -127,7 +154,7 @@ export class FolderMenu {
     const data = foldersOf(machine);
     const i = data.list.findIndex((f) => f.id === id);
     const f = data.list[i];
-    if (!f) return box(t, this.handle).child(div().p(8).text_color(t.dim).child("This folder is gone"));
+    if (!f) return box(t, this.handle, this).child(div().p(8).text_color(t.dim).child("This folder is gone"));
     const set = (patch) =>
       changeFolders(machine, (d) => ({ ...d, list: d.list.map((x) => (x.id === id ? { ...x, ...patch } : x)) }));
     const move = (by) =>
@@ -138,7 +165,7 @@ export class FolderMenu {
         return { ...d, list };
       });
     if (this.asking)
-      return box(t, this.handle)
+      return box(t, this.handle, this)
         .child(div().px(8).py(6).text_color(t.muted).child(`Delete ${f.name}? Its spaces stay, out of any folder.`))
         .child(
           h_flex()
@@ -159,7 +186,7 @@ export class FolderMenu {
               }, { danger: true }),
             ),
         );
-    return box(t, this.handle)
+    return box(t, this.handle, this)
       .child(swatches(t, "folder-color", f.color ?? null, (c) => {
         set({ color: c });
         close();
@@ -188,11 +215,41 @@ export class FolderMenu {
   }
 }
 
+// The list's empty space: New space and New folder, on this computer, as the header's buttons.
+export class ListMenu {
+  init(_given, cx) {
+    this.handle = cx.focus_handle();
+    this.handle.focus();
+    fadeIn(this, cx);
+  }
+
+  render() {
+    const t = theme();
+    return box(t, this.handle, this)
+      .child(item(t, "list-new-space", "New space", () => {
+        close();
+        run("space.new");
+      }, { icon: "plus" }))
+      .child(item(t, "list-new-folder", "New folder", () => {
+        close();
+        openFolderDialog(null, newFolderId(), true);
+      }, { icon: "folder-plus" }))
+      // The sort, as in the header's menu beside New space; the one in force is checked.
+      .child(divider(t))
+      .child(div().h(26).px(10).flex_none().flex().items_center().text_size(TEXT.label).text_color(t.dim).child("Sort spaces"))
+      .children(SPACE_SORTS.map((s) => item(t, `list-sort-${s.id}`, s.label, () => {
+        setShared("spaces.sort", s.id);
+        close();
+      }, { icon: s.icon, checked: s.id === spaceSortOf().id })));
+  }
+}
+
 export class MachineMenu {
   init(_given, cx) {
     this.asking = false;
     this.handle = cx.focus_handle();
     this.handle.focus();
+    fadeIn(this, cx);
   }
 
   render() {
@@ -211,7 +268,7 @@ export class MachineMenu {
       .child(div().when(Boolean(color), (el) => el.text_color(color)).child(machine ?? "This computer"))
       .when(Boolean(machine && state), (el) => el.child(`· ${String(state).replace(/_/g, " ")}`));
     if (this.asking)
-      return box(t, this.handle)
+      return box(t, this.handle, this)
         .child(title)
         .child(
           div()
@@ -235,7 +292,7 @@ export class MachineMenu {
             }, { danger: true })),
         );
     const picked = machineColor(machine, {}) === color ? null : color;
-    return box(t, this.handle)
+    return box(t, this.handle, this)
       .child(title)
       .child(item(t, "machine-new-space", "New space", () => {
         ask("new-space", { machine });

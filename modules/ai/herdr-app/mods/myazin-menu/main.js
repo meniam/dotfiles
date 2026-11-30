@@ -114,12 +114,15 @@ function shortcut(name, args) {
   return k ? k.keys : "";
 }
 
+const FADE = { duration: 120, easing: "ease-out" };
+
 export default class Menu extends View {
   init(_props, cx) {
     this.at = 0;
     this.git = null;
     this.handle = cx.focus_handle();
     this.handle.focus();
+    this.fadeIn(cx);
     const p = props();
     const space = p?.tab === "space" && spaces().find((s) => s.id === p.target?.id);
     const folder = space && place(space);
@@ -128,6 +131,22 @@ export default class Menu extends View {
         this.git = await checkout(folder, space.machine).catch(() => null);
         cx.notify();
       });
+  }
+
+  // The menu fades in: its first frame is drawn transparent, then made opaque, and Herdr
+  // animates the change (FADE). The flip waits for that frame, up to ~0.3 s; a new id each
+  // time, since Herdr keeps a transition's last value per element. Closing is instant.
+  fadeIn(cx) {
+    this.fadeId = `menu-${Date.now()}`;
+    this.shown = false;
+    this.drawn = false;
+    let tries = 0;
+    const flip = (cx) => {
+      if (!this.drawn && ++tries < 20) return cx.timer.after(16, flip);
+      this.shown = true;
+      cx.notify();
+    };
+    cx.timer.after(16, flip);
   }
 
   // A row of the space colors, the current one ringed; a pick saves it and closes the menu.
@@ -176,8 +195,13 @@ export default class Menu extends View {
   render(cx) {
     const t = theme();
     const list = items(props(), this.git);
+    this.drawn = true;
     return v_flex()
-      .id("menu")
+      .id(this.fadeId ?? "menu")
+      .opacity(this.shown === false ? 0 : 1)
+      .transition("opacity", FADE)
+      // Opened with frame: "none" (props.frame), it draws Herdr's border, corners and shadow.
+      .when(Boolean(props()?.frame), (el) => el.rounded(9).border_1().border_color(t.border).shadow_lg())
       .track_focus(this.handle)
       .w_full()
       .min_h(0)

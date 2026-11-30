@@ -1,6 +1,6 @@
 {
   "$schema": "./mod.schema.json",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "place": "none",
   "title": "Myazin's Sidebar"
 }

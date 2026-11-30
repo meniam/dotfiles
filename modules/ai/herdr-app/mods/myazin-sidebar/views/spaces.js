@@ -203,7 +203,9 @@ export class Spaces {
       kind: "popup",
       width: 200,
       height: 260,
-      props: { tab: "space", target: { id: w.id } },
+      // myazin-menu draws its own frame (props.frame), so the whole menu fades in.
+      frame: "none",
+      props: { tab: "space", target: { id: w.id }, frame: true },
     });
   }
 
@@ -424,9 +426,10 @@ export class Spaces {
         openOverlay({
           mod: "myazin-sidebar",
           kind: "popup",
+          frame: "none",
           width: 236,
           height: 330,
-          props: { view: "folder-menu", machine: m, folder: f.id },
+          props: { frame: true, view: "folder-menu", machine: m, folder: f.id },
         });
       });
     if (collapsed)
@@ -732,9 +735,10 @@ export class Spaces {
         openOverlay({
           mod: "myazin-sidebar",
           kind: "popup",
+          frame: "none",
           width: 272,
           height: m ? 330 : 250,
-          props: { view: "machine-menu", machine: m, state: machine?.state ?? null },
+          props: { frame: true, view: "machine-menu", machine: m, state: machine?.state ?? null },
         });
       })
       .child(Icon(m ? "server" : "monitor", 13).when(Boolean(color), (el) => el.text_color(color)));
@@ -888,7 +892,10 @@ export class Spaces {
       .when((this.renderFrame?.sort ?? spaceSortOf()).id === "manual" && this.pressed === w.id && this.over !== w.id, (el) =>
         el.opacity(0.5),
       )
-      .on_mouse_down("right", () => this.menu(w))
+      .on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation();
+        this.menu(w);
+      })
       .child(this.rowTitle(w, g, tree, t));
     if (this.pressed !== null && this.over === w.id && this.pressed !== w.id && (this.renderFrame?.sort ?? spaceSortOf()).id === "manual")
       row.child(this.dropLine(w, t));
@@ -1075,7 +1082,10 @@ export class Spaces {
       .when(w.active, (el) => el.bg(t.selected))
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
-      .on_mouse_down("right", () => this.menu(w))
+      .on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation();
+        this.menu(w);
+      })
       .child(this.marked(
         tree ? Icon("git-branch", 13).text_color(t.dim) : this.avatar(w, t),
         dot ? this.markDot(dot, t) : n?.working ? Icon("spinner", 9).text_color(t.working).spin(900) : null,
@@ -1166,26 +1176,15 @@ export class Spaces {
     });
   }
 
-  newFolderButton() {
-    return IconButton({
-      id: "space-new-folder",
-      icon: "folder-plus",
-      label: "New folder",
-      iconSize: 14,
-      muted: true,
-      onClick: () => this.newFolder(null),
-    });
-  }
-
-  // The filter button (only over this list, which draws the field), the sort menu, then
-  // New space, for the header and the lists view's tab bar.
+  // Over this list: the filter button, then New space; the sort and New folder are in the
+  // list's right-click menu (views/popups.js ListMenu). The lists view's tab bar, which has
+  // no such menu, keeps the sort beside New space.
   headerButtons(collapsed = false, withFilter = false) {
     return h_flex()
       .gap(2)
       .items_center()
       .when(!collapsed && withFilter && this.settings.filter !== "off", (el) => el.child(this.filterButton()))
-      .when(!collapsed, (el) => el.child(this.sortMenu()))
-      .when(!collapsed && withFilter, (el) => el.child(this.newFolderButton()))
+      .when(!collapsed && !withFilter, (el) => el.child(this.sortMenu()))
       .child(this.newSpaceButton());
   }
 
@@ -1194,9 +1193,9 @@ export class Spaces {
     const shown = this.filterShown;
     return IconButton({
       id: "space-filter-toggle",
-      icon: "search",
+      icon: "funnel",
       label: shown ? "Hide filter" : "Filter spaces",
-      iconSize: 14,
+      iconSize: 12,
       muted: !shown,
       onClick: (cx) => {
         // A press on the button blurs an empty field first, which hides it; that press
@@ -1385,6 +1384,11 @@ export class Spaces {
         this.overFolder = null;
         cx.notify();
       })
+      // A right click on the list's empty space, below or between the rows (they stop
+      // their own clicks), opens its menu: New space, New folder, the sort.
+      .on_mouse_down("right", () =>
+        openOverlay({ mod: "myazin-sidebar", kind: "popup", frame: "none", width: 200, height: 210, props: { frame: true, view: "list-menu" } }),
+      )
       .track_scroll(this.listScroll)
       .when(collapsed, (el) => el.px(4).gap(1))
       .children(rows)
