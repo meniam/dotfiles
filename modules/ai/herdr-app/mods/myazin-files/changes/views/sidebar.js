@@ -471,7 +471,7 @@ export const sidebarMethods = {
           .child(Scrollbar.vertical("changes-list").absolute().inset_0()),
       )
       .children(after.map((item) => this.changeItemRow(item)));
-    return v_flex().id("changes").flex_1().min_h(0).child(body).child(this.renderCommitBox());
+    return v_flex().id("changes").flex_1().min_h(0).child(body).when(this.showsCommitBox(), (el) => el.child(this.renderCommitBox()));
   },
 
   // A row's height in the list: a group's header (30) with 4 above it after the first, any
@@ -763,6 +763,12 @@ export const sidebarMethods = {
               ),
           ),
       );
+  },
+
+  // The commit box only when there's something to commit, or to amend, or the box holds
+  // something already: a message being typed, or a failed write's note.
+  showsCommitBox() {
+    return this.files.length > 0 || this.commitMode === "amend" || Boolean(this.message?.trim()) || Boolean(this.note);
   },
 
   renderCommitBox() {
