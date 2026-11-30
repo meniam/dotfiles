@@ -12,3 +12,5 @@ modules/git/config/.config/git/work.conf
 modules/git/config/.config/git/personal.conf
 modules/nvim/config/.config/nvim/lazy-lock.json
 .idea/
+# Myazin Files keeps copies of markdown images here.
+/modules/ai/herdr-app/mods/myazin-files/.cache/
