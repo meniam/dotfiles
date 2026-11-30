@@ -6,6 +6,7 @@ import { spaces, panes, readTextFile, theme, shared, setShared, run, layout } fr
 import { COMMIT_SCOPES, diffRows, splitDiffRows, conflictRows } from "../git/model.js";
 import { WHOLE_FILE_LINES, languageOf, syntaxColors, tokenizeLine } from "../syntax.js";
 import { TEXT, SIZE, codeFont, codeSize, FileIcon, Panel, PaneBar, DiffStat, Message, TextButton } from "./ui.js";
+import { Loading } from "../../views/ui.js";
 import { fileIcon, isLight } from "../file-icons.js";
 import { panelRun } from "../../actions/open.js";
 
@@ -367,7 +368,7 @@ export const diffMethods = {
     const split = this.diffLayout === "split";
     if (!this.layoutUsesOurHeader()) root.child(this.renderFileRow());
     if (this.error || this.note) root.child(Message(this.error || this.note, true));
-    if (this.diffLoading && !this.rows.length) root.child(Message("Loading diff…"));
+    if (this.diffLoading && !this.rows.length) root.child(Loading("diff-loading", "Loading diff"));
     if (split) root.child(this.renderColumnTitles());
     root.child(this.renderDiffRows(split));
     if (this.truncated) {

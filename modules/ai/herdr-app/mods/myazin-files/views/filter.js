@@ -1,7 +1,7 @@
 // The filter row under the header, and the matches it shows in place of the tree.
 import { h_flex } from "gpui-base";
 import { findMatches, foldersTo, matchRows, MAX_INDEXED, MAX_MATCHES } from "../files/filter.js";
-import { IconButton, Message, TextField } from "./ui.js";
+import { IconButton, Loading, Message, TextField } from "./ui.js";
 
 const thousands = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
@@ -137,7 +137,7 @@ export const filterMethods = {
   matchesView(body, t, light) {
     if (this.indexError) return body.child(Message(this.indexError, true));
     const { hits, more, rows, index } = this.matches();
-    if (!index) return body.child(Message("Searching…"));
+    if (!index) return body.child(Loading("files-searching", "Searching"));
     if (!hits.length) return body.child(Message("No matches."));
     this.openNow = this.openFiles();
     body.children(rows.map((r) => this.row(r.relative, r.name, r.dir, r.depth, t, light, r)));

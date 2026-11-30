@@ -236,9 +236,15 @@ export const RAM = {
     "@-_-@",
   ],
   waiting: ["@o_o@"],
+  // Loading: it looks one way, then the other, while it fetches.
+  busy: [{ frames: ["@<_<@", "@^_^@", "@>_>@", "@^_^@"], ms: 350 }],
   shrug: ["¯\\@'_'@/¯"],
   looking: ["@._.@"],
 };
+
+// Something on its way, in the place it will fill: the ram looking about (RAM.busy) and
+// what it fetches, as EmptyState draws an empty place.
+export const Loading = (id, title) => EmptyState({ id, art: RAM.busy, title });
 
 export function Message(text, error = false) {
   const t = theme();

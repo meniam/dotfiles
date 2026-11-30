@@ -28,7 +28,7 @@ import { BUSY, pickCopyImage, pickFetchImage, pickRm } from "../files/shell.js";
 import { appIcons, editorId, foundEditors, foundMicro } from "../actions/outside.js";
 import { LIVE_MAX_CHARS } from "./live.js";
 import { fileIcon, isLight } from "../files/file-icons.js";
-import { GUTTER_COLORS, TEXT, FileIcon, IconButton, Markdown, Message, MenuButton, PaneBar, TextButton, activeFill, codeFont, codeSize } from "./ui.js";
+import { EmptyState, GUTTER_COLORS, TEXT, FileIcon, IconButton, Loading, Markdown, Message, MenuButton, PaneBar, RAM, TextButton, activeFill, codeFont, codeSize } from "./ui.js";
 
 const CHAR_WIDTH = 0.62; // Of the code font's size, to size the sideways scroll.
 const LINE_COLUMNS = 6; // The number column and a margin, in the same units.
@@ -562,7 +562,7 @@ export const viewerMethods = {
   imageView() {
     if (this.file.on) return Message("Images on another machine can't be shown here.");
     if (this.problem) return Message(this.problem);
-    if (!this.imageShown) return Message("Loading…");
+    if (!this.imageShown) return Loading("viewer-image-loading", "Loading image");
     return h_flex()
       .id("viewer-image")
       .flex_1()
@@ -1165,9 +1165,9 @@ export const viewerMethods = {
     if (this.file && isImage(this.file.path)) root.child(this.imageView());
     else if (this.ed) root.child(this.editorView());
     else if (this.problem) root.child(Message(this.problem));
-    else if (this.text === undefined) root.child(Message(head ? "Loading…" : "This tab has no file."));
+    else if (this.text === undefined) root.child(head ? Loading("viewer-loading", "Loading file") : EmptyState({ id: "viewer-empty", art: RAM.looking, title: "This tab has no file" }));
     else if (this.showsPreview()) root.child(this.previewView());
-    else if (this.previewOpening()) root.child(Message("Loading…"));
+    else if (this.previewOpening()) root.child(Loading("viewer-preview-loading", "Loading preview"));
     else if (this.gutterOn) root.child(this.linesView());
     else root.child(v_flex().flex_1().min_h(0).child(Editor.new(this.code).flex_1().min_h(0)));
     // There's no row of its own to sit in, so the actions float over the file's corner.

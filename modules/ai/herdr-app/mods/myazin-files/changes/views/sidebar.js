@@ -8,7 +8,7 @@ import { syncAction } from "../git/reads.js";
 import { layoutLanes } from "../git/lanes.js";
 import { recap } from "../git/github.js";
 import { exec } from "herdr";
-import { EmptyState, GIT_COLORS, RAM, activeFill } from "../../views/ui.js";
+import { EmptyState, GIT_COLORS, Loading, RAM, activeFill } from "../../views/ui.js";
 import { PathBuilder } from "gpui-kit";
 import {
   TEXT,
@@ -428,7 +428,7 @@ export const sidebarMethods = {
     const all = this.changeItems();
     // Messages (loading, none, errors, the limit) wrap to any height, so they sit outside
     // the list, whose rows all have known heights (changeItemHeight).
-    const items = all.filter((item) => item.kind !== "message" && item.kind !== "empty");
+    const items = all.filter((item) => !["message", "empty", "loading"].includes(item.kind));
     const before = items.length ? [] : all;
     const after = items.length ? all.filter((item) => item.kind === "message") : [];
     this.changeItemsByKey = new Map(items.map((item) => [item.key, item]));
@@ -509,12 +509,15 @@ export const sidebarMethods = {
       message(this.error, true);
       return items;
     }
+    if (this.root && !this.loading) this.readContext = this.context;
     const conflicts = this.files.filter((f) => f.conflict);
     const unstaged = this.files.filter((f) => f.unstaged && !f.conflict);
     const staged = this.files.filter((f) => f.staged);
     const committed = this.committed?.total ? this.committed : null;
     if (!conflicts.length && !unstaged.length && !staged.length && !committed)
-      if (this.loading || !this.root) message("Loading changes…");
+      // Loading only before this repository's first read: a refresh reads every few
+      // seconds, and the ram would flick between asleep and looking about.
+      if (!this.root || (this.loading && this.readContext !== this.context)) items.push({ key: "loading", kind: "loading" });
       // Nothing to commit: the sleeping ram, and where the branch stands (renderChanges).
       else items.push({ key: "empty", kind: "empty" });
     const group = (scope, label, files, detail, count = files.length) => {
@@ -558,6 +561,7 @@ export const sidebarMethods = {
   },
 
   changeItemRow(item) {
+    if (item.kind === "loading") return Loading("changes-loading", "Loading changes");
     if (item.kind === "empty")
       return EmptyState({ id: "changes-empty", art: RAM.asleep, title: "Nothing to commit", detail: this.branchState() });
     if (item.kind === "message") return div().pt(6).child(Message(item.text, item.error));
@@ -586,7 +590,7 @@ export const sidebarMethods = {
   renderPRs() {
     const list = v_flex().id("pr-list").flex_1().min_h(0).overflow_y_scrollbar().p(6);
     if (this.prsError && !this.prs) return list.child(Message(this.prsError, true));
-    if (!this.prs) return list.child(Message("Loading pull requests…"));
+    if (!this.prs) return list.child(Loading("prs-loading", "Loading pull requests"));
     if (!this.prs.length) return list.child(EmptyState({ id: "prs-empty", art: RAM.shrug, title: "No open pull requests", detail: this.repo ?? null }));
     const rank = (p) => (p.branch === this.branch ? 0 : recap(p, p.asked).you ? 1 : 2);
     const sorted = [...this.prs].sort(
@@ -1115,7 +1119,7 @@ export const sidebarMethods = {
     if (!this.commits.length)
       return list.child(
         this.commitsLoading || !this.root
-          ? Message("Loading history…")
+          ? Loading("commits-loading", "Loading history")
           : EmptyState({ id: "commits-empty", art: RAM.waiting, title: "No commits yet", detail: "The first one starts the history" }),
       );
     this.groupsDrawn = 0;
