@@ -9,7 +9,7 @@ import { appIcons, editorId, foundEditors, foundMicro, ownFileManager } from "..
 import { isMarkdown } from "../files/model.js";
 import { openFolderLabel, revealLabel } from "../files/shell.js";
 import { agentName } from "../actions/agents.js";
-import { Button, Icon, TextField, TEXT } from "./ui.js";
+import { Button, Icon, TextField, TEXT, activeFill } from "./ui.js";
 
 // The menu, and beside it the submenu a row with more opens on hover, as Finder's does.
 export const MENU_WIDTH = 260;
@@ -299,8 +299,8 @@ export const contextMenuMethods = {
       .items_center()
       .rounded(7)
       .cursor_pointer()
-      .when(open, (el) => el.bg(t.hover))
-      .hover((s) => s.bg(t.hover))
+      .when(open, (el) => el.bg(activeFill(t)))
+      .hover((s) => s.bg(activeFill(t)))
       .when(!inSub, (el) => el.on_hover((hovered, cx) => this.hoverRow(item, hovered, cx)))
       .on_click((_e, cx) => {
         item.run(cx);

@@ -8,8 +8,8 @@ import { theme, settings } from "herdr";
 import { isLight } from "../file-icons.js";
 // The parts both halves of the panel draw live once, in Myazin Files' kit; this file keeps
 // what only the Git half has (rows, group headers, tabs, menus, the sync and split buttons).
-import { Chevron, fieldBorder, GIT_COLORS, hairline, Icon, RADIUS, SPIN_MS } from "../../views/ui.js";
-export { Chevron, codeFont, codeSize, FileIcon, Icon, IconButton, Message, Panel, PanelHeader, SPIN_MS, TextBox, TextButton } from "../../views/ui.js";
+import { activeFill, Chevron, fieldBorder, GIT_COLORS, hairline, Icon, RADIUS, SPIN_MS } from "../../views/ui.js";
+export { Chevron, codeFont, codeSize, FileIcon, Icon, IconButton, Message, PaneBar, Panel, PanelHeader, SPIN_MS, TextBox, TextButton } from "../../views/ui.js";
 
 // Plain px: Herdr scales a mod's sizes by zoom itself.
 export const TEXT = { badge: 10, caption: 11, small: 12, menu: 12.8, body: 13 };
@@ -40,19 +40,6 @@ const INDENT = SLOT;
 
 
 
-// A row matching Herdr's pane header, for a layout that doesn't use ours.
-export function PaneBar() {
-  const t = theme();
-  return h_flex()
-    .h(SIZE.paneHeader)
-    .flex_none()
-    .px(10)
-    .gap(8)
-    .items_center()
-    .border_b(1)
-    .border_color(t.border)
-    .text_size(TEXT.small);
-}
 
 // A panel title that doubles as a tab, the same pill as Herdr's tab bar.
 export function HeaderTab({ id, label, count, countIcon = null, active, onClick }) {
@@ -68,12 +55,13 @@ export function HeaderTab({ id, label, count, countIcon = null, active, onClick 
     .border(1)
     // Inactive: see-through, so the panel's own (possibly translucent) fill shows. The
     // theme's background is opaque and drew a dark pill.
-    .border_color(active ? t.border : "#00000000")
-    .bg(active ? t.raised : "#00000000")
+    // No outline on the active tab: the lavender fill marks it (activeFill).
+    .border_color("#00000000")
+    .bg(active ? activeFill(t) : "#00000000")
     .text_size(TEXT.menu)
     .text_color(active ? t.foreground : t.muted)
     .cursor_pointer()
-    .hover((s) => s.bg(t.hover))
+    .hover((s) => s.bg(active ? activeFill(t) : t.hover))
     .role("tab")
     .aria_selected(Boolean(active))
     .on_click((_e, cx) => onClick(cx))
@@ -177,8 +165,8 @@ export function Row({ id, depth = 0, selected = false, marked = false, onClick }
     .border(hairline())
     .border_color(marked ? fieldBorder(t, true) : "#00000000")
     .cursor_pointer()
-    .when(selected, (el) => el.bg(t.selected))
-    .hover((s) => s.bg(t.hover))
+    .when(selected, (el) => el.bg(activeFill(t)))
+    .hover((s) => s.bg(selected ? activeFill(t) : t.hover))
     .when(Boolean(onClick), (el) => el.on_click((_e, cx) => onClick(cx)));
 }
 
@@ -404,7 +392,7 @@ export function MenuOption({ id, icon, label, selected, onClick }) {
     .text_size(TEXT.menu)
     .role("menu_item_radio")
     .aria_selected(Boolean(selected))
-    .hover((s) => s.bg(t.hover))
+    .hover((s) => s.bg(activeFill(t)))
     .on_click((_e, cx) => onClick(cx))
     .child(Icon(icon, 14).text_color(t.muted))
     .child(div().flex_1().child(label))

@@ -6,6 +6,15 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
+// The fill of an active, selected or highlighted item: lavender, Catppuccin's (Mocha on a
+// dark background, Latte on a light one), see-through so text stays readable. Before it was
+// the theme's t.selected, and t.hover under the pointer.
+function activeFill(t) {
+  const hex = /^#([0-9a-f]{6})/i.exec(t.background ?? "")?.[1] ?? "000000";
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return 0.299 * r + 0.587 * g + 0.114 * b > 128 ? "#7287fd33" : "#b4befe2e";
+}
+
 import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, shared, setShared } from "herdr";
 
 // The space colors as stored in "space.colors", eight hues by three shades: a column keeps its
@@ -231,8 +240,8 @@ export default class Menu extends View {
             .items_center()
             .justify_between()
             .text_color(t.foreground)
-            .when(i === this.at, (el) => el.bg(t.selected))
-            .hover((s) => s.bg(t.hover))
+            .when(i === this.at, (el) => el.bg(activeFill(t)))
+            .hover((s) => s.bg(activeFill(t)))
             .on_click((_e, cx) => this.choose(i, cx))
             .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
             .child(div().flex_1().child(it[0]))

@@ -4,7 +4,7 @@
 // reloads a mod when that file is saved. Nothing is copied elsewhere: the
 // owner's mods are never replaced by an update. Started from Better Config
 // (munza/herdr-mods), see meta.json.
-import { fieldBorder, fieldLine } from "./field.js";
+import { activeFill, fieldBorder, fieldLine } from "./field.js";
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, Input, EditorState, Editor, Select, Popup } from "gpui-base";
 import { appHome, exec, home, playSound, readTextFile, writeTextFile, theme, props, closeOverlay, run, window, layout, shared, setShared } from "herdr";
@@ -299,7 +299,7 @@ export default class MyazinSettings extends View {
             .rounded(6)
             .text_size(13)
             .cursor_pointer()
-            .when(now === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
+            .when(now === value, (el) => el.bg(activeFill(t)).text_color(t.foreground))
             .when(now !== value, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
             .on_click((_e, cx) => onPick(value, cx))
             .child(label),
@@ -395,8 +395,8 @@ export default class MyazinSettings extends View {
             .cursor_pointer()
             .role("list_box_option")
             .aria_selected(value === now)
-            .when(i === this.menuIndex, (el) => el.aria_active_descendant().bg(t.selected))
-            .hover((s) => s.bg(t.hover))
+            .when(i === this.menuIndex, (el) => el.aria_active_descendant().bg(activeFill(t)))
+            .hover((s) => s.bg(activeFill(t)))
             .on_click((_e, cx) => pick(value, cx))
             .child(div().flex_1().truncate().child(label))
             .when(value === now, (el) => el.child(svg(I("check")).size(12).text_color(t.accent))),
@@ -891,8 +891,8 @@ export default class MyazinSettings extends View {
       .items_center()
       .rounded(7)
       .cursor_pointer()
-      .bg(on ? t.raised : "#00000000")
-      .hover((s) => s.bg(t.raised))
+      .bg(on ? activeFill(t) : "#00000000")
+      .hover((s) => s.bg(on ? activeFill(t) : t.hover))
       .on_click((_e, cx) => {
         this.section = section;
         this.handle.focus();

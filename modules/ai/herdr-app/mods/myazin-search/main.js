@@ -4,7 +4,7 @@
 // what agents printed, # to pull requests, $ to Linear and GitHub issues. Enter goes there or runs it;
 // Shift+Enter peeks at an agent; Cmd+Enter hands an agent a message, or a file; Tab shows all
 // of a section. Esc goes back, then closes.
-import { fieldBorder, fieldLine } from "./field.js";
+import { activeFill, fieldBorder, fieldLine } from "./field.js";
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import {
@@ -592,8 +592,12 @@ export default class MyazinSearch extends View {
     return this.lead(picture ? image(picture).size(ICON) : div());
   }
 
+  // Matched letters bold, in the lavender of a focused field (field.js fieldBorder), as Myazin
+  // Files lights its filter's matches. Themes don't all have `hit`: an unset colour stops the
+  // render.
   title(t, text, hits, strong) {
     const base = strong ? t.foreground : t.muted;
+    const lavender = fieldBorder(t, true);
     if (!hits?.length) return div().truncate().text_color(base).child(text);
     const parts = [];
     [...text].forEach((ch, i) => {
@@ -601,7 +605,7 @@ export default class MyazinSearch extends View {
       if (parts.length && parts[parts.length - 1][1] === lit) parts[parts.length - 1][0] += ch;
       else parts.push([ch, lit]);
     });
-    return h_flex().min_w(0).overflow_hidden().children(parts.map(([s, lit]) => div().flex_none().text_color(lit ? t.hit : base).when(lit, (d) => d.font_bold()).child(s.replace(/ /g, " "))));
+    return h_flex().min_w(0).overflow_hidden().children(parts.map(([s, lit]) => div().flex_none().text_color(lit ? lavender : base).when(lit, (d) => d.font_bold()).child(s.replace(/ /g, " "))));
   }
 
   key(t, k) {
@@ -633,8 +637,8 @@ export default class MyazinSearch extends View {
       .rounded(7)
       .cursor_pointer()
       .text_size(12.8)
-      .when(on, (el) => el.bg(t.selected))
-      .hover((s) => s.bg(t.hover))
+      .when(on, (el) => el.bg(activeFill(t)))
+      .hover((s) => s.bg(activeFill(t)))
       .on_click((e, cx) => this.choose(r, e.modifiers ?? {}, cx))
       .child(r.kind === "exclude-open" ? this.lead(div().text_color(t.muted).child("⊘")) : plain ? this.lead(div().text_color(t.muted).child("+")) : r.kind === "file" ? this.fileGlyph(t, r.path) : r.kind === "command" ? this.lead(div()) : this.glyph(t, r.status))
       .child(div().flex_shrink_1().min_w(0).child(this.title(t, r.title, r.hits, !plain && (on || r.kind !== "command"))))
@@ -782,10 +786,10 @@ export default class MyazinSearch extends View {
   chips(t) {
     const on = this.text[0];
     return h_flex().px(8).flex_wrap().gap(6).children(CHIPS.map(([p, label]) =>
-      // Drawn like Herdr's Settings sections: no frame, `raised` when chosen or pointed at.
+      // No frame; lavender when chosen (activeFill), the hover fill when pointed at.
       h_flex().id(`ms-chip-${label}`).gap(5).px(8).py(3).items_center().rounded(6).cursor_pointer()
-        .bg(p === on ? t.raised : "#00000000")
-        .hover((s) => s.bg(t.raised))
+        .bg(p === on ? activeFill(t) : "#00000000")
+        .hover((s) => s.bg(p === on ? activeFill(t) : t.hover))
         .on_click((_e, cx) => {
           this.setText(p === on ? "" : p + this.text.slice(PREFIXES[on] ? 1 : 0));
           this.typed(cx);

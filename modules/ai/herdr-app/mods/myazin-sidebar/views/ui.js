@@ -183,9 +183,19 @@ export function MenuOption({ id, icon, label, selected, onClick }) {
     .text_size(TEXT.menu)
     .role("menu_item_radio")
     .aria_selected(Boolean(selected))
-    .hover((s) => s.bg(t.hover))
+    .hover((s) => s.bg(activeFill(t)))
     .on_click((_e, cx) => onClick(cx))
     .child(Icon(icon, 14).text_color(t.muted))
     .child(div().flex_1().child(label))
     .when(selected, (el) => el.child(Icon("check", 14)));
+}
+
+// The fill of an active, selected or highlighted item (a tab, the current space or agent, a
+// picked file, a toggle that's on, a menu row under the pointer or the keys): lavender,
+// Catppuccin's (Mocha on a dark background, Latte on a light one), see-through so text stays
+// readable. Before it was the theme's t.selected (t.raised for tabs, t.hover in menus).
+export function activeFill(t) {
+  const hex = /^#([0-9a-f]{6})/i.exec(t.background ?? "")?.[1] ?? "000000";
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return 0.299 * r + 0.587 * g + 0.114 * b > 128 ? "#7287fd33" : "#b4befe2e";
 }

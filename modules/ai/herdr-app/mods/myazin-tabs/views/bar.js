@@ -15,7 +15,8 @@ import { loadSettings, duration } from "../settings.js";
 import { DEFAULT_SETTINGS } from "../defaults.js";
 import { nameMethods, titleText } from "../actions/names.js";
 import { editorMethods } from "../actions/editor.js";
-import { TEXT, Icon, IconButton, DropLine, TabIcon, StatusMark, panesByTab, iconSources } from "./ui.js";
+import { TEXT, Icon, IconButton, DropLine, TabIcon, StatusMark, panesByTab, iconSources, activeFill } from "./ui.js";
+
 
 const TAB_HEIGHT = 29;
 const TAB_GAP = 3;
@@ -324,8 +325,8 @@ export class Bar {
     return h_flex().id(`tab-${c.id}`).relative().h(TAB_HEIGHT).px(10).gap(7).rounded(7).items_center().flex_none().text_size(TEXT.tab)
       // A rename or status dot on this or an earlier tab can push the active one out.
       .when(s.overflow === "scroll" && i <= active, (el) => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
-      .border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)
-      .hover((st) => st.bg(t.hover))
+      .border(1).border_color(t.chrome).bg(c.active ? activeFill(t) : t.chrome).text_color(c.active ? t.foreground : t.muted)
+      .hover((st) => st.bg(c.active ? activeFill(t) : t.hover))
       .when(drag?.active && drag.id === c.id, (el) => el.opacity(0.35))
       .on_mouse_down("left", (e, cx) => this.press(c, e, cx))
       .on_mouse_move((e, cx) => this.hover(c, e, cx))
@@ -411,8 +412,8 @@ export class Bar {
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
-        .text_size(TEXT.button).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
-        .hover((st) => st.bg(t.hover)).on_mouse_down("left", stop)
+        .text_size(TEXT.button).bg(on ? activeFill(t) : t.chrome).text_color(on ? t.foreground : t.muted)
+        .hover((st) => st.bg(on ? activeFill(t) : t.hover)).on_mouse_down("left", stop)
         .on_click(() => this.togglePanel(id)).child(Icon(icon, 14)).child(label);
     };
     // Buttons that open a list get no tooltip: it would sit over the list.

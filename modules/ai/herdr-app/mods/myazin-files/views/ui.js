@@ -51,6 +51,12 @@ export function PanelHeader() {
   return h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border);
 }
 
+// A row matching Herdr's pane header (30px), for a tab's own bar: a file's viewer, a diff.
+export function PaneBar() {
+  const t = theme();
+  return h_flex().h(30).flex_none().px(10).gap(8).items_center().border_b(1).border_color(t.border).text_size(TEXT.small);
+}
+
 export function Badge(text) {
   const t = theme();
   return div()
@@ -119,8 +125,8 @@ export function TextButton({ id, icon, label, onClick, disabled = false, active 
     .when(framed, (el) => el.border(hairline()).border_color(t.dim))
     .text_size(TEXT.caption)
     .text_color(framed ? t.muted : active ? t.foreground : t.dim)
-    .when(active, (el) => el.bg(t.selected))
-    .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
+    .when(active, (el) => el.bg(activeFill(t)))
+    .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(active ? activeFill(t) : t.hover).text_color(t.foreground)))
     .when(!disabled && Boolean(onClick), (el) =>
       el.on_click((_e, cx) => {
         cx.stop_propagation();
@@ -347,11 +353,11 @@ export function Select({
       .text_color(choice.disabled ? t.dim : t.foreground)
       .role("list_box_option")
       .aria_selected(choice.id === value)
-      .when(choice.id === highlighted, (el) => el.aria_active_descendant().bg(t.selected))
+      .when(choice.id === highlighted, (el) => el.aria_active_descendant().bg(activeFill(t)))
       .when(!choice.disabled, (el) =>
         el
           .cursor_pointer()
-          .hover((s) => s.bg(t.hover))
+          .hover((s) => s.bg(activeFill(t)))
           .on_click((_e, cx) => onChoose(choice, cx)),
       )
       // With `icon`, a row like the menus of Myazin's Git: a muted 14 px icon, then the label.
@@ -393,7 +399,8 @@ export const GIT_COLORS = {
   modified: "#71adff",
   untracked: "#e88f89",
   added: "#4CAF50",
-  deleted: "#373737",
+  // The tree never lists a deleted file; should one show, it takes the red Changes uses.
+  deleted: "#c74e39",
   ignored: "#6b6b6b",
   conflicting: "#e88f89",
   submodule: "#a71591",
@@ -421,4 +428,14 @@ export function StatusLetter(change) {
     .text_size(TEXT.caption)
     .text_color(markColor(change))
     .child(change.mark);
+}
+
+// The fill of an active, selected or highlighted item (a tab, the current space or agent, a
+// picked file, a toggle that's on, a menu row under the pointer or the keys): lavender,
+// Catppuccin's (Mocha on a dark background, Latte on a light one), see-through so text stays
+// readable. Before it was the theme's t.selected (t.raised for tabs, t.hover in menus).
+export function activeFill(t) {
+  const hex = /^#([0-9a-f]{6})/i.exec(t.background ?? "")?.[1] ?? "000000";
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return 0.299 * r + 0.587 * g + 0.114 * b > 128 ? "#7287fd33" : "#b4befe2e";
 }

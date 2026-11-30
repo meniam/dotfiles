@@ -2,7 +2,7 @@
 // with props { view: "exclude", root, on }; these methods run that copy. Every change is saved
 // at once to data/myazin-search/projects.json, beside the mod rather than in its folder: a
 // write into the mod's own folder would reload it and close the dialog.
-import { fieldBorder, fieldLine } from "./field.js";
+import { activeFill, fieldBorder, fieldLine } from "./field.js";
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { appHome, closeOverlay, exec, props, readTextFile, writeTextFile } from "herdr";
@@ -126,8 +126,8 @@ export const excludeMethods = {
       .rounded(7)
       .cursor_pointer()
       .text_size(12.8)
-      .when(on, (el) => el.bg(t.selected))
-      .hover((s) => s.bg(t.hover))
+      .when(on, (el) => el.bg(activeFill(t)))
+      .hover((s) => s.bg(activeFill(t)))
       .on_click((_e, cx) => {
         this.at = i;
         this.exToggle(r, cx);

@@ -195,3 +195,12 @@ export function countPill(o, n, on) {
     .text_color(on ? o.fg : o.dim)
     .child(n == null || n === "" ? "–" : String(n));
 }
+
+// The fill of an active, selected or highlighted item: lavender, Catppuccin's (Mocha on a
+// dark background, Latte on a light one), see-through so text stays readable. The same in
+// every Myazin mod (activeFill in their ui.js).
+export function activeFill(t) {
+  const hex = /^#([0-9a-f]{6})/i.exec(t.background ?? "")?.[1] ?? "000000";
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return 0.299 * r + 0.587 * g + 0.114 * b > 128 ? "#7287fd33" : "#b4befe2e";
+}

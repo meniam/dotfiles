@@ -8,7 +8,7 @@ import { syncAction } from "../git/reads.js";
 import { layoutLanes } from "../git/lanes.js";
 import { recap } from "../git/github.js";
 import { exec } from "herdr";
-import { GIT_COLORS } from "../../views/ui.js";
+import { GIT_COLORS, activeFill } from "../../views/ui.js";
 import { PathBuilder } from "gpui-kit";
 import {
   TEXT,
@@ -594,8 +594,8 @@ export const sidebarMethods = {
       .items_center()
       .rounded(7)
       .cursor_pointer()
-      .when(here, (el) => el.bg(t.selected))
-      .hover((s) => s.bg(t.hover))
+      .when(here, (el) => el.bg(activeFill(t)))
+      .hover((s) => s.bg(here ? activeFill(t) : t.hover))
       .on_click(() => exec("open", [p.url]).catch(() => {}))
       .child(
         div()

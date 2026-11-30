@@ -11,7 +11,7 @@ import { fieldBorder, fieldLine } from "../field.js";
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { props, closeOverlay, openOverlay, run, theme, setShared, pickFolder, home } from "herdr";
-import { Icon, TEXT } from "./ui.js";
+import { Icon, TEXT, activeFill } from "./ui.js";
 import {
   ASK,
   COLOR_GRID,
@@ -43,7 +43,7 @@ function item(t, id, label, action, { danger = false, icon = null, checked = fal
     .rounded(6)
     .cursor_pointer()
     .text_color(danger ? t.blocked : t.foreground)
-    .hover((s) => s.bg(t.hover))
+    .hover((s) => s.bg(activeFill(t)))
     .on_click((_e, cx) => action(cx))
     .when(Boolean(icon), (el) => el.child(Icon(icon, 13).text_color(t.muted)))
     .child(div().flex_1().child(label))
@@ -234,10 +234,10 @@ export class ListMenu {
         close();
         openFolderDialog(null, newFolderId(), true);
       }, { icon: "folder-plus" }))
-      // The sort, as in the header's menu beside New space; the one in force is checked.
+      // The sort, as in the lists view's menu; the one in force is checked. No heading, as in
+      // Myazin Files' menus: each row says it sorts.
       .child(divider(t))
-      .child(div().h(26).px(10).flex_none().flex().items_center().text_size(TEXT.label).text_color(t.dim).child("Sort spaces"))
-      .children(SPACE_SORTS.map((s) => item(t, `list-sort-${s.id}`, s.label, () => {
+      .children(SPACE_SORTS.map((s) => item(t, `list-sort-${s.id}`, `Sort: ${s.label}`, () => {
         setShared("spaces.sort", s.id);
         close();
       }, { icon: s.icon, checked: s.id === spaceSortOf().id })));

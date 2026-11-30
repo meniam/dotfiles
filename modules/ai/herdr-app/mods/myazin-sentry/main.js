@@ -15,7 +15,7 @@ import { View, div } from "gpui-kit";
 import * as fs from "fs/promises";
 import { v_flex, h_flex, InputState, Input, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { agents, panes, spaces, run, exec, theme, appHome, home, props, closeOverlay, openOverlay, nextCommand, knownAgents, readTextFile, checking } from "herdr";
-import { tones, tint, countPill, levelColor, icon, chip, key, ago, MONO } from "./look.js";
+import { tones, tint, countPill, levelColor, icon, chip, key, ago, MONO, activeFill } from "./look.js";
 import { demoApi, DEMO_ORG, DEMO_PROJECTS, DEMO_ME } from "./demo.js";
 import { loadSettings, duration } from "./settings.js";
 
@@ -764,7 +764,7 @@ export default class Sentry extends View {
       .gap(10)
       .items_center()
       .rounded(7)
-      .when(on, (el) => el.bg(o.raised).shadow_sm())
+      .when(on, (el) => el.bg(activeFill(theme())))
       .when(!on, (el) => el.hover((el) => el.bg(o.raised)))
       .cursor_pointer()
       .child(div().flex_none().w(3).h(16).rounded(2).when(on, (el) => el.bg(color)))
@@ -794,7 +794,7 @@ export default class Sentry extends View {
       const on = tb.id === this.tab;
       const l = this.lists[tb.id];
       return h_flex().id(`tab-${tb.id}`).flex_none().h(28).px(10).gap(7).items_center().rounded(7).cursor_pointer().text_size(12.5)
-        .when(on, (el) => el.bg(o.raised).shadow_sm())
+        .when(on, (el) => el.bg(activeFill(t)))
         .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
         .on_click((_e, cx) => {
           this.tab = tb.id;
@@ -950,8 +950,8 @@ export default class Sentry extends View {
       .children(m.items.map((it, i) => {
         const on = i === m.at;
         return h_flex().id(`mi-${i}`).h(30).px(8).gap(10).items_center().rounded(6).cursor_pointer()
-          .when(on, (el) => el.bg(tint(o.accent, 0.18)))
-          .when(!on, (el) => el.hover((s) => s.bg(o.sunk)))
+          .when(on, (el) => el.bg(activeFill(theme())))
+          .when(!on, (el) => el.hover((s) => s.bg(activeFill(theme()))))
           .on_click((_e, cx) => this.choose(it, cx))
           .child(div().flex_none().w(14).font_family(MONO).text_size(11.5).text_color(o.dim).child(String(i + 1)))
           .when(Boolean(it.icon), (el) => el.child(icon(it.icon, o.muted, 13)))

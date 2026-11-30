@@ -28,7 +28,7 @@ import { orderMethods, SPACE_SORTS, spaceSortOf } from "./spaces-order.js";
 import { loadSettings } from "../settings.js";
 import { DEFAULT_SETTINGS } from "../defaults.js";
 import { findNode } from "./find-node.js";
-import { TEXT, Icon, IconButton, Badge, Rail, Menu, MenuLabel, MenuOption } from "./ui.js";
+import { TEXT, Icon, IconButton, Badge, Rail, Menu, MenuLabel, MenuOption, activeFill } from "./ui.js";
 import {
   FOLDERS,
   MACHINE_COLORS_KEY,
@@ -887,7 +887,7 @@ export class Spaces {
       .flex_none()
       .justify_center()
       .rounded(8)
-      .when(lit, (el) => el.bg(t.selected))
+      .when(lit, (el) => el.bg(activeFill(t)))
       .when(!lit, (el) => el.hover((s) => s.bg(t.hover)))
       .when((this.renderFrame?.sort ?? spaceSortOf()).id === "manual" && this.pressed === w.id && this.over !== w.id, (el) =>
         el.opacity(0.5),
@@ -1079,7 +1079,7 @@ export class Spaces {
       .justify_center()
       .cursor_pointer()
       .tooltip(w.name)
-      .when(w.active, (el) => el.bg(t.selected))
+      .when(w.active, (el) => el.bg(activeFill(t)))
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
       .on_mouse_down("right", (_e, cx) => {
@@ -1387,7 +1387,7 @@ export class Spaces {
       // A right click on the list's empty space, below or between the rows (they stop
       // their own clicks), opens its menu: New space, New folder, the sort.
       .on_mouse_down("right", () =>
-        openOverlay({ mod: "myazin-sidebar", kind: "popup", frame: "none", width: 200, height: 210, props: { frame: true, view: "list-menu" } }),
+        openOverlay({ mod: "myazin-sidebar", kind: "popup", frame: "none", width: 200, height: 184, props: { frame: true, view: "list-menu" } }),
       )
       .track_scroll(this.listScroll)
       .when(collapsed, (el) => el.px(4).gap(1))

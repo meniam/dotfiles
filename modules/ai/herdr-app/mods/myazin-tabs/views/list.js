@@ -5,7 +5,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, panes, run, props, closeOverlay, theme } from "herdr";
-import { TEXT, TabIcon, StatusMark, panesByTab, iconSources } from "./ui.js";
+import { TEXT, TabIcon, StatusMark, panesByTab, iconSources, activeFill } from "./ui.js";
 
 // How long ago, as a person says it.
 function ago(ms) {
@@ -47,7 +47,7 @@ export class TabList {
       const mark = StatusMark(tab.status, t);
       const when = tab.settled ? (tab.settled_at ? ago(Date.now() - tab.settled_at) : "away") : "";
       return h_flex().id(`row-${tab.id}`).h(30).px(8).gap(8).flex_none().items_center().rounded(6).cursor_pointer()
-        .bg(i === cursor ? t.selected : t.popover).hover((s) => s.bg(t.hover))
+        .bg(i === cursor ? activeFill(t) : t.popover).hover((s) => s.bg(activeFill(t)))
         .on_click(() => this.pick(tab))
         .when(Boolean(icon), (el) => el.child(icon))
         .child(div().flex_1().min_w(0).truncate().text_color(tab.settled && !away ? t.muted : t.foreground).child(tab.name))

@@ -5,7 +5,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { focused, theme, setAgentOrder } from "herdr";
 import { Spaces } from "./spaces.js";
 import { Agents } from "./agents.js";
-import { TEXT, Badge, Rail } from "./ui.js";
+import { TEXT, Badge, Rail, activeFill } from "./ui.js";
 
 const TABS = ["spaces", "agents"];
 
@@ -121,7 +121,7 @@ export class Lists {
         .text_size(TEXT.label)
         .font_medium()
         .text_color(this.tab === id ? t.foreground : t.dim)
-        .when(this.tab === id, (el) => el.bg(t.selected))
+        .when(this.tab === id, (el) => el.bg(activeFill(t)))
         .when(this.tab !== id, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
         .on_click((_e, cx) => this.pick(id, cx))
         .child(label)

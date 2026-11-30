@@ -28,7 +28,7 @@ import { BUSY, pickCopyImage, pickFetchImage, pickRm } from "../files/shell.js";
 import { appIcons, editorId, foundEditors, foundMicro } from "../actions/outside.js";
 import { LIVE_MAX_CHARS } from "./live.js";
 import { fileIcon, isLight } from "../files/file-icons.js";
-import { GUTTER_COLORS, TEXT, FileIcon, IconButton, Markdown, Message, MenuButton, TextButton, codeFont, codeSize } from "./ui.js";
+import { GUTTER_COLORS, TEXT, FileIcon, IconButton, Markdown, Message, MenuButton, PaneBar, TextButton, codeFont, codeSize } from "./ui.js";
 
 const CHAR_WIDTH = 0.62; // Of the code font's size, to size the sideways scroll.
 const LINE_COLUMNS = 6; // The number column and a margin, in the same units.
@@ -1153,16 +1153,8 @@ export const viewerMethods = {
       .text_size(TEXT.body);
     if (!inHeader && head)
       root.child(
-        h_flex()
+        PaneBar()
           .id("viewer-bar")
-          .h(30)
-          .flex_none()
-          .px(10)
-          .gap(8)
-          .items_center()
-          .border_b(1)
-          .border_color(t.border)
-          .text_size(TEXT.small)
           .child(
             FileIcon({ icons: this.fileIcons, path: this.file.path, color: t.dim, t }),
           )

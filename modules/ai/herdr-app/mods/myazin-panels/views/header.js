@@ -167,7 +167,7 @@ export class Header {
       .items_center()
       .rounded(9)
       .border_1()
-      .border_color(t.border)
+      .border_color("#00000000")
       .bg(t.raised)
       .cursor_pointer()
       .font_family("JetBrains Mono")

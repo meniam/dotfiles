@@ -14,8 +14,7 @@ import { EditorCore } from "../editor/core.js";
 import { colAtVisual, expandTabs, visualCol } from "../editor/doc.js";
 import { Syntax, languageOf, languageTraits, parserFor } from "../editor/language.js";
 import { syntaxColors } from "../syntax.js";
-import { GUTTER_COLORS, TEXT, TextButton, TextField, codeFont, codeSize } from "./ui.js";
-import { isLight } from "../files/file-icons.js";
+import { GUTTER_COLORS, TEXT, TextButton, TextField, activeFill, codeFont, codeSize, fieldBorder } from "./ui.js";
 import { isMarkdown } from "../files/model.js";
 import { LIVE_MAX_CHARS, LIVE_TOP } from "./live.js";
 
@@ -814,8 +813,8 @@ export const editorMethods = {
         .text_size(TEXT.caption)
         .font_family(codeFont())
         .text_color(this.edFind[option] ? t.foreground : t.dim)
-        .when(this.edFind[option], (el) => el.bg(t.selected))
-        .hover((el) => el.bg(t.hover))
+        .when(this.edFind[option], (el) => el.bg(activeFill(t)))
+        .hover((el) => el.bg(this.edFind[option] ? activeFill(t) : t.hover))
         .tooltip(tip)
         .on_click((_e, cx) => this.toggleFind(option, cx))
         .child(label);
@@ -984,7 +983,7 @@ export const editorMethods = {
       ...syntaxColors(t),
       heading: t.ansi12 ?? t.ansi4,
       // Lavender, Catppuccin's: Mocha on a dark background, Latte on a light one.
-      link: isLight(t.background) ? "#7287fd" : "#b4befe",
+      link: fieldBorder(t, true),
       strong: t.ansi3,
       code: t.ansi2,
       meta: t.dim,

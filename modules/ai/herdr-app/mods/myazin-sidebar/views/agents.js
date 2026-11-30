@@ -21,7 +21,7 @@ import {
 import { findNode } from "./find-node.js";
 import { loadSettings } from "../settings.js";
 import { DEFAULT_SETTINGS } from "../defaults.js";
-import { TEXT, Icon, IconButton, GroupHeader, Menu, MenuLabel, MenuOption } from "./ui.js";
+import { TEXT, Icon, IconButton, GroupHeader, Menu, MenuLabel, MenuOption, activeFill } from "./ui.js";
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (findNode(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
@@ -327,8 +327,8 @@ export class Agents {
       .gap(0)
       .items_center()
       .text_size(12.5)
-      .when(on, (el) => el.bg(t.raised))
-      .hover((s) => s.bg(t.hover))
+      .when(on, (el) => el.bg(activeFill(t)))
+      .hover((s) => s.bg(on ? activeFill(t) : t.hover))
       .on_click(() =>
         this.listed.has(k.address)
           ? run("pane.focus", { terminal: k.address })
@@ -667,9 +667,9 @@ export class Agents {
       .rounded(8)
       .items_center()
       .gap(9)
-      .when(a.focused, (el) => el.bg(t.selected))
+      .when(a.focused, (el) => el.bg(activeFill(t)))
       .cursor_pointer()
-      .hover((s) => s.bg(t.hover))
+      .hover((s) => s.bg(a.focused ? activeFill(t) : t.hover))
       .on_hover((on, cx) => {
         if (on) this.hovered = a.address;
         else if (hovered) this.hovered = null;
@@ -722,9 +722,9 @@ export class Agents {
       .rounded(8)
       .items_center()
       .gap(9)
-      .when(lit, (el) => el.bg(t.selected))
+      .when(lit, (el) => el.bg(activeFill(t)))
       .cursor_pointer()
-      .hover((s) => s.bg(t.hover))
+      .hover((s) => s.bg(lit ? activeFill(t) : t.hover))
       .on_click(() => {
         run("space.select", { id: w.id });
         run("tab.select", { id: tab.id });
