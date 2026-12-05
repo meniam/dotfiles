@@ -1,6 +1,6 @@
 {
   "$schema": "./mod.schema.json",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "place": "none",
   "title": "Myazin's Sentry",
   "overlay": {
@@ -20,5 +20,16 @@
       "4partners-imports": "~/www/4p/catalog",
       "4p-partnersfront": "~/www/4p/4p-partners-front"
     }
-  }
+  },
+  "palette": [
+    {
+      "title": "Sentry issues",
+      "command": "mod.open",
+      "args": {
+        "name": "myazin-sentry"
+      },
+      "group": "Sentry",
+      "words": "errors exceptions bugs"
+    }
+  ]
 }

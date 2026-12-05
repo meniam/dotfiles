@@ -1,11 +1,22 @@
 {
   "$schema": "./mod.schema.json",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "place": "none",
   "title": "Myazin's Settings",
   "overlay": {
     "kind": "dialog",
     "width": 860,
     "height": 620
-  }
+  },
+  "palette": [
+    {
+      "title": "Mod settings",
+      "command": "mod.open",
+      "args": {
+        "name": "myazin-settings"
+      },
+      "group": "Settings",
+      "words": "myazin preferences options config"
+    }
+  ]
 }

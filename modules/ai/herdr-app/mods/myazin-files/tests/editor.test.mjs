@@ -6,6 +6,7 @@ import { EditorCore, detectIndent } from "../editor/core.js";
 import { Doc, colAtVisual, visualCol } from "../editor/doc.js";
 import { Syntax, languageOf, parserFor } from "../editor/language.js";
 import { colAt, layoutLine, placeOf, spanRows } from "../editor/layout.js";
+import { syntaxColors, tokenizeLine } from "../syntax.js";
 
 // Text with `|` for the cursor, or `[` and `]` around a selection (anchor first).
 function make(marked, options = {}) {
@@ -322,7 +323,7 @@ test("fences in a language Lezer lacks take the viewer's lexer", () => {
   const runs = syntax.lineRuns(core.doc, 0, core.doc.lineCount - 1);
   const kinds = (i) => runs[i].map((r) => `${r.kind}:${core.doc.line(i).slice(r.from, r.to)}`);
   assert.deepEqual(kinds(1), ["comment:# note"]);
-  assert.deepEqual(kinds(2), ["keyword:if", "constant:true", "keyword:then", 'string:"hi"', "keyword:fi"]);
+  assert.deepEqual(kinds(2), ["control:if", "literal:true", "control:then", 'string:"hi"', "control:fi"]);
   assert.deepEqual(kinds(6), []);
 });
 
@@ -390,4 +391,29 @@ test("Obsidian's picture embeds are pictures; a note embed isn't", async () => {
   const { imageLine } = await import("../files/model.js");
   assert.deepEqual(imageLine("![[cat.png|300]]", new Map(), "/n").items, [{ alt: "", path: "/n/cat.png", href: null, width: 300, height: undefined }]);
   assert.equal(imageLine("![[Note]]", new Map(), "/n"), null);
+});
+
+// The lexer's kinds follow VS Code's: flow keywords apart from declarations, names as
+// variables and properties, literals apart from UPPER_CASE constants.
+test("the lexer tells flow keywords from declarations and colours names", () => {
+  const kinds = (line, language) => tokenizeLine(line, language).runs.filter((r) => r.kind).map((r) => `${r.kind}:${r.text}`);
+  assert.deepEqual(kinds("import a from 'x'; const n = a.len + MAX; if (n) return null", "ts"), [
+    "control:import", "variable:a", "control:from", "string:'x'", "keyword:const", "variable:n", "variable:a",
+    "property:len", "constant:MAX", "control:if", "variable:n", "control:return", "literal:null",
+  ]);
+  assert.deepEqual(kinds("def run(self, n): return None", "py"), [
+    "keyword:def", "function:run", "keyword:self", "variable:n", "control:return", "literal:None",
+  ]);
+  assert.deepEqual(kinds("<?php echo $this->name; ?>", "php"), ["tag:<?php", "keyword:echo", "keyword:$this", "property:name", "tag:?>"]);
+  assert.deepEqual(kinds('for d in "$DIR"; do echo ${x} $1; done', "sh"), [
+    "control:for", "keyword:in", 'string:"$DIR"', "control:do", "variable:${x}", "variable:$1", "control:done",
+  ]);
+  assert.deepEqual(kinds("name: true", "yaml"), ["tag:name", "literal:true"]);
+  assert.deepEqual(kinds('{"a": null}', "json"), ['property:"a"', "literal:null"]);
+  assert.deepEqual(kinds("const re = /ab+c/g", "js"), ["keyword:const", "variable:re", "regex:/ab+c/g"]);
+});
+
+test("the palette is VS Code's: Dark+ on a dark theme, Light+ on a light one", () => {
+  assert.equal(syntaxColors({ background: "#14191e" }).control, "#c586c0");
+  assert.equal(syntaxColors({ background: "#ffffff" }).control, "#af00db");
 });

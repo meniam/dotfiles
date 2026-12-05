@@ -307,12 +307,18 @@ export function languageTraits(language) {
 
 // Lezer's tags to a few names; views/editor.js gives each a colour from the theme.
 const HIGHLIGHT = tagHighlighter([
-  { tag: [t.keyword, t.controlKeyword, t.definitionKeyword, t.moduleKeyword, t.operatorKeyword, t.modifier, t.self], class: "keyword" },
-  { tag: [t.string, t.special(t.string), t.docString, t.character, t.attributeValue, t.regexp], class: "string" },
-  { tag: [t.escape, t.color, t.special(t.variableName)], class: "constant" },
+  // Flow and modules (VS Code's purple) apart from declarations and operators (blue).
+  { tag: [t.controlKeyword, t.moduleKeyword], class: "control" },
+  { tag: [t.keyword, t.definitionKeyword, t.operatorKeyword, t.modifier, t.self], class: "keyword" },
+  { tag: [t.string, t.special(t.string), t.docString, t.character, t.attributeValue], class: "string" },
+  { tag: [t.regexp], class: "regex" },
+  { tag: [t.escape], class: "escape" },
+  { tag: [t.color, t.special(t.variableName)], class: "constant" },
   { tag: [t.comment, t.lineComment, t.blockComment, t.docComment, t.quote], class: "comment" },
   { tag: [t.number, t.integer, t.float, t.unit], class: "number" },
-  { tag: [t.bool, t.null, t.atom, t.constant(t.variableName), t.standard(t.variableName)], class: "constant" },
+  { tag: [t.bool, t.null, t.atom], class: "literal" },
+  { tag: [t.constant(t.variableName)], class: "constant" },
+  { tag: [t.variableName, t.definition(t.variableName), t.standard(t.variableName)], class: "variable" },
   {
     tag: [t.function(t.variableName), t.function(t.propertyName), t.function(t.definition(t.variableName)), t.macroName],
     class: "function",
@@ -346,6 +352,8 @@ export class Syntax {
     this.colored = null;
     // Markdown's fences in languages Lezer lacks (bash, toml) take the viewer's lexer.
     this.fences = parser !== null && parser === made.get("markdown");
+    // YAML's keys are blue in VS Code, where JSON's and an object's are light blue.
+    this.keysAsTags = parser !== null && parser === made.get("yaml");
   }
 
   // The text changed: `changes` as core.js reports them, in order.
@@ -481,7 +489,8 @@ export class Syntax {
       if (start !== null) ranges.push([start, doc.lineEnd(last)]);
       let line = first;
       const put = (start, end, classes) => {
-        const kind = classes.split(" ").pop();
+        const named = classes.split(" ").pop();
+        const kind = named === "property" && this.keysAsTags ? "tag" : named;
         while (line < last && doc.lineStart(line + 1) <= start) line++;
         let at = start;
         let l = line;

@@ -45,7 +45,7 @@ module payload, so an edit on either side is an edit in this repository.
 | `mods/myazin-icons/` | Material Icon Theme file icons for the other mods; `build.py` rebuilds them from VS Code. |
 | `mods/myazin-menu/` | Context menus for panes, tabs, and spaces, with space colors. |
 | `mods/myazin-panels/` | Pane header with agent details (conversation, context meter, fork, side chat, sub-agents, copy mode) and the `zoom` view for the Files or Changes panel. For an exact Pi session, link `integrations/pi.ts` into `~/.pi/agent/extensions/`. |
-| `mods/myazin-search/` | Search popup on `cmd-p` for tabs, agents, commands, files, spaces, agent output, pull requests, and issues. |
+| `mods/myazin-palette/` | Search popup on `cmd-p` for tabs, agents, commands, files, spaces, agent output, pull requests, and issues. |
 | `mods/myazin-sentry/` | Sentry popup on `cmd-shift-s`: unresolved, new and assigned issues, an issue's exception, stack and tags, status changes, and an agent started on an issue. Connects through the expert-sentry skill's profile. |
 | `mods/myazin-settings/` | One dialog for every mod's settings, on `cmd-alt-,`. |
 | `mods/myazin-sidebar/` | Left column: brand line, spaces, agents, footer, right panel toggle. |

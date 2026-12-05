@@ -55,6 +55,37 @@
           "minimum": 0
         }
       }
+    },
+    "palette": {
+      "type": "array",
+      "description": "Entries for the command palette: Herdr's and Myazin's Palette's.",
+      "items": {
+        "type": "object",
+        "required": [
+          "title",
+          "command"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "args": {
+            "type": "object"
+          },
+          "words": {
+            "type": "string",
+            "description": "More words to find it by."
+          },
+          "group": {
+            "type": "string",
+            "description": "Its group in Herdr's palette; Myazin's Palette shows it on the row."
+          }
+        }
+      }
     }
   }
 }

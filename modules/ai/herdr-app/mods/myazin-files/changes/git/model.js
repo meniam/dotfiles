@@ -162,6 +162,84 @@ export function diffRows(lines) {
   });
 }
 
+// Words of a line with where each starts: a run of letters and digits, a run of spaces, or
+// one other character.
+const WORDS = /[\p{L}\p{N}_]+|\s+|[^\p{L}\p{N}_\s]/gu;
+const MARK_LINE = 300;
+const MARK_WORDS = 120;
+// A pair where more than this share of a line changed is a rewrite: marking all of it says
+// nothing the row's colour doesn't.
+const MARK_SHARE = 0.6;
+
+function wordsOf(text) {
+  return Array.from(text.matchAll(WORDS), (m) => ({ text: m[0], start: m.index, end: m.index + m[0].length }));
+}
+
+// The character ranges of `a` and of `b` that the other lacks, by the longest common run of
+// words (the middle only: the words the lines share at either end are skipped first).
+function changedRanges(a, b) {
+  let head = 0;
+  while (head < a.length && head < b.length && a[head].text === b[head].text) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a.at(-1 - tail).text === b.at(-1 - tail).text) tail++;
+  const x = a.slice(head, a.length - tail);
+  const y = b.slice(head, b.length - tail);
+  if (x.length > MARK_WORDS || y.length > MARK_WORDS) return null;
+  // lcs[i][j]: how many words x[i..] and y[j..] share in order.
+  const lcs = Array.from({ length: x.length + 1 }, () => new Array(y.length + 1).fill(0));
+  for (let i = x.length - 1; i >= 0; i--)
+    for (let j = y.length - 1; j >= 0; j--)
+      lcs[i][j] = x[i].text === y[j].text ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+  const gone = [];
+  const came = [];
+  let i = 0;
+  let j = 0;
+  while (i < x.length && j < y.length) {
+    if (x[i].text === y[j].text) { i++; j++; }
+    else if (lcs[i + 1][j] >= lcs[i][j + 1]) gone.push(x[i++]);
+    else came.push(y[j++]);
+  }
+  gone.push(...x.slice(i));
+  came.push(...y.slice(j));
+  const join = (words) => {
+    const ranges = [];
+    for (const w of words) {
+      if (ranges.length && ranges.at(-1)[1] === w.start) ranges.at(-1)[1] = w.end;
+      else ranges.push([w.start, w.end]);
+    }
+    return ranges;
+  };
+  return { gone: join(gone), came: join(came) };
+}
+
+const share = (ranges, text) => ranges.reduce((sum, [from, to]) => sum + to - from, 0) / Math.max(1, text.length);
+
+/**
+ * Mark the words a replacement changed: each "-" row of a block and the "+" row at the same
+ * position (as splitDiffRows pairs them) get `marks`, the [from, to) ranges of their text
+ * the other row lacks. A pair that is mostly different, or too long to compare, has none.
+ */
+export function markWords(rows) {
+  for (let i = 0; i < rows.length; ) {
+    if (rows[i].kind !== "-") { i++; continue; }
+    let j = i;
+    while (rows[j]?.kind === "-") j++;
+    let k = j;
+    while (rows[k]?.kind === "+") k++;
+    for (let n = 0; n < Math.min(j - i, k - j); n++) {
+      const old = rows[i + n];
+      const next = rows[j + n];
+      if (old.text.length > MARK_LINE || next.text.length > MARK_LINE) continue;
+      const found = changedRanges(wordsOf(old.text), wordsOf(next.text));
+      if (!found || (share(found.gone, old.text) > MARK_SHARE && share(found.came, next.text) > MARK_SHARE)) continue;
+      if (found.gone.length) old.marks = found.gone;
+      if (found.came.length) next.marks = found.came;
+    }
+    i = Math.max(j, k);
+  }
+  return rows;
+}
+
 /**
  * Align each replacement block by position, not textual similarity. Missing
  * counterparts become blank cells. Never pair across context or hunk boundaries.

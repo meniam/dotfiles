@@ -2,7 +2,7 @@
 import { appear, armed } from "./motion.js";
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { openOverlay, setShared, settings, shared, theme, window } from "herdr";
+import { openOverlay, setShared, settings, shared, spaces, theme, window } from "herdr";
 // The path whose right-click menu is open.
 export const MENU_FOR = "myazin-files.menu-for";
 import { isLight } from "../files/file-icons.js";
@@ -109,11 +109,18 @@ export const treeMethods = {
   },
 
   // match: the row's place among the filter's matches, which decides whether it shows open.
-  // The files open in a viewer, as "<machine>\0<path>": read once for all the rows of a frame,
-  // not once per row (set openNow before drawing them).
+  // The row of the file the shown Herdr tab has open in a viewer takes the fill; files open in
+  // other tabs don't. As "<machine>\0<path>", read once for all the rows of a frame, not once
+  // per row (set openNow before drawing them).
   openFiles() {
     const out = new Set();
-    for (const v of Object.values(viewerEntries())) if (v.file?.path) out.add(`${v.file.on ?? ""}\0${v.file.path}`);
+    const space = spaces().find((s) => s.active);
+    const tab = space?.tabs?.find((t) => t.active)?.id;
+    for (const v of Object.values(viewerEntries())) {
+      // A viewer whose tab isn't bound yet is one that opens just now, in the shown space.
+      const here = v.tab ? v.tab === tab : v.space === space?.id && Date.now() - (v.at ?? 0) < 1500;
+      if (here && v.file?.path) out.add(`${v.file.on ?? ""}\0${v.file.path}`);
+    }
     return out;
   },
 

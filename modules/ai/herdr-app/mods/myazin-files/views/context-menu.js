@@ -6,7 +6,7 @@ import { appear, arm } from "./motion.js";
 import { askGit, askTree, clipboardItem } from "../actions/fileops.js";
 import { nameOf } from "../files/ops.js";
 import { appIcons, editorId, foundEditors, foundMicro, ownFileManager } from "../actions/outside.js";
-import { isMarkdown } from "../files/model.js";
+import { isImage, isMarkdown } from "../files/model.js";
 import { openFolderLabel, revealLabel } from "../files/shell.js";
 import { agentName } from "../actions/agents.js";
 import { Button, Icon, TextField, TEXT, activeFill } from "./ui.js";
@@ -110,8 +110,9 @@ export const contextMenuMethods = {
     if (target.tree) return this.treeMenuItems(target);
     if (target.changes) return this.changesMenuItems(target);
     const local = !target.on;
-    // Typora and Micro are for markdown files only.
+    // Typora is for markdown files only; Micro, a terminal editor, takes any text file.
     const md = !target.dir && isMarkdown(target.path);
+    const text = !target.dir && !isImage(target.path);
     const editors = local ? foundEditors().filter((e) => !e.markdown || md) : [];
     const file = { path: target.path, root: target.root, on: target.on };
     const groups = [];
@@ -126,7 +127,7 @@ export const contextMenuMethods = {
         label: `Open in ${e.name}`,
         run: () => this.openInEditor(e, target.path),
       })),
-      ...(local && md && foundMicro() ? [{ id: "micro", icon: "code", label: "Open in Micro", run: () => this.openInMicro(target.path, this.menuSpace) }] : []),
+      ...(local && text && foundMicro() ? [{ id: "micro", icon: "code", label: "Open in Micro", run: () => this.openInMicro(target.path, this.menuSpace) }] : []),
       ...(local && !target.dir
         ? [{ id: "default", icon: "external-link", label: "Open in default app", run: () => this.openWithDefault(target.path) }]
         : []),

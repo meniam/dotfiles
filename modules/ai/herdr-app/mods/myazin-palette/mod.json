@@ -1,13 +1,14 @@
 {
   "$schema": "./mod.schema.json",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "place": "none",
-  "title": "Myazin's Search",
+  "title": "Myazin's Palette",
   "overlay": {
     "kind": "popup",
     "at": "top",
     "offset": 40,
     "width": 680,
-    "height": 0.8
+    "height": 0.8,
+    "frame": "none"
   }
 }

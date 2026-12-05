@@ -1,6 +1,6 @@
 {
   "$schema": "./mod.schema.json",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "place": "none",
   "title": "Myazin's Tabs",
   "overlay": {
@@ -11,8 +11,7 @@
   "settings": {
     "tabs": {
       "close_button": false,
-      "max_width": 150,
-      "show_icon": false
+      "max_width": 160
     },
     "buttons": {
       "changes": false
@@ -20,5 +19,53 @@
     "close": {
       "confirm": false
     }
-  }
+  },
+  "palette": [
+    {
+      "title": "Last tab",
+      "command": "myazin-tabs.last",
+      "group": "Tabs",
+      "words": "previous back recent"
+    },
+    {
+      "title": "All tabs",
+      "command": "myazin-tabs.list:all",
+      "group": "Tabs",
+      "words": "list every"
+    },
+    {
+      "title": "Move tab left",
+      "command": "myazin-tabs.move-left",
+      "group": "Tabs"
+    },
+    {
+      "title": "Move tab right",
+      "command": "myazin-tabs.move-right",
+      "group": "Tabs"
+    },
+    {
+      "title": "Show files",
+      "command": "myazin-tabs.focus:files",
+      "group": "Files",
+      "words": "tree explorer panel"
+    },
+    {
+      "title": "Filter files",
+      "command": "myazin-tabs.focus:files:search",
+      "group": "Files",
+      "words": "tree find search"
+    },
+    {
+      "title": "Show changes",
+      "command": "myazin-tabs.focus:files:changes",
+      "group": "Files",
+      "words": "git diff commit"
+    },
+    {
+      "title": "Open in editor",
+      "command": "myazin-tabs.editor",
+      "group": "Files",
+      "words": "edit"
+    }
+  ]
 }

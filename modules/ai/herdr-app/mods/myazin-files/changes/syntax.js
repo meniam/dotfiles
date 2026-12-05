@@ -34,7 +34,22 @@ const SH_KEYWORDS = words(
 );
 const LUA_KEYWORDS = words("and break do else elseif end for function goto if in local not or repeat return then until while");
 const HS_KEYWORDS = words("case class data deriving do else if import in infix instance let module newtype of then type where");
-// C, C++, Java, Kotlin, Swift, C#, PHP, Dart and Scala share most of theirs.
+const PHP_KEYWORDS = words(
+  "abstract and array as break callable case catch class clone const continue declare default do echo else " +
+    "elseif empty enddeclare endfor endforeach endif endswitch endwhile enum extends final finally fn for " +
+    "foreach function global goto if implements include include_once instanceof insteadof interface isset " +
+    "list match namespace new or parent print private protected public readonly require require_once return " +
+    "self static switch throw trait try unset use var while xor yield $this",
+);
+// The keywords that steer the flow (VS Code's keyword.control, purple) among each language's
+// own: the rest of its keywords are declarations and operators (blue). Only a word a language
+// lists as a keyword can be one of these, so `go` is control in Go and plain elsewhere.
+const CONTROL = words(
+  "assert await break case catch continue default defer do done elif elseif else elsif endfor endforeach " +
+    "endif endswitch endwhile ensure esac except fallthrough fi finally for foreach from go goto if import " +
+    "export pass raise rescue return select switch then throw throws try unless until when while with yield",
+);
+// C, C++, Java, Kotlin, Swift, C#, Dart and Scala share most of theirs.
 const C_KEYWORDS = words(
   "abstract async auto await break case catch char class const continue data default defer delete do double " +
     "else enum extends extension extern final float for friend fun func goto guard if implements import inline " +
@@ -58,7 +73,7 @@ const NONE = new Set();
 const C_LIKE = { line: "//", block: ["/*", "*/"] };
 const HASH = { line: "#" };
 // `regex`: a `/` where a value can start opens a regex literal, so `/\/*$/` opens no comment.
-const JS_LIKE = { ...C_LIKE, template: true, regex: true, keywords: JS_KEYWORDS };
+const JS_LIKE = { ...C_LIKE, template: true, regex: true, variables: true, keywords: JS_KEYWORDS };
 const SPECS = {
   js: JS_LIKE,
   ts: JS_LIKE,
@@ -71,15 +86,16 @@ const SPECS = {
   xml: { markup: true, markupComment: true, keywords: NONE },
   css: { block: ["/*", "*/"], keys: true, keywords: NONE },
   // Go's backtick strings are raw: a backslash in them is just a backslash.
-  go: { ...C_LIKE, template: true, rawTemplate: true, keywords: GO_KEYWORDS },
+  go: { ...C_LIKE, template: true, rawTemplate: true, variables: true, keywords: GO_KEYWORDS },
   rs: { ...C_LIKE, charQuotes: true, keywords: RS_KEYWORDS },
   c: { ...C_LIKE, charQuotes: true, keywords: C_KEYWORDS },
   // PHP, Dart and Groovy quote strings with ' as well as ", unlike C's single characters.
   cstr: { ...C_LIKE, keywords: C_KEYWORDS },
-  py: { ...HASH, triple: true, keywords: PY_KEYWORDS },
+  php: { ...C_LIKE, variables: true, arrows: true, phpTags: true, keywords: PHP_KEYWORDS },
+  py: { ...HASH, triple: true, variables: true, keywords: PY_KEYWORDS },
   rb: { ...HASH, keywords: RB_KEYWORDS },
   // In shell a # starts a comment only at the start of a word, so `${#arr[@]}` and `$#` aren't.
-  sh: { ...HASH, wordComment: true, keywords: SH_KEYWORDS },
+  sh: { ...HASH, wordComment: true, shellVars: true, keywords: SH_KEYWORDS },
   hash: { ...HASH, keywords: NONE },
   dockerfile: { ...HASH, keywords: DOCKER_KEYWORDS },
   makefile: { ...HASH, keywords: MAKE_KEYWORDS },
@@ -91,8 +107,9 @@ const SPECS = {
   hs: { line: "--", keywords: HS_KEYWORDS },
   json: { keys: true, data: true },
   jsonc: { ...C_LIKE, keys: true, keywords: NONE },
-  yaml: { ...HASH, keys: true, data: true },
-  toml: { ...HASH, keys: true, data: true },
+  // YAML and TOML keys are blue like VS Code's, JSON's and an env file's light blue.
+  yaml: { ...HASH, keys: true, keyKind: "tag", data: true },
+  toml: { ...HASH, keys: true, keyKind: "tag", data: true },
   // An env file: `# notes`, `KEY=value` (or `export KEY=value`), values left as written.
   env: { ...HASH, envKeys: true, data: true },
   md: { markdown: true },
@@ -102,7 +119,7 @@ const ALIASES = {
   mjs: "js", cjs: "js", mts: "ts", cts: "ts", htm: "html", svg: "xml", plist: "xml",
   scss: "jsonc", less: "jsonc", yml: "yaml", markdown: "md", log: "txt", csv: "txt",
   h: "c", cc: "c", cpp: "c", cxx: "c", hh: "c", hpp: "c", hxx: "c", m: "c", mm: "c", java: "c",
-  kt: "c", kts: "c", swift: "c", cs: "c", php: "cstr", dart: "cstr", scala: "c", groovy: "cstr", gradle: "cstr",
+  kt: "c", kts: "c", swift: "c", cs: "c", dart: "cstr", scala: "c", groovy: "cstr", gradle: "cstr",
   bash: "sh", zsh: "sh", fish: "sh", bashrc: "sh", zshrc: "sh", zshenv: "sh", zprofile: "sh", profile: "sh",
   nix: "hash", r: "hash", pl: "hash", ex: "hash", exs: "hash", tf: "hash", conf: "hash", gitignore: "hash",
   dockerignore: "hash", ini: "toml", editorconfig: "toml", npmrc: "toml", mk: "makefile", elm: "hs",
@@ -144,6 +161,8 @@ const NUMBER = /0[xXbBoO][\da-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?/y
 const WORD = /[A-Za-z_$][\w$]*/y;
 const ATTRIBUTE = /[@:#.]?[A-Za-z_][\w.:-]*(?=\s*=|\s|\/?>|$)/y;
 const TAG = /<\/?[A-Za-z][\w.:-]*/y;
+const SHELL_VARIABLE = /\$(?:\{[^}\n]*\}|[A-Za-z_]\w*|[0-9@#?$!*-])/y;
+const PHP_TAG = /<\?(?:php\b|=)|\?>/y;
 const DECORATOR = /@[A-Za-z_][\w.]*/y;
 const REGEX_AFTER = new Set("return typeof case do else in of new delete void throw yield await".split(" "));
 const DEFINES = new Set(["def", "fn", "fun", "func", "function"]);
@@ -174,20 +193,25 @@ export function fenceLanguage(word) {
   return FENCE_NAMES[name] ?? (name || "txt");
 }
 
-// The colour of each kind of run, from the theme, close to One Dark's choices.
+// The colour of each kind of run: VS Code's Dark+ on a dark theme, Light+ on a light one, as
+// concrete colours, since the terminal palette of the theme (ansi1…6) reads as a terminal's.
+// Kinds: keyword (declarations, operators) and control (flow), literal (true, null), constant
+// (UPPER_CASE), variable and property, function, type, tag and attribute, string and regex,
+// number, comment. `escape` is an escape inside a string, where the editor tells one.
+const DARK_SYNTAX = {
+  keyword: "#569cd6", control: "#c586c0", literal: "#569cd6", constant: "#4fc1ff", variable: "#9cdcfe",
+  property: "#9cdcfe", function: "#dcdcaa", type: "#4ec9b0", tag: "#569cd6", attribute: "#9cdcfe",
+  string: "#ce9178", regex: "#d16969", escape: "#d7ba7d", number: "#b5cea8", comment: "#6a9955",
+};
+const LIGHT_SYNTAX = {
+  keyword: "#0000ff", control: "#af00db", literal: "#0000ff", constant: "#0070c1", variable: "#001080",
+  property: "#001080", function: "#795e26", type: "#267f99", tag: "#800000", attribute: "#e50000",
+  string: "#a31515", regex: "#811f3f", escape: "#ee0000", number: "#098658", comment: "#008000",
+};
 export function syntaxColors(t) {
-  return {
-    keyword: t.ansi5,
-    string: t.ansi2,
-    comment: t.dim,
-    number: t.ansi1,
-    constant: t.ansi6,
-    function: t.ansi4,
-    type: t.ansi3,
-    tag: t.ansi1,
-    attribute: t.ansi3,
-    property: t.ansi1,
-  };
+  const hex = /^#([0-9a-f]{6})/i.exec(t.background ?? "")?.[1] ?? "000000";
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return { ...(0.299 * r + 0.587 * g + 0.114 * b > 128 ? LIGHT_SYNTAX : DARK_SYNTAX) };
 }
 
 // A language it doesn't know is left plain: guessing it as code coloured prose.
@@ -301,7 +325,7 @@ class Lexer {
     const match = pattern.exec(this.line);
     if (!match) return;
     this.at = match[1].length;
-    this.emit(this.at + match[2].length, "property");
+    this.emit(this.at + match[2].length, this.spec.keyKind ?? "property");
   }
 
   // Inside a tag, `{ … }` is code (a JSX or Svelte expression), so its `=>` doesn't close the tag.
@@ -358,7 +382,7 @@ class Lexer {
     if (spec.regex && char === "/") {
       const end = this.regexEnd();
       if (end > 0) {
-        this.emit(end, "string");
+        this.emit(end, "regex");
         return true;
       }
     }
@@ -389,6 +413,20 @@ class Lexer {
       if (tag) {
         this.emit(at + tag.length, "tag");
         this.inTag = true;
+        return true;
+      }
+    }
+    if (spec.phpTags && (char === "<" || char === "?")) {
+      const tag = this.sticky(PHP_TAG);
+      if (tag) {
+        this.emit(at + tag.length, "tag");
+        return true;
+      }
+    }
+    if (char === "$" && spec.shellVars) {
+      const variable = this.sticky(SHELL_VARIABLE);
+      if (variable) {
+        this.emit(at + variable.length, "variable");
         return true;
       }
     }
@@ -439,7 +477,7 @@ class Lexer {
     const end = closes(this.line, this.at + 1, quote);
     if (end < 0) return false;
     const key = this.spec.keys && /^\s*:/.test(this.line.slice(end));
-    this.emit(end, key ? "property" : "string");
+    this.emit(end, key ? this.spec.keyKind ?? "property" : "string");
     return true;
   }
 
@@ -457,16 +495,19 @@ class Lexer {
   wordKind(word, at) {
     const { line, spec } = this;
     if (spec.anyCase) return SQL_KEYWORDS.has(word.toLowerCase()) ? "keyword" : null;
-    if (spec.data) return CONSTANTS.has(word) ? "constant" : null;
+    if (spec.data) return CONSTANTS.has(word) ? "literal" : null;
     const named = this.lastWord && DEFINES.has(this.lastWord.word);
     if (named && /^\s+$/.test(line.slice(this.lastWord.end, at))) return "function";
     const after = line.slice(at + word.length);
-    const member = line[at - 1] === "." && line[at - 2] !== ".";
-    if (!member && spec.keywords?.has(word)) return "keyword";
-    if (CONSTANTS.has(word)) return "constant";
+    // A name after a dot, or in PHP after -> or ::.
+    const member = (line[at - 1] === "." && line[at - 2] !== ".") || (spec.arrows && /(?:->|::)$/.test(line.slice(0, at)));
+    if (!member && spec.keywords?.has(word)) return CONTROL.has(word) ? "control" : "keyword";
+    if (CONSTANTS.has(word)) return "literal";
     if (/^\s*(?:\?\.)?\(/.test(after)) return member || !/^[A-Z]/.test(word) ? "function" : "type";
     if (TYPES.has(word) || /^[A-Z][A-Za-z\d]*[a-z][A-Za-z\d]*$/.test(word)) return "type";
     if (word.length > 1 && /^[A-Z][A-Z\d_]*$/.test(word)) return "constant";
+    // Where a language colours its names (VS Code's light blue), a name after a dot is a property.
+    if (spec.variables) return member ? "property" : "variable";
     return null;
   }
 }

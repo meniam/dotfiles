@@ -1,6 +1,6 @@
 // exclude.js: the "Exclude folders" dialog. The search popup opens this mod again as a dialog
 // with props { view: "exclude", root, on }; these methods run that copy. Every change is saved
-// at once to data/myazin-search/projects.json, beside the mod rather than in its folder: a
+// at once to data/myazin-palette/projects.json, beside the mod rather than in its folder: a
 // write into the mod's own folder would reload it and close the dialog.
 import { activeFill, fieldBorder, fieldLine } from "./field.js";
 import { div, image } from "gpui-kit";
@@ -9,7 +9,7 @@ import { appHome, closeOverlay, exec, props, readTextFile, writeTextFile } from 
 import { fileIcon, isLight } from "./file-icons.js";
 import { folderRows, grouped, parseFolders, projectExclude, storeWith, toggle } from "./folders.js";
 
-export const PROJECTS_DIR = "data/myazin-search";
+export const PROJECTS_DIR = "data/myazin-palette";
 export const PROJECTS = `${PROJECTS_DIR}/projects.json`;
 
 // Every folder of the repository with how many files lie under it, as "count<TAB>path" lines.
@@ -118,7 +118,7 @@ export const excludeMethods = {
     const picture = fileIcon(this.fileIcons, r.path, { dir: true, open: r.open, light });
     const out = r.state !== "off";
     return h_flex()
-      .id(`ms-ex-${i}`)
+      .id(`mp-ex-${i}`)
       .mx(6)
       .px(10)
       .gap(8)
@@ -157,7 +157,7 @@ export const excludeMethods = {
     const n = this.ex.list.length;
     const say = !this.ex.tree ? "Counting files in each folder…" : this.ex.problem ?? (this.ex.filter ? `No folder matches "${this.ex.filter}".` : "No folders here.");
     return v_flex()
-      .id("myazin-search-exclude")
+      .id("myazin-palette-exclude")
       .track_focus(this.handle)
       .w_full()
       .min_h(0)

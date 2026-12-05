@@ -3,12 +3,40 @@ import { diffTabIn } from "../tabs.js";
 import { div } from "gpui-kit";
 import { h_flex, Scrollbar, v_virtual_list } from "gpui-base";
 import { spaces, panes, readTextFile, theme, shared, setShared, run, layout } from "herdr";
-import { COMMIT_SCOPES, diffRows, splitDiffRows, conflictRows } from "../git/model.js";
+import { COMMIT_SCOPES, diffRows, markWords, splitDiffRows, conflictRows } from "../git/model.js";
 import { WHOLE_FILE_LINES, languageOf, syntaxColors, tokenizeLine } from "../syntax.js";
 import { TEXT, SIZE, codeFont, codeSize, FileIcon, Panel, PaneBar, DiffStat, Message, TextButton } from "./ui.js";
-import { Loading } from "../../views/ui.js";
+import { Loading, GIT_COLORS, fieldBorder } from "../../views/ui.js";
 import { fileIcon, isLight } from "../file-icons.js";
 import { panelRun } from "../../actions/open.js";
+
+// `runs` ({ text, kind }) cut at the edges of `marks` ([from, to) character ranges), each
+// piece flagged `marked` when it lies inside one.
+function cutRuns(runs, marks) {
+  const pieces = [];
+  let at = 0;
+  for (const run of runs) {
+    const end = at + run.text.length;
+    let from = at;
+    for (const [mFrom, mTo] of marks) {
+      if (mTo <= from || mFrom >= end) continue;
+      if (mFrom > from) pieces.push({ ...run, text: run.text.slice(from - at, mFrom - at), marked: false });
+      const to = Math.min(mTo, end);
+      pieces.push({ ...run, text: run.text.slice(Math.max(mFrom, from) - at, to - at), marked: true });
+      from = to;
+    }
+    if (from < end) pieces.push({ ...run, text: run.text.slice(from - at), marked: false });
+    at = end;
+  }
+  return pieces;
+}
+
+// Added and removed rows on a dark theme: row fill, text colour (sign, line number), changed
+// words. Read off Claude Code's diff in a terminal, the look this follows.
+const DARK_DIFF = {
+  "+": { color: "#58d858", background: "#022800", word: "#044700" },
+  "-": { color: "#ec6363", background: "#3c0000", word: "#690000" },
+};
 
 const TAB_OPEN_TIMEOUT_MS = 1500;
 const NO_PATCH = "No text diff: GitHub leaves out binary and very large files.";
@@ -313,7 +341,7 @@ export const diffMethods = {
     const visible = lines
       .slice(0, maxLines)
       .map((line) => (line.length > maxLength ? `${line.slice(0, maxLength)}…` : line));
-    this.rows = diffRows(visible);
+    this.rows = markWords(diffRows(visible));
     this.pairedRows = splitDiffRows(this.rows);
     this.width = scrollWidth(visible.map((line) => line.length));
   },
@@ -473,9 +501,17 @@ export const diffMethods = {
   // The text colour and background of a row, by what kind of line it is.
   rowLook(kind) {
     const t = theme();
-    const tinted = (color) => ({ color, background: `${color}26` });
-    if (kind === "+" || kind === "incoming") return tinted(t.ansi2);
-    if (kind === "-") return tinted(t.ansi1);
+    const tinted = (color, alpha = "26") => ({ color, background: `${color}${alpha}` });
+    // Added and removed: a saturated fill, the same colour for the sign and the line number,
+    // and a brighter one under the words that changed (row.marks, markWords in git/model.js).
+    // On a dark theme the fills are solid, since the theme's colours at a low alpha went
+    // brown and dull on the panel's background; a light theme tints the Git colours instead.
+    if (kind === "+" || kind === "-") {
+      if (!isLight(t.background)) return DARK_DIFF[kind];
+      const base = kind === "+" ? GIT_COLORS.added : GIT_COLORS.deleted;
+      return { color: base, background: `${base}33`, word: `${base}66` };
+    }
+    if (kind === "incoming") return tinted(t.ansi2);
     if (kind === "yours") return tinted(t.accent);
     if (kind === "base") return { color: t.dim, background: null };
     if (kind === "marker") return { color: t.foreground, background: t.raised };
@@ -485,14 +521,14 @@ export const diffMethods = {
   inlineRow(row) {
     const t = theme();
     if (row.kind === "@")
-      return div().h(rowHeight()).px(12).w_full().bg(t.raised).text_color(t.accent).child(row.text);
+      return div().h(rowHeight()).px(12).w_full().bg(t.raised).text_color(fieldBorder(t, true)).child(row.text);
     const { color, background } = this.rowLook(row.kind);
     const gutter = (value) =>
       div()
         .w(codeSize() * 3.5)
         .flex_none()
         .text_right()
-        .text_color(t.dim)
+        .text_color(row.kind === "+" || row.kind === "-" ? color : t.dim)
         .child(value === undefined ? "" : String(value));
     const sign = row.kind === "+" || row.kind === "-" ? row.kind : "";
     return h_flex()
@@ -592,15 +628,19 @@ export const diffMethods = {
   // the sign already say it was added or removed.
   codeText(row, color) {
     const runs = row ? this.runsOf(row) : null;
-    if (!runs) return div().text_color(color).child(row?.text || " ");
+    const marks = row?.marks;
+    if (!runs && !marks) return div().text_color(color).child(row?.text || " ");
     const t = theme();
     const colors = syntaxColors(t);
+    const word = marks ? this.rowLook(row.kind).word : null;
+    const pieces = marks ? cutRuns(runs ?? [{ text: row.text ?? "", kind: null }], marks) : runs;
     return h_flex().children(
-      runs.map((run) =>
+      pieces.map((run) =>
         div()
           .flex_none()
           .whitespace_nowrap()
-          .text_color(colors[run.kind] ?? t.foreground)
+          .text_color(runs ? colors[run.kind] ?? t.foreground : color)
+          .when(Boolean(run.marked && word), (el) => el.bg(word))
           .child(run.text || " "),
       ),
     );
@@ -614,7 +654,7 @@ export const diffMethods = {
         .px(12)
         .w_full()
         .bg(t.raised)
-        .text_color(row.kind === "@" ? t.accent : t.dim)
+        .text_color(row.kind === "@" ? fieldBorder(t, true) : t.dim)
         .truncate()
         .child(row.text);
     const side = (entry, line, right) => {
@@ -635,7 +675,7 @@ export const diffMethods = {
             .w(codeSize() * 3.5)
             .flex_none()
             .text_right()
-            .text_color(t.dim)
+            .text_color(sign ? color : t.dim)
             .child(entry ? String(line ?? "") : ""),
         )
         .child(div().w(codeSize()).flex_none().text_color(color).child(sign))

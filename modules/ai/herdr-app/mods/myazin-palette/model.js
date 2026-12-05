@@ -1,4 +1,4 @@
-// model.js: what Myazin's Search lists for what's typed. No Herdr calls here, so the tests run
+// model.js: what Myazin's Palette lists for what's typed. No Herdr calls here, so the tests run
 // it as it is. main.js passes in the live data (spaces, agents, commands, files) and draws
 // the rows this returns.
 
@@ -115,12 +115,30 @@ export function tabRows({ spaces, agents, teamOf = () => 0, asks = {}, last = nu
         here: space.active && tab.active,
         last: tab.id === last,
         agent: (asking ?? mine[0])?.address ?? null,
+        // For the row as the sidebar draws an agent: its program's icon, then the space.
+        program: (asking ?? mine[0])?.program ?? null,
+        space: space.name,
         order: [urgency(tab.status), space.index, tab.index],
       };
     }),
   );
   tabs.sort((a, b) => a.order[0] - b.order[0] || a.order[1] - b.order[1] || a.order[2] - b.order[2]);
   return q ? rank(tabs, q) : tabs;
+}
+
+// Every open tab with nothing typed, under its space as the sidebar orders them: a heading with
+// the space's letter on its color, then its tabs in their order, each with what runs in it on
+// the right. A tab whose agent waits says what it asks after its name.
+export function spaceGroups(data) {
+  const tabs = tabRows(data, "");
+  return [...data.spaces].sort((a, b) => a.index - b.index).flatMap((space) => {
+    const ids = new Set(space.tabs.map((t) => t.id));
+    const mine = tabs.filter((r) => ids.has(r.id)).sort((a, b) => a.order[2] - b.order[2]);
+    if (!mine.length) return [];
+    // The heading is a row too: Enter or a click goes to the space.
+    const head = { kind: "space", group: true, heading: true, id: space.id, title: space.name, words: "", branch: space.branch ?? "", machine: machineOf(space), status: space.status, here: space.active };
+    return [head, ...mine.map((r) => ({ ...r, grouped: true, detail: r.ask ? "" : r.sub, sub: r.ask ? r.sub : "" }))];
+  });
 }
 
 // Agents, the ones waiting for you first, each with its state spelled out.
@@ -143,6 +161,7 @@ export function agentRows({ agents, spaces = [], asks = {} }, q) {
         since: tabs.get(a.tab)?.changed_at ?? null,
         here: a.focused,
         agent: a.address,
+        program: a.program ?? null,
       };
     });
   return rank(items, q);
@@ -155,7 +174,10 @@ export function spaceRows({ spaces, machines = [] }, q) {
     id: s.id,
     title: s.name,
     words: [machineOf(s), s.branch, s.folder].filter(Boolean).join(" "),
-    detail: [s.branch, machineOf(s)].filter(Boolean).join(" · "),
+    // Drawn as the sidebar draws a space (main.js): its letter on its color, the branch beside it.
+    group: true,
+    branch: s.branch ?? "",
+    machine: machineOf(s),
     status: s.status,
     here: s.active,
   }));
@@ -174,10 +196,12 @@ export function spaceRows({ spaces, machines = [] }, q) {
 const POINTED = new Set([
   "space.move", "tab.move", "space.select", "tab.select", "pane.focus", "terminal.keep",
   "terminal.park", "terminal.kill", "terminal.show", "terminal.peek", "terminal.pin",
-  "terminal.right_click", "terminal.scroll", "agent.focus", "layout.set", "layout.toggle",
-  "layout.show", "layout.hide", "layout.resize", "layout.select", "overlay.close",
+  "terminal.right_click", "terminal.scroll", "agent.focus", "layout.set", "layout.select",
+  "layout.resize", "overlay.close",
   "tab.settle", "tab.unsettle", "app.theme", "app.settings", "mod.open", "app.feedback",
 ]);
+// Commands whose required value a person can type: the search box asks for it (main.js).
+const ASKED = new Set(["pane.split", "pane.go", "pane.resize", "agent.select", "layout.toggle", "layout.show", "layout.hide"]);
 const SETTINGS = ["look", "machines", "alerts", "updates", "privacy"];
 
 function titleOf(name) {
@@ -191,12 +215,17 @@ function bindingOf(name, args) {
   return v === undefined ? name : `${name}:${v}`;
 }
 
-export function commandEntries({ commands, layouts = [], themes = [], keys = [], mac = false, modSettings = false }) {
+// `extra`: entries from mods' mod.json `palette` lists and palette.json, as Herdr's palette takes
+// them: { title, command, args?, words?, group? }. One runs an app command or `<mod>.<command>`
+// of a mod in `mods`; anything else is left out.
+export function commandEntries({ commands, layouts = [], themes = [], keys = [], mac = false, extra = [], mods = [] }) {
   const known = new Set(commands.map((c) => c.name));
   const list = [];
-  const add = (name, args, title, words = "") => known.has(name) && list.push({ name, args, title, words });
+  const add = (name, args, title, words = "", more = {}) => known.has(name) && list.push({ name, args, title, words, ...more });
   for (const c of commands) {
-    if (POINTED.has(c.name) || (mac && c.name.startsWith("window."))) continue;
+    // An ellipsis, as menus mark an item that asks before it acts.
+    if (ASKED.has(c.name)) add(c.name, {}, `${titleOf(c.name)}…`, `${c.name} ${c.about}`, { spec: c.args, about: c.about });
+    if (ASKED.has(c.name) || POINTED.has(c.name) || (mac && c.name.startsWith("window."))) continue;
     if (c.args.some((a) => a.required && a.name !== "name")) continue;
     add(c.name, {}, titleOf(c.name), `${c.name} ${c.about}`);
   }
@@ -204,11 +233,38 @@ export function commandEntries({ commands, layouts = [], themes = [], keys = [],
   for (const t of themes) add("app.theme", { name: t }, `Theme: ${t}`, "colors look");
   add("app.settings", {}, "Settings", "preferences options config");
   for (const s of SETTINGS) add("app.settings", { section: s }, `Settings: ${s}`, "preferences options config");
-  if (modSettings) add("mod.open", { name: "myazin-settings" }, "Mod settings", "myazin settings preferences options");
+  const ours = new Set(mods);
+  for (const e of extra) {
+    if (typeof e?.title !== "string" || typeof e?.command !== "string") continue;
+    if (!known.has(e.command) && !ours.has(e.command.split(".")[0])) continue;
+    const args = e.args && typeof e.args === "object" ? e.args : {};
+    const group = typeof e.group === "string" ? e.group : "";
+    list.push({ name: e.command, args, title: e.title, words: `${e.command} ${group} ${typeof e.words === "string" ? e.words : ""}`, detail: group });
+  }
   return list.map((e) => {
-    const bound = keys.find((k) => k.section === "global" && k.action === bindingOf(e.name, e.args));
+    // A command that asks has no key: keys.json binds it with its value.
+    const bound = !e.spec && keys.find((k) => k.section === "global" && k.action === bindingOf(e.name, e.args));
     return { kind: "command", id: `${e.name}:${JSON.stringify(e.args)}`, ...e, key: bound?.keys ?? null };
   });
+}
+
+// What's typed for a command that asks: one value fills its first required argument; a whole
+// number or a decimal is a number, true and false booleans; text from { on is a JSON object.
+// Returns { args } or { error }.
+export function askedArgs(spec, text) {
+  const v = text.trim();
+  if (v.startsWith("{")) {
+    try {
+      const args = JSON.parse(v);
+      return args && typeof args === "object" && !Array.isArray(args) ? { args } : { error: "Type a JSON object, such as {\"direction\": \"right\"}." };
+    } catch (e) {
+      return { error: `Not JSON: ${e.message}` };
+    }
+  }
+  if (!v) return { error: "Type a value first." };
+  const first = spec.find((a) => a.required) ?? spec[0];
+  const value = /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v === "true" ? true : v === "false" ? false : v;
+  return { args: { [first.name]: value } };
 }
 
 export function commandRows(entries, recent, q) {
@@ -343,7 +399,7 @@ export function search(data, text) {
   if (kind === "output") return outputRows(data, q);
   if (kind === "prs") return prRows(data.prs);
   if (kind === "issues") return issueRows(data.issues);
-  if (!q) return [...tabRows(data, ""), newTab, ...spaceRows({ spaces: [], machines: data.machines }, "")];
+  if (!q) return [...spaceGroups(data), { kind: "head", id: "new", title: "New" }, newTab, ...spaceRows({ spaces: [], machines: data.machines }, "")];
   const some = (kind, all) => section(kind, all.slice(0, EACH), all.length);
   // Sections go by their best row, so a file named as typed comes above commands that only
   // matched their description. Ties keep this order; files still being read go last.

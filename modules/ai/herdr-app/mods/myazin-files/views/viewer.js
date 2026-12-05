@@ -229,18 +229,11 @@ export const viewerMethods = {
       value,
       font_family: codeFont(),
       font_size: codeSize(),
-      syntax: {
-        keyword: t.ansi5,
-        string: t.ansi2,
-        comment: t.dim,
-        function: t.ansi4,
-        type: t.ansi3,
-        number: t.ansi1,
-        constant: t.ansi6,
-        boolean: t.ansi6,
-        operator: t.ansi6,
-        "string.escape": t.ansi6,
-      },
+      // The native editor has no separate flow keywords: its keyword is the blue one.
+      syntax: (({ keyword, string, comment, function: fn, type, number, constant, literal, variable, escape }) => ({
+        keyword, string, comment, function: fn, type, number, constant, variable, boolean: literal,
+        operator: t.foreground, punctuation: t.foreground, "string.escape": escape,
+      }))(syntaxColors(t)),
     });
   },
 
@@ -1058,9 +1051,10 @@ export const viewerMethods = {
   viewerActions() {
     const file = this.file;
     const preview = this.viewerEntry()?.preview;
-    // Typora and Micro are for markdown only.
+    // Typora is for markdown only; Micro, a terminal editor, takes any text file.
     const md = Boolean(file && isMarkdown(file.path));
-    const editors = file?.on ? [] : [...foundEditors().filter((e) => !e.markdown || md), ...(md && foundMicro() ? [{ name: "Micro", micro: true }] : [])];
+    const text = Boolean(file) && !isImage(file.path);
+    const editors = file?.on ? [] : [...foundEditors().filter((e) => !e.markdown || md), ...(text && foundMicro() ? [{ name: "Micro", micro: true }] : [])];
     const markdown = Boolean(file && isMarkdown(file.path)) && (!this.ed || this.edReadOnly);
     const previewing = this.showsPreview();
     const view = this.markdownView();

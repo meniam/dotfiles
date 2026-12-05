@@ -29,7 +29,7 @@ import { DEFAULT_SETTINGS } from "./defaults.js";
 import { followFileIcons } from "./files/file-icons.js";
 import { readMethods } from "./files/reads.js";
 import { pickCleanupListing } from "./files/shell.js";
-import { openMethods } from "./actions/open.js";
+import { OPENED, openMethods } from "./actions/open.js";
 import { outsideMethods } from "./actions/outside.js";
 import { agentMethods } from "./actions/agents.js";
 import { menuMethods } from "./actions/menus.js";
@@ -432,14 +432,27 @@ class BetterFiles extends View {
     if (this.partTab === undefined) this.partTab = tab;
     if (tab !== this.partTab) {
       this.partTab = tab;
+      // The tree's filled row is the shown tab's file (views/tree.js openFiles).
+      cx.notify();
+      // A tab this panel just opened or selected (a file's viewer, a diff: panelRun in
+      // actions/open.js) keeps the half and the Git tab the click was made in, whatever that
+      // tab remembered; myazin-tabs does the same for whether the panel is open.
+      if (Date.now() - (Number(shared(OPENED)) || 0) < 2000) {
+        this.rememberPart(tab, all);
+        return;
+      }
       const want = saved?.part === "git" ? "git" : "files";
       if (want === "git" && saved.git && saved.git !== this.git.tab) this.git.command(saved.git, cx);
       this.showPart(want, cx);
       return;
     }
-    const now = { part: this.part, git: this.git.tab };
-    if (saved?.part === now.part && saved?.git === now.git) return;
-    this.partByTab[tab] = now;
+    if (saved?.part === this.part && saved?.git === this.git.tab) return;
+    this.rememberPart(tab, all);
+  }
+
+  // The shown half and Git tab become `tab`'s own.
+  rememberPart(tab, all) {
+    this.partByTab[tab] = { part: this.part, git: this.git.tab };
     // Closed local tabs are forgotten; a remote one (machine/ id) may only be offline.
     const open = new Set(all.flatMap((s) => (s.tabs ?? []).map((t) => t.id)));
     for (const id of Object.keys(this.partByTab)) if (!open.has(id) && !id.includes("/")) delete this.partByTab[id];

@@ -1,10 +1,12 @@
-// Myazin's Search: one popup that finds anything. With nothing typed, every open tab on every
-// machine, the ones that need you first, opened on the tab you were in before. A leading @
+// Myazin's Palette: one popup that finds anything. With nothing typed, every open tab on every
+// machine, under its space, opened on the tab you are in. A leading @
 // narrows it to agents, > to Herdr's commands, / to files in this space, ~ to spaces, ? to
 // what agents printed, # to pull requests, $ to Linear and GitHub issues. Enter goes there or runs it;
 // Shift+Enter peeks at an agent; Cmd+Enter hands an agent a message, or a file; Tab shows all
 // of a section. Esc goes back, then closes.
+import * as fs from "fs/promises";
 import { activeFill, fieldBorder, fieldLine } from "./field.js";
+import { footerKey } from "./keys.js";
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import {
@@ -14,7 +16,7 @@ import {
 import { excludeMethods, readProjectExclude } from "./exclude.js";
 import { loadSettings } from "./settings.js";
 import { fileIcon, followFileIcons, isLight } from "./file-icons.js";
-import { ago, askOf, commandEntries, drill, FILES_EACH, FILES_SHOWN, githubRepo, message, parse, PREFIXES, previous, reveal, search, visit } from "./model.js";
+import { ago, askedArgs, askOf, commandEntries, drill, FILES_EACH, FILES_SHOWN, githubRepo, message, parse, PREFIXES, previous, reveal, search, visit } from "./model.js";
 
 // `key` is bound in keys.json by Myazin's Settings when it changes; the popup never reads it.
 // files.exclude: a folder name drops that folder at any depth; a path with / drops it from the
@@ -43,16 +45,18 @@ function excluded(path, names, roots) {
   }
   return false;
 }
-const RECENT = "myazin-search.recent";
+const RECENT = "myazin-palette.recent";
 const VIEWERS = "myazin-files.viewers";
 // Tabs you were in, newest first.
-// shortcut: only tabs you were in when Myazin's Search opened, or picked in it; Herdr keeps no history.
-const VISITS = "myazin-search.visits";
+// shortcut: only tabs you were in when Myazin's Palette opened, or picked in it; Herdr keeps no history.
+const VISITS = "myazin-palette.visits";
 // History lines read above each agent's screen for ? searches.
 const OUTPUT_LINES = 2000;
 // # asks GitHub and Linear once typing pauses this long.
 const WORK_PAUSE_MS = 400;
 const SHOWN = 10;
+// Two Backspaces in an empty box within this long leave the mode.
+const BACK_TWICE_MS = 600;
 // Lists the repository's files into a file on its machine for fzf, and prints that file and how
 // many lines it has. $1: the repository's root, $2: most files, $3: files.exclude joined by
 // commas (a name is a folder at any depth; /a/b, with its leading slash, a folder from the root).
@@ -62,7 +66,7 @@ const SHOWN = 10;
 // they are. shortcut: a name with a newline in it breaks into two lines.
 const FZF_PATH = 'PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.fzf/bin:$HOME/.local/bin"';
 const LIST_FILES = `${FZF_PATH}; command -v fzf >/dev/null || exit 1
-f="\${TMPDIR:-/tmp}/myazin-search-$(id -u)-$(printf %s "$1" | cksum | cut -d' ' -f1).txt"
+f="\${TMPDIR:-/tmp}/myazin-palette-$(id -u)-$(printf %s "$1" | cksum | cut -d' ' -f1).txt"
 git -C "$1" -c core.quotePath=false ls-files -z --cached --others --exclude-standard > "$f.$$.z" || { rm -f "$f.$$.z"; exit 2; }
 tr '\\0' '\\n' < "$f.$$.z" > "$f.$$.all" &&
 awk -v ex="$3" -v max="$2" 'BEGIN { n = split(ex, e, ","); for (i = 1; i <= n; i++) if (e[i] != "") { if (substr(e[i], 1, 1) == "/") root[substr(e[i], 2)] = 1; else name[e[i]] = 1 } }
@@ -81,11 +85,19 @@ fzf --filter "$1" --scheme=path < "$2" > "$t"; s=$?
 awk -v n="$3" 'NR<=n{print} END{print NR}' "$t"; s=$?; rm -f "$t"; exit $s`;
 const ROW_H = 32;
 const HEAD_H = 26;
+// A space's heading over its tabs: its letter on its color, as in the sidebar.
+const SPACE_H = 32;
+const heightOf = (r) => (r.group ? SPACE_H : r.kind === "head" ? HEAD_H : ROW_H);
+// The space colors as myazin-menu stores them in shared "space.colors" (myazin-sidebar folders.js).
+const AVATAR_COLORS = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
+const colorFill = (color, t) => (!color ? t.dim : color.startsWith("#") ? color : AVATAR_COLORS[color] ?? t[color] ?? t.dim);
 // The icon column: a file icon's size, and the width of every row's first column.
 const ICON = 16;
 const LIST_H = SHOWN * ROW_H;
 // The chips under the search box, one per prefix.
-const CHIPS = Object.entries(PREFIXES).map(([p, kind]) => [p, kind === "prs" ? "PRs" : kind]);
+const CHIPS = Object.entries(PREFIXES).map(([p, kind]) => [p, kind === "prs" ? "PRs" : kind[0].toUpperCase() + kind.slice(1)]);
+// Each chip's prefix, the character that types its mode, drawn as an icon.
+const CHIP_ICONS = { "!": "bang", "@": "at", ">": "gt", "/": "slash", "~": "tilde", "?": "question", "#": "hash", "$": "dollar" };
 
 // The theme plus colours of its own. Lavender frames the search box and the chosen chip: the
 // theme's accent comes from its ansi blue, too dark to read on a dark background. Typed letters
@@ -100,9 +112,39 @@ const colors = () => {
   return { ...t, lavender: fieldBorder(t, true), path: light ? "#59636e" : "#7d8590" };
 };
 
+// A command's icon: by the group a mod's entry names, else by what the command acts on.
+const GROUP_ICONS = { Tabs: "tab", Files: "folder", Agent: "agent", Sentry: "bug", Settings: "settings" };
+const NOUN_ICONS = { tab: "tab", pane: "pane", space: "layers", agent: "agent", terminal: "terminal", layout: "layout", window: "monitor", app: "monitor" };
+const commandIcon = (r) => {
+  const name = r.name === "app.theme" ? "theme" : r.name === "app.settings" ? "settings"
+    : GROUP_ICONS[r.detail] ?? NOUN_ICONS[r.name.split(".")[0]] ?? "command";
+  return `mods/myazin-palette/icons/cmd-${name}.svg`;
+};
+
+// The popup's fill: the layout's own canvas color (the theme's background), not Herdr's grey
+// popover, at 98%, so the window shows a little through it. A layout may store these with
+// alpha ("#14191ed9"); the hue is what counts here.
+const hue = (color) => (/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(color ?? "") ? color.slice(0, 7) : null);
+// Lifted a little in lightness, keeping the theme's hue and saturation (mixing in white
+// greys a dark blue toward brown), so the popup stands off the terminal under it.
+const LIFT = 0;
+function lighten(hex, k) {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, d = max - min;
+  const s = d ? d / (1 - Math.abs(2 * l - 1)) : 0;
+  const h = !d ? 0 : max === r ? ((((g - b) / d) % 6) + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  const L = Math.min(1, l + k), c = (1 - Math.abs(2 * L - 1)) * s, x = c * (1 - Math.abs((h % 2) - 1)), m = L - c / 2;
+  const [R, G, B] = h < 1 ? [c, x, 0] : h < 2 ? [x, c, 0] : h < 3 ? [0, c, x] : h < 4 ? [0, x, c] : h < 5 ? [x, 0, c] : [c, 0, x];
+  return `#${[R, G, B].map((v) => Math.round((v + m) * 255).toString(16).padStart(2, "0")).join("")}`;
+}
+const glass = (t) => {
+  const base = hue(t.canvas) ?? hue(t.background);
+  return base ? `${lighten(base, LIFT)}fa` : t.popover;
+};
+
 const exists = async (mod) => Boolean(await readTextFile(`${appHome()}/mods/${mod}/mod.json`).catch(() => null));
 
-export default class MyazinSearch extends View {
+export default class MyazinPalette extends View {
   init(_props, cx) {
     // Opened as the exclude dialog (exclude.js), not as the search popup.
     if (props()?.view === "exclude") {
@@ -110,13 +152,17 @@ export default class MyazinSearch extends View {
       followFileIcons(this, cx);
       return this.initExclude(props(), cx);
     }
-    this.text = "";
+    this.text = ""; // The mode's prefix and what's typed: what parse() and search() read.
+    this.mode = ""; // A prefix from PREFIXES, or "" for everything. The box holds only the query.
     this.at = null;
     this.scroll = 0;
     this.files = null;
     this.problem = null;
     this.compose = null; // { agent, name, file? }: the input holds a message for that agent.
     this.attach = null; // { path, rel, root, on }: choosing an agent to hand this file to.
+    this.asking = null; // A command row whose value the box asks for (model.js ASKED).
+    this.extra = []; // Entries from mods' mod.json `palette` lists and palette.json.
+    this.mods = []; // Installed mods' folder names: whose `<mod>.<command>` entries run.
     this.machines = [];
     this.asks = {}; // { address: question } for blocked agents, read from their screens.
     this.output = null; // { address: text } once ? is typed.
@@ -124,7 +170,7 @@ export default class MyazinSearch extends View {
     setShared(VISITS, visit(shared(VISITS), here));
     const tabs = new Set(spaces().flatMap((s) => s.tabs.map((t) => t.id)));
     this.last = previous(shared(VISITS), here, (id) => tabs.has(id));
-    this.has = { files: false, config: false, pr: false, issue: false };
+    this.has = { files: false, pr: false, issue: false };
     this.prs = null; // # results: null while asked, [...], or { error }.
     this.issues = null;
     this.handle = cx.focus_handle();
@@ -132,7 +178,15 @@ export default class MyazinSearch extends View {
     followFileIcons(this, cx);
     this.input = InputState.new({ placeholder: "Search tabs, agents, files and commands" });
     this.input.on("change", (_e, cx) => {
-      this.text = this.input.value();
+      // A prefix typed first switches the mode and leaves the box; ! goes back to everything.
+      let value = this.input.value();
+      const first = value[0];
+      if (first === "!" || PREFIXES[first]) {
+        this.mode = first === "!" ? "" : first;
+        value = value.slice(1);
+        this.input.set_value(value);
+      }
+      this.text = this.mode + value;
       this.at = this.firstPick();
       this.typed(cx);
       cx.notify();
@@ -140,19 +194,25 @@ export default class MyazinSearch extends View {
     // Submit events carry the keys flat: `shift`, and `secondary` for Cmd.
     this.input.on("submit", (e, cx) => this.submit({ shift: e.shift, platform: e.secondary }, cx));
     // The message to an agent can run to several lines: Enter adds one, Cmd+Enter sends.
+    this.argInput = InputState.new({ placeholder: "Value, or {\"name\": value, …}" });
+    this.argInput.on("change", (_e, cx) => {
+      this.error = null;
+      cx.notify();
+    });
+    this.argInput.on("submit", (_e, cx) => this.runAsked(cx));
     this.note = TextareaState.new({ placeholder: "Message" });
     this.note.set_auto_grow(3, 10);
     this.note.on("submit", (e, cx) => e.secondary && this.send(cx));
     this.input.focus();
-    cx.timer.after(600, () => this.input.focus());
+    cx.timer.after(600, () => !this.asking && this.input.focus());
     cx.spawn(async (cx) => {
-      const [config, files] = await Promise.all(["myazin-settings", "myazin-files"].map(exists));
+      const files = await exists("myazin-files");
       // # needs the panels' helpers, which their installers build.
       const built = async (path) => (await exec("test", ["-x", `${appHome()}/mods/${path}`]).catch(() => null))?.code === 0;
       // Branch Issue 3 asks Linear and GitHub through `herdr-issue`; Branch Issue 2 only Linear.
       const [pr, v3, v2] = await Promise.all([built("branch-pr/bin/herdr-pr"), built("branch-issue/bin/herdr-issue"), built("branch-issue/bin/herdr-linear")]);
       const issue = v3 ? "herdr-issue" : v2 ? "herdr-linear" : false;
-      this.has = { config, files, pr, issue };
+      this.has = { files, pr, issue };
       this.hasReady = true;
       // # or $ typed before the helpers were known asks now.
       if (this.text[0] === "#" || this.text[0] === "$") this.typed(cx);
@@ -160,6 +220,11 @@ export default class MyazinSearch extends View {
         const r = await hc(["machine", "ls", "--json"]);
         if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => m.state === "connected" && !m.temporary).map((m) => m.name);
       } catch {}
+      cx.notify();
+    });
+    cx.spawn(async (cx) => {
+      await this.readEntries();
+      this.entries = null;
       cx.notify();
     });
     cx.spawn(async (cx) => {
@@ -172,14 +237,45 @@ export default class MyazinSearch extends View {
       cx.notify();
     });
     cx.spawn(async (cx) => {
-      const { settings, problems } = await loadSettings("myazin-search", DEFAULT_SETTINGS);
-      for (const p of problems) console.warn(`myazin-search mod.json settings: ${p}`);
+      const { settings, problems } = await loadSettings("myazin-palette", DEFAULT_SETTINGS);
+      for (const p of problems) console.warn(`myazin-palette mod.json settings: ${p}`);
       this.limit = settings.files.limit;
       this.everywhere = excludeList(settings.files.exclude);
       await this.readFiles(this.limit);
       if (this.fzf) this.findFiles(cx);
       cx.notify();
     });
+  }
+
+  // What mods add to the command palette through their mod.json `palette` list, read anew on
+  // each open as Herdr's palette does, then the person's own list in palette.json.
+  async readEntries() {
+    const home = appHome();
+    let names = [];
+    try {
+      names = (await fs.readdir(`${home}/mods`)).sort();
+    } catch {}
+    const extra = [];
+    const mods = [];
+    for (const name of names) {
+      let manifest;
+      try {
+        manifest = JSON.parse((await readTextFile(`${home}/mods/${name}/mod.json`)) ?? "null");
+      } catch {
+        continue; // A broken mod.json: Herdr shows that mod's problem itself.
+      }
+      if (!manifest) continue;
+      mods.push(name);
+      if (Array.isArray(manifest.palette)) extra.push(...manifest.palette);
+    }
+    try {
+      const own = JSON.parse((await readTextFile(`${home}/palette.json`)) ?? "[]");
+      if (Array.isArray(own)) extra.push(...own);
+    } catch (e) {
+      console.warn(`myazin-palette palette.json: ${e.message}`);
+    }
+    this.extra = extra;
+    this.mods = mods;
   }
 
   // Files in this space: its repository's tracked and untracked files, without ignored ones.
@@ -445,15 +541,14 @@ export default class MyazinSearch extends View {
       mine.forEach((a) => walk(a.address));
       return n;
     };
-    if (this.entriesFor !== this.has.config) this.entries = null;
-    this.entriesFor = this.has.config;
     this.entries ??= commandEntries({
       commands: commands(),
       layouts: layouts(),
       themes: themes().map((t) => t.name),
       keys: keys(),
       mac: win()?.platform === "macos",
-      modSettings: this.has.config,
+      extra: this.extra,
+      mods: this.mods,
     });
     return {
       spaces: spaces(), agents: agents(), machines: this.machines, teamOf, commands: this.root ? [...this.entries, EXCLUDE_ENTRY] : this.entries, recent: shared(RECENT) ?? [],
@@ -473,21 +568,29 @@ export default class MyazinSearch extends View {
   // The exclude dialog for this space's repository.
   openExclude() {
     if (!this.root) return;
-    openOverlay({ mod: "myazin-search", kind: "dialog", width: 640, height: 0.75, props: { view: "exclude", root: this.root.root, on: this.root.on, everywhere: this.everywhere ?? [] } });
+    openOverlay({ mod: "myazin-palette", kind: "dialog", width: 640, height: 0.75, props: { view: "exclude", root: this.root.root, on: this.root.on, everywhere: this.everywhere ?? [] } });
   }
 
   close() {
     closeOverlay(props().overlay);
   }
 
+  // Text as the modes spell it ("/src"): the prefix becomes the mode, the rest goes in the box.
   setText(text) {
-    this.input.set_value(text);
+    this.mode = PREFIXES[text[0]] ? text[0] : "";
+    this.input.set_value(this.mode ? text.slice(1) : text);
     this.text = text;
     this.at = this.firstPick();
     this.input.focus();
   }
 
   back(cx) {
+    if (this.asking) {
+      this.asking = null;
+      this.error = null;
+      this.input.focus();
+      return cx.notify();
+    }
     if (!this.compose && !this.attach) return this.close();
     const wasAttach = this.compose?.file && this.attach;
     this.compose = null;
@@ -500,6 +603,28 @@ export default class MyazinSearch extends View {
   submit(mods, cx) {
     if (this.compose) return this.send(cx);
     this.choose(this.rows()[this.at], mods, cx);
+  }
+
+  // A command that needs a value asks for it in the box; the search text waits behind it.
+  startAsk(r, cx) {
+    this.asking = r;
+    this.error = null;
+    this.argInput.set_value("");
+    this.argInput.focus();
+    cx.notify();
+  }
+
+  runAsked(cx) {
+    const r = this.asking;
+    if (!r) return;
+    const { args, error } = askedArgs(r.spec, this.argInput.value());
+    if (error) {
+      this.error = error;
+      return cx.notify();
+    }
+    this.close();
+    setShared(RECENT, [r.id, ...(shared(RECENT) ?? []).filter((id) => id !== r.id)].slice(0, 20));
+    run(r.name, args);
   }
 
   startCompose(agent, name, cx) {
@@ -516,6 +641,7 @@ export default class MyazinSearch extends View {
       this.close();
       return cx.open_url(r.url);
     }
+    if (r.kind === "command" && r.spec) return this.startAsk(r, cx);
     const hand = (mods.platform || this.attach) && r.agent;
     if (hand) return this.startCompose(r.agent, r.title, cx);
     if (r.kind === "file" && mods.platform) {
@@ -615,12 +741,28 @@ export default class MyazinSearch extends View {
   }
 
   row(t, r, i, on) {
+    if (r.group) {
+      const color = (shared("space.colors") ?? {})[r.id] ?? "ansi6";
+      // As the sidebar's spaces list: the name, its branch quietly beside it, its state on the right.
+      return h_flex().id(`mp-${i}`).mx(6).px(10).gap(10).items_center().rounded(7).cursor_pointer()
+        .text_size(12.8).text_color(t.foreground)
+        .when(on, (el) => el.bg(activeFill(t)))
+        .hover((s) => s.bg(activeFill(t)))
+        .on_click((e, cx) => this.choose(r, e.modifiers ?? {}, cx))
+        .child(this.lead(h_flex().size(16).rounded(4).bg(colorFill(color, t)).items_center().justify_center()
+          .text_size(10).font_bold().text_color("#ffffff").child([...r.title][0]?.toUpperCase() ?? "?")))
+        .child(div().flex_none().max_w(320).child(this.title(t, r.title, r.hits, true)))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(r.branch ?? ""))
+        .when(Boolean(r.machine), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(r.machine)))
+        .when(r.status === "working" || r.status === "blocked" || r.status === "done", (el) => el.child(this.statusMark(t, r.status)));
+    }
     if (r.kind === "head") {
       return h_flex().px(16).pb(4).gap(6).items_end().text_size(11).font_semibold().text_color(t.dim)
         .child(r.title)
         .when(Boolean(r.machine), (el) => el.child(div().font_normal().child(`on ${r.machine}`)))
         .when(Boolean(r.more), (el) => el.child(div().font_normal().child(r.more)));
     }
+    if (r.agent && r.program && r.kind !== "output") return this.agentRow(t, r, i, on);
     const plain = r.kind === "new-tab" || r.kind === "new-space";
     const since = ago(r.since, Date.now());
     // Tabs say only what needs you; agents (`spell`) say every state.
@@ -630,7 +772,7 @@ export default class MyazinSearch extends View {
     // A PR's or issue's own state: finished ones in `done`, dropped ones dim, the rest at work.
     const tone = !r.state ? null : /merged|done|complete/i.test(r.state) ? t.done : /closed|cancel|duplicate|draft|backlog/i.test(r.state) ? t.dim : t.working;
     return h_flex()
-      .id(`ms-${i}`)
+      .id(`mp-${i}`)
       .mx(6)
       .px(10)
       .gap(10)
@@ -641,7 +783,7 @@ export default class MyazinSearch extends View {
       .when(on, (el) => el.bg(activeFill(t)))
       .hover((s) => s.bg(activeFill(t)))
       .on_click((e, cx) => this.choose(r, e.modifiers ?? {}, cx))
-      .child(r.kind === "exclude-open" ? this.lead(div().text_color(t.muted).child("⊘")) : plain ? this.lead(div().text_color(t.muted).child("+")) : r.kind === "file" ? this.fileGlyph(t, r.path) : r.kind === "command" ? this.lead(div()) : this.glyph(t, r.status))
+      .child(r.kind === "exclude-open" ? this.lead(div().text_color(t.muted).child("⊘")) : plain ? this.lead(div().text_color(t.muted).child("+")) : r.kind === "file" ? this.fileGlyph(t, r.path) : r.kind === "command" ? this.lead(svg(commandIcon(r)).size(14).text_color(on ? t.foreground : t.dim)) : this.glyph(t, r.status))
       .child(div().flex_shrink_1().min_w(0).child(this.title(t, r.title, r.hits, !plain && (on || r.kind !== "command"))))
       // What runs in it, or what its agent asks, right after the name; the rest of the row is space.
       // A file's folder follows its name, as in VS Code; other rows say what runs in them there.
@@ -655,6 +797,45 @@ export default class MyazinSearch extends View {
       .when(Boolean(r.key), (el) => el.child(this.key(t, r.key)));
   }
 
+  // A tab or agent with an agent in it, as the sidebar's Agents list draws one: the program's
+  // icon, the name, the space quietly after it (or what the agent asks), its state on the right.
+  agentRow(t, r, i, on) {
+    const p = r.program;
+    const pic = !p.icon ? div() : p.tint ? svg(p.icon).size(ICON).text_color(t.foreground) : image(p.icon).size(ICON);
+    // How long it has been in its state, as the sidebar counts it.
+    const since = ago(r.since, Date.now());
+    const after = r.ask ? [r.sub, t.muted] : [r.space ?? r.detail ?? "", t.dim];
+    return h_flex()
+      .id(`mp-${i}`)
+      .mx(6)
+      .px(10)
+      .gap(10)
+      .items_center()
+      .rounded(7)
+      .cursor_pointer()
+      .text_size(12.8)
+      .when(on, (el) => el.bg(activeFill(t)))
+      .hover((s) => s.bg(activeFill(t)))
+      .on_click((e, cx) => this.choose(r, e.modifiers ?? {}, cx))
+      .child(this.lead(pic))
+      .child(div().flex_shrink_1().min_w(0).child(this.title(t, r.title, r.hits, on || r.status !== "idle")))
+      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(after[1]).child(after[0]))
+      .when(Boolean(r.last), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("last")))
+      .when(Boolean(since), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(since)))
+      .child(this.statusMark(t, r.status));
+  }
+
+  // An agent's state as the sidebar marks it: a spinner, "Needs you", a check, an idle ring.
+  statusMark(t, st) {
+    if (st === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
+    if (st === "blocked") {
+      return h_flex().flex_none().px(6).h(18).rounded(4).bg(`${t.blocked}26`).items_center()
+        .text_size(10).font_semibold().text_color(t.blocked).child("Needs you");
+    }
+    if (st === "done") return div().flex_none().w(14).text_size(12).text_color(t.done).child("✓");
+    return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
+  }
+
   list(t, rows, draw = (r, i, on) => this.row(t, r, i, on)) {
     // As Herdr's palette: each row at a fixed y, placed by its edges so rounding can't drift,
     // and scrolled only as far as keeps the selected row (and the title above it) in view.
@@ -662,12 +843,12 @@ export default class MyazinSearch extends View {
     let y = 0;
     for (const r of rows) {
       tops.push(y);
-      y += r.kind === "head" ? HEAD_H : ROW_H;
+      y += heightOf(r);
     }
     const total = y;
     const fixed = total > LIST_H;
     this.maxScroll = Math.max(0, total - LIST_H);
-    const h = (i) => (rows[i].kind === "head" ? HEAD_H : ROW_H);
+    const h = (i) => heightOf(rows[i]);
     if (rows[this.at]) {
       const from = this.at > 0 && rows[this.at - 1].kind === "head" ? tops[this.at - 1] : tops[this.at];
       if (from < this.scroll) this.scroll = from;
@@ -679,7 +860,7 @@ export default class MyazinSearch extends View {
     const visible = (i) => !fixed || (tops[i] + h(i) > this.scroll && tops[i] < this.scroll + LIST_H);
     const items = rows.map((r, i) => (visible(i) ? place(draw(r, i, i === this.at), i) : null)).filter(Boolean);
     return div()
-      .id("ms-rows")
+      .id("mp-rows")
       .relative()
       .when(fixed, (el) => el.h(LIST_H).overflow_hidden())
       .on_scroll_wheel((e, cx) => {
@@ -720,35 +901,70 @@ export default class MyazinSearch extends View {
     this.at = i;
   }
 
+  // The first row of the section after (1) or before (-1) the selected row's; stays at the ends.
+  jump(rows, step) {
+    // A space's own row is its group's first row; a plain heading leads to the row under it.
+    const starts = rows.flatMap((r, i) => (r.group ? [i] : r.kind === "head" && rows[i + 1] ? [i + 1] : []));
+    const mine = starts.filter((s) => s <= this.at).length - 1;
+    const to = starts[mine + step];
+    if (to !== undefined) this.at = to;
+  }
+
   render() {
     const t = colors();
     if (this.ex) return this.exView(t);
-    const rows = this.compose ? [] : this.rows();
-    // Opens on the tab you were in before, so Enter goes back; else where you are.
+    const ask = this.asking;
+    const rows = this.compose || ask ? [] : this.rows();
+    // Opens on the tab you are in, the current agent; the one before it is marked "last".
     if (this.at === null) {
-      const back = rows.findIndex((r) => r.kind === "tab" && r.last);
-      this.at = back >= 0 ? back : Math.max(0, rows.findIndex((r) => r.kind === "tab" && r.here), this.firstPick());
+      const tab = rows.findIndex((r) => r.kind === "tab" && r.here);
+      const space = rows.findIndex((r) => r.kind === "space" && r.here);
+      this.at = tab >= 0 ? tab : space >= 0 ? space : this.firstPick();
     }
     this.at = Math.min(this.at, Math.max(0, rows.length - 1));
-    const chip = this.compose ? `Message to ${this.compose.name}:` : this.attach ? `Hand ${this.attach.rel} to` : null;
-    const [left, right] = this.compose ? ["⌘↵ sends   ↵ new line", "Esc back"] : this.attach ? ["↵ picks the agent", "Esc back"] : this.hints(rows);
+    const chip = this.compose ? `Message to ${this.compose.name}:` : ask ? `${ask.title.replace(/…$/, "")} ›` : this.attach ? `Hand ${this.attach.rel} to`
+      : this.mode ? `${CHIPS.find(([p]) => p === this.mode)[1]} ›` : null;
     return v_flex()
-      .id("myazin-search")
+      .id("myazin-palette")
       .track_focus(this.handle)
       .w_full()
       .min_h(0)
       .p(18)
       .gap(10)
-      .bg(t.popover)
+      // Its own frame (mod.json overlay frame "none"), so the popover can let the window show
+      // through. Herdr has no blur for what's under a popup; the window's own is behind it all.
+      .bg(glass(t))
+      .rounded(10)
+      .border_1()
+      .border_color(t.border)
+      .shadow_xl()
       .on_key_down((e, cx) => {
-        const k = e.key;
+        // ctrl-n and ctrl-p move a row as in a shell; ctrl with j/k or the arrows moves a page.
+        // They reach the mod while keys.json leaves them free.
+        const k = { "ctrl-n": "down", "ctrl-p": "up", "ctrl-j": "pagedown", "ctrl-down": "pagedown", "ctrl-k": "pageup", "ctrl-up": "pageup" }[e.keystroke] ?? e.key;
+        // Backspace twice in an empty box leaves the mode, as ! does. A held key, clearing the
+        // query, doesn't count, so holding it down never drops the mode.
+        if (k === "backspace" && !e.is_held && this.mode && !this.compose && !ask && !this.attach && !this.input.value()) {
+          const now = Date.now();
+          if (now - (this.backAt ?? 0) < BACK_TWICE_MS) {
+            this.backAt = 0;
+            this.setText("");
+            this.typed(cx);
+            cx.notify();
+          } else this.backAt = now;
+          return;
+        }
         if (k === "escape") this.back(cx);
-        else if (this.compose) return; // The textarea's own arrows and pages.
+        else if (this.compose || ask) return; // The textarea's own arrows and pages; the value field's.
         else if (["down", "up", "pagedown", "pageup"].includes(k) && this.waiting) {
           // Moving after Enter means another row: the Enter still waiting is dropped.
           this.waiting = null;
           this.move(rows, { down: 1, up: -1, pagedown: SHOWN, pageup: -SHOWN }[k]);
         }
+        // shift or ctrl-shift with an arrow, or ctrl-shift with j/k, jumps to the first row of the
+        // next or previous section.
+        else if (["shift-down", "ctrl-shift-down", "ctrl-shift-j"].includes(e.keystroke)) this.jump(rows, 1);
+        else if (["shift-up", "ctrl-shift-up", "ctrl-shift-k"].includes(e.keystroke)) this.jump(rows, -1);
         else if (k === "down") this.move(rows, 1);
         else if (k === "up") this.move(rows, -1);
         else if (k === "pagedown") this.move(rows, SHOWN);
@@ -772,35 +988,50 @@ export default class MyazinSearch extends View {
         h_flex().h(36).flex_none().px(15).gap(10).items_center().rounded(7).border(fieldLine()).border_color(fieldBorder(t, true))
           .child(svg("mods/workspace-chrome/search.svg").size(15).text_color(t.dim))
           .when(Boolean(chip), (el) => el.child(div().flex_none().max_w(260).truncate().text_size(12).text_color(t.lavender).child(chip)))
-          .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground))
+          .child(Input.new(ask ? this.argInput : this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground))
           .child(div().text_size(11).text_color(t.dim).child("Esc")),
       ))
-      .when(!this.compose && !this.attach, (el) => el.child(this.chips(t)))
+      .when(!this.compose && !this.attach && !ask, (el) => el.child(this.chips(t)))
+      // What the command takes, then what it does: Herdr's own words for both.
+      .when(Boolean(ask), (el) => el.child(v_flex().px(16).gap(4).text_size(12)
+        .child(div().text_color(t.muted).child(`${ask.name}: ${ask.spec.map((a) => (a.required ? a.name : `${a.name} (optional)`)).join(", ")}`))
+        .child(div().text_color(t.dim).child(ask.about ?? ""))))
       .when(Boolean(this.error), (el) => el.child(div().px(16).text_size(12).text_color(t.blocked).child(this.error)))
-      .when(!this.compose, (el) => el.child(rows.length ? this.list(t, rows) : this.empty(t)))
-      .child(h_flex().px(16).gap(16).text_size(11).text_color(t.dim)
-        .child(div().flex_1().min_w(0).truncate().child(left))
-        .child(div().flex_none().child(right)));
+      .when(!this.compose && !ask, (el) => el.child(rows.length ? this.list(t, rows) : this.empty(t)))
+      .child(h_flex().flex_none().gap(14).flex_wrap().items_center().pt(8).border_t_1().border_color(t.border)
+        .children(this.hints(rows).map(([keys, label, click], i) => footerKey(t, keys, label, click, `mp-key-${i}`)))
+        .when(!this.compose && !ask, (el) => el.child(div().flex_1()).child(div().flex_none().text_size(12).text_color(t.dim).child(this.countLabel(rows)))));
+  }
+
+  // How many rows answer what's typed, on the footer's right: headings, a space over its tabs
+  // and the New rows don't count. Files fzf found beyond what's shown say so: "60 of 1204".
+  countLabel(rows) {
+    const n = rows.filter((r) => r.kind !== "head" && !r.heading && r.kind !== "new-tab" && r.kind !== "new-space" && r.kind !== "exclude-open").length;
+    const total = this.mode === "/" && this.fzf ? this.found?.total ?? n : n;
+    return total > n ? `${n} of ${total}` : `${n} found`;
   }
 
   // One chip per prefix: the one typed is lit, and a click types it (or clears it).
+  // "! all" first: everything, lit while no mode is on; a click on it leaves the mode.
   chips(t) {
-    const on = this.text[0];
-    return h_flex().px(8).flex_wrap().gap(6).children(CHIPS.map(([p, label]) =>
+    const on = PREFIXES[this.text[0]] ? this.text[0] : "!";
+    const query = this.text.slice(on === "!" ? 0 : 1);
+    return h_flex().px(8).flex_wrap().gap(6).children([["!", "All"], ...CHIPS].map(([p, label]) =>
       // No frame; lavender when chosen (activeFill), the hover fill when pointed at.
-      h_flex().id(`ms-chip-${label}`).gap(5).px(8).py(3).items_center().rounded(6).cursor_pointer()
+      h_flex().id(`mp-chip-${label}`).gap(5).px(8).py(3).items_center().rounded(6).cursor_pointer()
         .bg(p === on ? activeFill(t) : "#00000000")
         .hover((s) => s.bg(p === on ? activeFill(t) : t.hover))
         .on_click((_e, cx) => {
-          this.setText(p === on ? "" : p + this.text.slice(PREFIXES[on] ? 1 : 0));
+          // The chosen one again, or "!": back to everything; the query stays.
+          this.setText(p === on || p === "!" ? query : p + query);
           this.typed(cx);
           cx.notify();
         })
-        .child(div().font_semibold().text_size(11).text_color(p === on ? t.lavender : t.dim).child(p))
+        .child(svg(`mods/myazin-palette/icons/prefix-${CHIP_ICONS[p]}.svg`).size(12).flex_none().text_color(p === on ? t.lavender : t.dim))
         .child(div().text_size(11).text_color(p === on ? t.foreground : t.muted).child(label)),
     )).when(on === "/" && Boolean(this.root), (el) => el.child(div().flex_1()).child(
       // Under /: the folders this project leaves out, and the dialog that changes them.
-      h_flex().id("ms-chip-exclude").gap(5).px(8).py(3).items_center().rounded(6).cursor_pointer()
+      h_flex().id("mp-chip-exclude").gap(5).px(8).py(3).items_center().rounded(6).cursor_pointer()
         .hover((s) => s.bg(t.raised))
         .on_click((_e, cx) => {
           this.close();
@@ -813,17 +1044,28 @@ export default class MyazinSearch extends View {
 
   // The footer: what the selected row can do.
   hints(rows) {
+    const back = ["esc", "back", (cx) => this.back(cx)];
+    if (this.compose) return [["cmd-enter", "send", (cx) => this.send(cx)], ["enter", "new line"], back].map(([k, ...rest]) => [[k], ...rest]);
+    if (this.asking) return [[["enter"], "run", (cx) => this.runAsked(cx)], [["esc"], "back", (cx) => this.back(cx)]];
     const r = rows[this.at];
+    const act = (mods) => (cx) => this.submit(mods, cx);
+    const enter = (label) => [["enter"], label, act({})];
     const does = !r || r.kind === "head" ? []
-      : r.kind === "command" ? ["↵ run"]
-      : r.kind === "exclude-open" ? ["↵ open"]
-      : r.kind === "file" ? ["↵ open", "⌘↵ hand to agent"]
-      : r.kind === "pr" || r.kind === "issue" ? ["↵ open in its panel", "⌘↵ open link"]
-      : r.agent ? ["↵ go", "⇧↵ peek", "⌘↵ message"]
-      : ["↵ go"];
-    if (drill(rows, this.at, this.text) && !PREFIXES[this.text[0]]) does.push("⇥ all");
-    return [does.join("   "), "Esc close"];
+      : r.kind === "command" ? [enter(r.spec ? "fill in" : "run")]
+      : r.kind === "exclude-open" ? [enter("open")]
+      : r.kind === "file" ? [enter("open"), [["cmd-enter"], "hand to agent", act({ platform: true })]]
+      : r.kind === "pr" || r.kind === "issue" ? [enter("open in its panel"), [["cmd-enter"], "open link", act({ platform: true })]]
+      : this.attach && r.agent ? [enter("pick the agent")]
+      : r.agent ? [enter("go"), [["shift-enter"], "peek", act({ shift: true })], [["cmd-enter"], "message", act({ platform: true })]]
+      : [enter("go")];
+    const all = drill(rows, this.at, this.text);
+    if (all && !PREFIXES[this.text[0]]) does.push([["tab"], "all", (cx) => (this.setText(all), cx.notify())]);
+    // ! first: in a mode it's the way back to everything.
+    const everything = this.mode && !this.attach ? [[["!"], "all", (cx) => (this.setText(this.text.slice(1)), this.typed(cx), cx.notify())]] : [];
+    const moves = rows.length ? [[["↑", "↓"], "choose", null]] : [];
+    return [...everything, ...moves, ...does, [["esc"], this.attach ? "back" : "close", (cx) => this.back(cx)]];
   }
+
 }
 
-Object.assign(MyazinSearch.prototype, excludeMethods);
+Object.assign(MyazinPalette.prototype, excludeMethods);

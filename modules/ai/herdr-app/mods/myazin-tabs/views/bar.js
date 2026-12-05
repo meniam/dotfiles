@@ -74,6 +74,7 @@ export class Bar {
         const command = await nextCommand();
         if (command.startsWith("panel:")) this.togglePanel(command.slice(6));
         else if (command.startsWith("focus:")) this.focusPanel(command.slice(6), cx);
+        else if (command.startsWith("open:")) this.focusPanel(command.slice(5), cx, false);
         else if (command.startsWith("list:")) this.openList(command.slice(5));
         else if (command === "editor" || command.startsWith("editor:")) this.openInEditor(command.slice(7));
         else if (command === "last") this.lastTab();
@@ -145,14 +146,15 @@ export class Bar {
 
   // Herdr hands "<mod>.focus" only to a shown copy, so the panel is shown first and the
   // command follows once it has drawn. "focus:files:search" sends "<mod>.search" instead.
-  focusPanel(target, cx) {
+  // `toggle` false ("open:", the panel button's menu): a view already shown stays shown.
+  focusPanel(target, cx, toggle = true) {
     const [id, command = "focus"] = target.split(":");
     const seen = this.panelSeen;
     if (!seen?.ids.includes(id)) return;
     const mod = this.panelMods?.[id];
     if (!mod) return;
     // Already shown: "again:" lets the mod hide the panel if it shows that already.
-    if (!seen.hidden && seen.active === id) return run(`${mod}.${command === "focus" ? "" : "again:"}${command}`);
+    if (!seen.hidden && seen.active === id) return run(`${mod}.${command === "focus" || !toggle ? "" : "again:"}${command}`);
     run("layout.select", { stack: "panel-body", child: id });
     run("layout.show", { id: "panel" });
     cx.timer.after(duration(this.settings.panel.focus_delay, 80), () => run(`${mod}.${command}`));
@@ -414,6 +416,12 @@ export class Bar {
       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
         .text_size(TEXT.button).bg(on ? activeFill(t) : t.chrome).text_color(on ? t.foreground : t.muted)
         .hover((st) => st.bg(on ? activeFill(t) : t.hover)).on_mouse_down("left", stop)
+        .on_mouse_down("right", (_e, cx) => {
+          cx.stop_propagation();
+          this.cancel(cx);
+          // myazin-menu draws its own frame (props.frame), so the whole menu fades in.
+          openOverlay({ mod: "myazin-menu", kind: "popup", frame: "none", width: 232, height: 290, props: { tab: "panel", target: { id }, frame: true } });
+        })
         .on_click(() => this.togglePanel(id)).child(Icon(icon, 14)).child(label);
     };
     // Buttons that open a list get no tooltip: it would sit over the list.

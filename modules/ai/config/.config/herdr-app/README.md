@@ -68,7 +68,7 @@ records the source, what changed since, and how to update.
 | `myazin-icons` | Material Icon Theme file icons for the other mods. No layout block. `build.py` rebuilds the icons from VS Code. |
 | `myazin-menu` | Context menus for panes, tabs and spaces; picks a space's color. |
 | `myazin-panels` | The pane header: program icon, name, folder, branch, agent status and buttons. For an agent it adds the conversation name, a context meter, sub-agents, fork, side chat, brief and copy mode. Its `zoom` view widens the Files or Changes panel. |
-| `myazin-search` | Search popup for tabs, agents, commands, files, spaces, agent output, pull requests and issues. |
+| `myazin-palette` | Search popup for tabs, agents, commands, files, spaces, agent output, pull requests and issues. |
 | `myazin-sentry` | Sentry popup: unresolved, new and assigned issues, an issue's exception, stack and tags; resolve, archive or take it; one key starts an agent on it in its project's folder. The server, organization and token come from a profile in `~/.config/expert-sentry/config.json`. |
 | `myazin-settings` | One dialog for the settings of every mod. Writes the values into each mod's `mod.json`. |
 | `myazin-sidebar` | The left column: brand line, spaces, agents, footer, right panel toggle. |
@@ -76,7 +76,7 @@ records the source, what changed since, and how to update.
 
 ### Search prefixes
 
-`cmd-p` opens `myazin-search`. A prefix narrows it:
+`cmd-p` opens `myazin-palette`. A prefix narrows it:
 
 | Prefix | Searches |
 | --- | --- |

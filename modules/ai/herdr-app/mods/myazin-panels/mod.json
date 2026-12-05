@@ -1,11 +1,43 @@
 {
   "$schema": "./mod.schema.json",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "place": "none",
   "title": "Myazin's Panels",
   "settings": {
     "header": {
       "buttons": "show"
     }
-  }
+  },
+  "palette": [
+    {
+      "title": "Fork the conversation",
+      "command": "myazin-panels.fork",
+      "group": "Agent",
+      "words": "copy branch session"
+    },
+    {
+      "title": "Side chat",
+      "command": "myazin-panels.side",
+      "group": "Agent",
+      "words": "aside question"
+    },
+    {
+      "title": "Brief from the side chat",
+      "command": "myazin-panels.brief",
+      "group": "Agent",
+      "words": "summary"
+    },
+    {
+      "title": "Sub-agents",
+      "command": "myazin-panels.subagents",
+      "group": "Agent",
+      "words": "subagents children"
+    },
+    {
+      "title": "Copy mode",
+      "command": "myazin-panels.copy",
+      "group": "Agent",
+      "words": "select text"
+    }
+  ]
 }

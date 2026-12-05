@@ -4,7 +4,7 @@
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args];
 // a command "worktree" opens the worktree dialog instead.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 // The fill of an active, selected or highlighted item: lavender, Catppuccin's (Mocha on a
 // dark background, Latte on a light one), see-through so text stays readable. Before it was
@@ -15,7 +15,7 @@ function activeFill(t) {
   return 0.299 * r + 0.587 * g + 0.114 * b > 128 ? "#7287fd33" : "#b4befe2e";
 }
 
-import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, shared, setShared } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, shared, setShared, window } from "herdr";
 
 // The space colors as stored in "space.colors", eight hues by three shades: a column keeps its
 // hue, the middle line is lighter, the last deeper. The first six of the top line are Herdr's
@@ -49,6 +49,32 @@ async function checkout(folder, on) {
   const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: folder, on });
   if (top.code !== 0 || common.code !== 0) return null;
   return common.stdout.trim() === `${top.stdout.trim()}/.git` ? "main" : "linked";
+}
+
+// "Open in <editor>" and "Open in Finder" for the shown space's folder, as Myazin Files'
+// folder menu has them: its found editors, app icons and file manager are shared state
+// ("myazin-files.*", actions/outside.js). Rows are ["Open in X", "open-in", { program, args,
+// icon, what }]; this computer only, so none for a space on another machine.
+function openItems() {
+  const space = spaces().find((sp) => sp.active);
+  const platform = window()?.platform;
+  const folder = space && !space.machine && place(space);
+  if (!folder || (platform !== "macos" && platform !== "linux")) return [];
+  const icons = shared("myazin-files.app-icons") ?? {};
+  const rows = (shared("myazin-files.editors") ?? [])
+    .filter((e) => !e.markdown)
+    .map((e) => {
+      const cmd = platform === "macos" ? { program: "open", args: ["-b", e.bundle, folder] } : { program: e.exe, args: [folder] };
+      return [`Open in ${e.name}`, "open-in", { ...cmd, icon: icons[e.bundle], what: e.name }];
+    });
+  const own = shared("myazin-files.file-manager");
+  const command = Array.isArray(own?.command) && own.command.length && own.command.every((c) => typeof c === "string" && c) ? own.command : null;
+  const name = command ? (typeof own.name === "string" && own.name.trim()) || "file manager" : platform === "macos" ? "Finder" : "file manager";
+  const cmd = command
+    ? { program: command[0], args: [...command.slice(1), folder] }
+    : { program: platform === "macos" ? "open" : "xdg-open", args: [folder] };
+  rows.push([`Open in ${name}`, "open-in", { ...cmd, icon: command ? undefined : icons.finder, what: name }]);
+  return rows;
 }
 
 function items(p, git) {
@@ -91,6 +117,18 @@ function items(p, git) {
         ["New tab", "tab.new", { space: tg.space }],
         ["Close", "tab.close", { id: tg.id }],
       ];
+    // The side panel's buttons (Files, Changes), as VS Code's Activity Bar menu: the panel's
+    // views, then hide it. "myazin-tabs.open:" shows a view without toggling it away.
+    case "panel":
+      return [
+        ...openItems(),
+        ["Files", "myazin-tabs.open:files"],
+        ["Changes", "myazin-tabs.open:files:changes"],
+        ["Commits", "myazin-tabs.open:files:commit"],
+        ["Pull requests", "myazin-tabs.open:files:prs"],
+        ["Filter files", "myazin-tabs.open:files:search"],
+        ["Hide side panel", "layout.hide", { id: "panel" }],
+      ];
     case "space":
       return [
         ["Rename", "space.rename", { id: tg.id }],
@@ -110,7 +148,12 @@ function items(p, git) {
   }
 }
 
+const PANEL_ICONS = { "files": "files", "files:changes": "git-compare", "files:commit": "git-branch", "files:prs": "git-branch", "files:search": "search" };
+
 function menuIcon(command, args) {
+  if (command.startsWith("myazin-tabs.open:")) return `mods/workspace-chrome/${PANEL_ICONS[command.slice(17)] ?? "files"}.svg`;
+  if (command === "open-in") return "mods/myazin-files/icons/code.svg";
+  if (command === "layout.hide") return "mods/workspace-chrome/panel-right.svg";
   const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
@@ -119,7 +162,9 @@ function menuIcon(command, args) {
 function shortcut(name, args) {
   // `pane.split:right` binds pane.split with { direction: "right" }.
   const value = args && Object.values(args)[0];
-  const k = keys().find((b) => b.section === "global" && (b.action === name || b.action === `${name}:${value}`));
+  // The panel menu's "open:" rows show the key of the matching "focus:" binding.
+  const bound = name.replace(".open:", ".focus:");
+  const k = keys().find((b) => b.section === "global" && (b.action === bound || b.action === `${bound}:${value}`));
   return k ? k.keys : "";
 }
 
@@ -197,7 +242,8 @@ export default class Menu extends View {
     const it = items(props(), this.git)[i];
     if (!it) return;
     closeOverlay(props()?.overlay);
-    if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
+    if (it[1] === "open-in") exec(it[2].program, it[2].args, {}).catch(() => null);
+    else if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
     else run(it[1], it[2]);
   }
 
@@ -230,6 +276,8 @@ export default class Menu extends View {
           v_flex()
             // A space's colors sit above Close, between its own lines.
             .when(it[1] === "space.close", (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)).child(this.colorRow(t, it[2].id)))
+            .when(i > 0 && list[i - 1][1] === "open-in" && it[1] !== "open-in", (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+            .when(it[1] === "layout.hide", (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
@@ -244,7 +292,9 @@ export default class Menu extends View {
             .when(i === this.at, (el) => el.bg(activeFill(t)))
             .hover((s) => s.bg(activeFill(t)))
             .on_click((_e, cx) => this.choose(i, cx))
-            .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
+            .child(it[1] === "open-in" && it[2].icon
+              ? image(it[2].icon).w(14).h(14).flex_none()
+              : svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
             .child(div().flex_1().child(it[0]))
             .child(div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])))),
         ),
