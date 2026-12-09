@@ -35,7 +35,7 @@ The cask manifest installs these application groups:
 
 - inspection and automation: Apparency, KeyCastr, and Suspicious
   Package
-- connectivity: Pritunl and Wireshark
+- connectivity: Google Chrome, Pritunl, and Wireshark
 - Quick Look extensions: QLMarkdown and QuickLook Video
 - development and productivity: Bruno, LibreOffice, and pgAdmin 4
 
