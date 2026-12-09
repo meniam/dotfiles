@@ -1,0 +1,10 @@
+# The whole folder is linked to ~/.config/karabiner, so what Karabiner-Elements
+# writes there lands here. Only karabiner.json is worth tracking.
+
+# Timestamped copies it makes before every save, and its daily snapshots.
+karabiner.json.bak-*
+/automatic_backups/
+
+# Rules imported from the online catalog; the enabled ones are copied into
+# karabiner.json itself.
+/assets/

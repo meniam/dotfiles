@@ -82,6 +82,7 @@ supported platform. Dependencies are installed before the selected module.
 | `fs` | macOS, Linux | off | `media`, `must-have` | Navigation, search, inspection, file-manager, archive, and disk-usage tools, including Yazi and Midnight Commander. |
 | `git` | macOS, Linux | on | `ssh` | Git, GitHub CLI, Git LFS, delta, LazyGit, Tig, shared configuration, semantic diff tooling on macOS, and a TUI diff reviewer (revdiff) on macOS. |
 | `homebrew` | macOS | on | — | Homebrew itself, a package-metadata refresh, and the `brew-snapshot` Brewfile helper. The installer bootstraps Homebrew for every macOS run, so other modules do not depend on this one. |
+| `karabiner` | macOS | off | — | Karabiner-Elements from its Homebrew cask, with `~/.config/karabiner` linked to a settings folder tracked in the module. |
 | `linux` | Linux | on | `must-have` | Debian/Ubuntu command-line tools, certificates, terminal data, and build prerequisites. |
 | `media` | macOS, Linux | off | — | FFmpeg, ImageMagick with its Ghostscript and librsvg delegates, MediaInfo, ExifTool, Poppler, qpdf, Pandoc, Chafa, Tesseract, SoX, and yt-dlp. LibreOffice is installed on macOS only. |
 | `mise` | macOS, Linux | off | — | Per-project tool versions with mise, including `.nvmrc` and `.tool-versions` support. The Linux setup uses the upstream APT repository on Debian and Ubuntu, amd64 and arm64. |
@@ -108,7 +109,7 @@ with `#` are ignored.
 | `code` | `php85`, `node26`, `rust`, `python`, `mise` | Language toolchains. `mise` layers per-project versions over the fixed toolchains. |
 | `docker` | `git`, `fs`, `zsh` | A container-oriented interactive shell environment. This profile does not install Docker Engine or Docker Desktop. |
 | `linux` | `linux`, `docker`, `git`, `must-have`, `media`, `fs` | Debian server and command-line environment. |
-| `mac` | `homebrew`, `must-have`, `docker`, `git`, `media`, `fs`, `nvim`, `multiplexer`, `desktop`, `zsh`, `ssh` | Full macOS workstation environment. |
+| `mac` | `homebrew`, `must-have`, `docker`, `git`, `media`, `fs`, `nvim`, `multiplexer`, `desktop`, `karabiner`, `zsh`, `ssh` | Full macOS workstation environment. |
 
 Dependencies are added automatically. Modules unsupported on the current
 platform are reported and skipped.
