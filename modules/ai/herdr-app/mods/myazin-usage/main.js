@@ -7,7 +7,7 @@
 //     limit or balance, and the one that runs out first.
 //
 // collect.mjs reads the agents' files (Claude Code, Codex, Pi, Qwen Code) on this computer
-// and, through herdr-core, on the connected machines, and asks DeepSeek and z.ai for the
+// and, through herdr-core, on the connected machines, and asks DeepSeek, z.ai and Qwen for the
 // balance and quota. The history (data/myazin-usage-history.json) keeps each machine's days
 // after the agents delete their transcripts. The collector's own scan state and Claude
 // Code's quota (written by the statusline) live in ~/.cache/herdr-app/myazin-usage.
@@ -70,7 +70,7 @@ const BUSY = `${MOD}.busy`;
 const DEFAULTS = {
   key: "cmd-shift-u",
   agents: { claude: true, codex: true, pi: true, qwen: true },
-  online: { deepseek: true, zai: true },
+  online: { deepseek: true, zai: true, qwen: true },
   machines: true,
   refresh: "5m",
   prices: "{}",
@@ -97,6 +97,13 @@ const PROVIDERS = {
 };
 const WINDOW_NAMES = { "5h": "5 hours", week: "Week", month: "Month" };
 const RANGE_NAMES = { "24h": "24h", "7d": "7 days", "30d": "30 days", all: "All" };
+// The account a row belongs to, as its email or name; `short` keeps the part before "@".
+// Hidden with the other names when names are hidden.
+const accountName = (r, short = false) => {
+  const label = r.account?.label ?? (r.account?.id ? `…${r.account.id.slice(-4)}` : "");
+  const shown = displayNames().name(label);
+  return short ? shown.split("@")[0] : shown;
+};
 const agentOf = (id) => AGENTS[id] ?? { name: id, icon: null, color: (t) => t.dim };
 const providerOf = (id) => PROVIDERS[id] ?? { name: id, icon: null };
 const tint = (color, alpha) => (/^#[0-9a-f]{6}$/i.test(color ?? "") ? color + Math.round(alpha * 255).toString(16).padStart(2, "0") : color);
@@ -156,6 +163,7 @@ export default class Usage extends View {
     this.problems = [];
     this.lastRun = 0;
     this.hoverBar = null;
+    this.hoverCostDay = null;
     this.hoverRow = null;
     this.keys = cx.focus_handle();
     // Which copy holds the scan (BUSY).
@@ -321,20 +329,30 @@ export default class Usage extends View {
   }
 
   samplesOf(provider, w) {
-    return this.history.samples?.[sampleKey(w.machine ?? "", provider, w)] ?? [];
+    return this.history.samples?.[sampleKey(w.machine ?? "", provider, w, w.account?.id ?? "")] ?? [];
   }
 
   // The rows the widget and the dashboard's limits share: each provider's windows, or its
   // balance.
   limitRows(now) {
     const { providers, balances } = limitsOf(this.history);
+    const rowOf = (provider, account) => ({ provider, account, key: `${provider}@${account?.id ?? ""}` });
     const rows = providers.map(([provider, windows]) => {
       const pick = urgent(windows, now, (w) => this.samplesOf(provider, w));
-      return { provider, windows, pick };
+      return { ...rowOf(provider, windows[0].account ?? null), windows, pick };
     });
-    for (const b of balances) rows.push({ provider: b.provider, balance: b, ...balanceForecast(this.history, b.provider, b.balance.amount, now, b.machine ?? "", b.balance.currency ?? "USD") });
-    const order = ["anthropic", "openai", "zai", "deepseek", "qwen", "kimi"];
-    return rows.sort((a, b) => order.indexOf(a.provider) - order.indexOf(b.provider));
+    for (const b of balances) {
+      const forecast = balanceForecast(this.history, b.provider, b.balance.amount, now, b.machine ?? "", b.balance.currency ?? "USD");
+      // The provider's own daily cost, when it came, is the better measure of the rate.
+      const days = Array.isArray(b.daily?.days) && b.daily.currency === (b.balance.currency ?? "USD") ? b.daily.days.slice(-7) : null;
+      if (days?.length === 7) {
+        const week = days.reduce((a, d) => a + Object.values(d.models ?? {}).reduce((x, v) => x + v, 0), 0);
+        Object.assign(forecast, { week, days: week > 0 ? b.balance.amount / (week / 7) : null });
+      }
+      rows.push({ ...rowOf(b.provider, b.account ?? null), balance: b, ...forecast });
+    }
+    const order = ["anthropic", "openai", "zai", "qwen", "deepseek", "kimi"];
+    return rows.sort((a, b) => order.indexOf(a.provider) - order.indexOf(b.provider) || accountName(a).localeCompare(accountName(b)));
   }
 
   // ---------------------------------------------------------------- the widget
@@ -344,7 +362,7 @@ export default class Usage extends View {
     const now = Date.now();
     const { offset } = localClock(this.history, now);
     const rows = this.limitRows(now);
-    const hovered = rows.find((r) => r.provider === this.hoverRow);
+    const hovered = rows.find((r) => r.key === this.hoverRow);
     const footer = this.widgetFooter(hovered ? [hovered] : rows, now, offset, Boolean(hovered));
     return v_flex()
       .id("usage-widget")
@@ -417,18 +435,18 @@ export default class Usage extends View {
       stale = f.stale;
     }
     return h_flex()
-      .id(`usage-row-${r.provider}`)
+      .id(`usage-row-${r.key}`)
       .h(20)
       .flex_none()
       .gap(6)
       .items_center()
       .when(stale, (el) => el.opacity(0.55))
       .on_hover((on, cx) => {
-        this.hoverRow = on ? r.provider : this.hoverRow === r.provider ? null : this.hoverRow;
+        this.hoverRow = on ? r.key : this.hoverRow === r.key ? null : this.hoverRow;
         cx.notify();
       })
       .child(mark(p.icon, t.muted, 12))
-      .child(div().w(62).flex_none().truncate().child(p.name))
+      .child(div().w(62).flex_none().truncate().child(r.account ? accountName(r, true) : p.name))
       .child(
         div()
           .flex_1()
@@ -449,7 +467,7 @@ export default class Usage extends View {
     const limited = rows.filter((r) => r.pick);
     const out = limited.filter((r) => r.pick.f.runsOut && !r.pick.f.stale).sort((a, b) => a.pick.f.runsOut - b.pick.f.runsOut)[0];
     const gone = limited.find((r) => r.pick.f.kind === "exhausted");
-    const name = (r) => providerOf(r.provider).name;
+    const name = (r) => (r.account ? `${providerOf(r.provider).name} ${accountName(r, true)}` : providerOf(r.provider).name);
     if (gone) return { text: `${name(gone)} is out until ${fmtWhen(gone.pick.f.resets, now, offset)}`, color: t.ansi1 };
     if (out) return { text: `${name(out)} may run out ${fmtWhen(out.pick.f.runsOut, now, offset, true)}`, color: kindColor(t, "over") };
     if (single && rows[0]) {
@@ -628,17 +646,29 @@ export default class Usage extends View {
 
   limitsSection(t, now, offset) {
     const rows = this.limitRows(now);
-    const errors = Object.values(this.history.machines).flatMap((m) => m.problems ?? []).filter((p) => /^(deepseek|zai):/.test(p));
+    const errors = Object.values(this.history.machines).flatMap((m) => m.problems ?? []).filter((p) => /^(deepseek|zai|qwen)\b/.test(p));
     const hasClaude = rows.some((r) => r.provider === "anthropic");
-    const cards = rows.map((r) => (r.balance ? this.balanceCard(t, r, now) : this.limitCard(t, r, now, offset)));
-    if (!hasClaude && this.settings.agents.claude) cards.unshift(this.claudeSetupCard(t));
-    for (const e of errors) cards.push(this.card(t).child(div().text_size(TEXT.small).text_color(t.ansi1).child(`${e}.`)));
-    if (!cards.length) cards.push(this.card(t).child(div().text_size(TEXT.small).text_color(t.dim).child(this.busy ? "Reading usage…" : "No limits reported yet.")));
-    const left = cards.filter((_, i) => i % 2 === 0);
-    const right = cards.filter((_, i) => i % 2 === 1);
+    const cardOf = (r) => this.limitCard(t, r, now, offset);
+    // The agents' own subscriptions (Claude, Codex) on the left, the other providers on the
+    // right; when one side is empty, the cards alternate. Prepaid balances, with their cost
+    // chart, take the full width below.
+    const own = (r) => r.provider === "anthropic" || r.provider === "openai";
+    const quotas = rows.filter((r) => !r.balance);
+    const wide = rows.filter((r) => r.balance).map((r) => this.balanceCard(t, r, now));
+    let left = quotas.filter(own).map(cardOf);
+    let right = quotas.filter((r) => !own(r)).map(cardOf);
+    if (!hasClaude && this.settings.agents.claude) left.unshift(this.claudeSetupCard(t));
+    for (const e of errors) right.push(this.card(t).child(div().text_size(TEXT.small).text_color(t.ansi1).child(`${e}.`)));
+    if (!left.length || !right.length) {
+      const cards = [...left, ...right];
+      if (!cards.length && !wide.length) cards.push(this.card(t).child(div().text_size(TEXT.small).text_color(t.dim).child(this.busy ? "Reading usage…" : "No limits reported yet.")));
+      left = cards.filter((_, i) => i % 2 === 0);
+      right = cards.filter((_, i) => i % 2 === 1);
+    }
     return v_flex()
       .child(this.groupTitle(t, "Limits", rows.length))
-      .child(h_flex().gap(12).items_start().child(v_flex().flex_1().min_w(0).gap(12).children(left)).child(v_flex().flex_1().min_w(0).gap(12).children(right)));
+      .child(h_flex().gap(12).items_start().child(v_flex().flex_1().min_w(0).gap(12).children(left)).child(v_flex().flex_1().min_w(0).gap(12).children(right)))
+      .when(wide.length > 0, (el) => el.child(v_flex().mt(12).gap(12).children(wide)));
   }
 
   claudeSetupCard(t) {
@@ -665,6 +695,7 @@ export default class Usage extends View {
           .items_center()
           .child(mark(p.icon, t.muted, 14))
           .child(div().font_medium().child(p.name))
+          .when(Boolean(r.account), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.small).text_color(t.muted).child(accountName(r))))
           .when(Boolean(first.plan), (el) => el.child(div().text_size(TEXT.small).text_color(t.dim).child(first.plan)))
           .child(div().flex_1())
           .child(div().text_size(TEXT.caption).text_color(stale ? t.ansi3 : t.dim).tooltip(first.machine ? `From ${first.machine}` : "From this computer").child(fmtAgo(at, now))),
@@ -727,6 +758,7 @@ export default class Usage extends View {
           .items_center()
           .child(mark(p.icon, t.muted, 14))
           .child(div().font_medium().child(p.name))
+          .when(Boolean(r.account), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.small).text_color(t.muted).child(accountName(r))))
           .child(div().text_size(TEXT.small).text_color(t.dim).child("balance"))
           .child(div().flex_1())
           .child(div().text_size(TEXT.caption).text_color(t.dim).child(fmtAgo(b.at, now))),
@@ -743,7 +775,82 @@ export default class Usage extends View {
           .text_size(TEXT.caption)
           .text_color(r.days !== null ? color : t.dim)
           .child(r.days !== null ? `${fmtCost(r.week, true)} spent in 7 days · lasts ~${fmtSpan(r.days * DAY)} at that rate` : r.week === null ? `No forecast for ${b.balance.currency}` : "No priced spend in 7 days"),
-      );
+      )
+      .when(Array.isArray(b.daily?.days) && b.daily.days.length > 0, (el) => el.child(this.costChart(t, r.key, b.daily.days)));
+  }
+
+  // The provider's own cost by day, stacked by model, as its usage page shows it.
+  costChart(t, rowKey, days) {
+    const totals = {};
+    for (const d of days) for (const [m, v] of Object.entries(d.models ?? {})) totals[m] = (totals[m] ?? 0) + v;
+    const models = Object.entries(totals).sort((a, b) => b[1] - a[1]).map(([m]) => m);
+    const palette = [t.ansi3, t.ansi4, t.ansi5, t.ansi6, t.ansi2, t.ansi1];
+    const colorOf = (m) => palette[models.indexOf(m) % palette.length];
+    const sum = (d) => Object.values(d.models ?? {}).reduce((a, x) => a + x, 0);
+    const max = Math.max(1e-9, ...days.map(sum));
+    const total = Object.values(totals).reduce((a, x) => a + x, 0);
+    const hover = days.find((d) => `${rowKey}|${d.date}` === this.hoverCostDay);
+    const hoverText = hover
+      ? `${fmtDay(hover.date)}: ${fmtCost(sum(hover))}${Object.entries(hover.models ?? {}).sort((a, b) => b[1] - a[1]).map(([m, v]) => ` · ${m} ${fmtCost(v)}`).join("")}`
+      : null;
+    const labels = new Set([0, Math.round((days.length - 1) / 3), Math.round(((days.length - 1) * 2) / 3), days.length - 1]);
+    return v_flex()
+      .mt(4)
+      .gap(4)
+      .child(
+        h_flex()
+          .gap(10)
+          .items_center()
+          .child(div().text_size(TEXT.small).text_color(t.muted).child(`Cost ${fmtCost(total)}`))
+          .child(div().text_size(TEXT.caption).text_color(t.dim).child(`${days.length} days`))
+          .child(div().flex_1())
+          .children(
+            models.map((m) =>
+              h_flex()
+                .gap(5)
+                .items_center()
+                .text_size(TEXT.caption)
+                .child(div().size(7).rounded_full().bg(colorOf(m)))
+                .child(div().text_color(t.muted).child(m))
+                .child(div().text_color(t.dim).child(fmtCost(totals[m]))),
+            ),
+          ),
+      )
+      .child(
+        h_flex()
+          .h(72)
+          .gap(2)
+          .items_end()
+          .children(
+            days.map((d) =>
+              v_flex()
+                .id(`usage-cost-${rowKey}-${d.date}`)
+                .flex_1()
+                .h_full()
+                .justify_end()
+                .rounded(RADIUS.small)
+                .when(this.hoverCostDay === `${rowKey}|${d.date}`, (el) => el.bg(t.hover))
+                .on_hover((on, cx) => {
+                  const key = `${rowKey}|${d.date}`;
+                  this.hoverCostDay = on ? key : this.hoverCostDay === key ? null : this.hoverCostDay;
+                  cx.notify();
+                })
+                .children(
+                  models
+                    .filter((m) => d.models?.[m])
+                    .reverse()
+                    .map((m) => div().w_full().h(Math.max(1, (d.models[m] / max) * 68)).bg(colorOf(m))),
+                ),
+            ),
+          ),
+      )
+      .child(
+        h_flex()
+          .h(14)
+          .gap(2)
+          .children(days.map((d, i) => div().flex_1().min_w(0).text_size(TEXT.badge).text_color(t.dim).overflow_hidden().child(labels.has(i) ? fmtDay(d.date) : ""))),
+      )
+      .child(div().h(16).text_size(TEXT.caption).text_color(t.muted).truncate().child(hoverText ?? " "));
   }
 
   // ---------------------------------------------------------------- totals and bars

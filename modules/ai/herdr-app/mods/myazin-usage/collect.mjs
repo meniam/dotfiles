@@ -11,7 +11,7 @@
 // the agents reported and, with --online, DeepSeek's balance and z.ai's quota.
 //
 //   node collect.mjs [--cache DIR] [--tz ZONE] [--agents claude,codex,pi,qwen]
-//                    [--online deepseek,zai] [--prices JSON] [--hours 192]
+//                    [--online deepseek,zai,qwen] [--prices JSON] [--hours 192]
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -330,6 +330,7 @@ function codexLine(f, line) {
     f.project = typeof p.cwd === "string" ? p.cwd : f.project;
     f.session = p.id ?? p.session_id ?? f.session;
     f.provider = p.model_provider ?? f.provider;
+    if (typeof p.creator_account_id === "string" && p.creator_account_id) f.account = p.creator_account_id;
     // A subagent's session repeats its parent's limits: keep only the parent's.
     f.child = Boolean(isObject(p.source) && p.source.subagent);
     return;
@@ -352,7 +353,7 @@ function codexLine(f, line) {
   // from the growth of the running total. Kept apart and used only without records.
   if (isObject(p.rate_limits) && !f.child) {
     const rl = p.rate_limits;
-    if (rl.limit_id === undefined || rl.limit_id === "codex") f.limits = { at: ts, primary: rl.primary ?? null, secondary: rl.secondary ?? null, plan: rl.plan_type ?? null };
+    if (rl.limit_id === undefined || rl.limit_id === "codex") f.limits = { at: ts, primary: rl.primary ?? null, secondary: rl.secondary ?? null, plan: rl.plan_type ?? null, account: f.account ?? null };
   }
   const total = p.info?.total_token_usage;
   if (!isObject(total)) return;
@@ -564,38 +565,85 @@ function aggregate(state) {
 
 // ---------------------------------------------------------------- limits
 
-function claudeLimits() {
-  const q = readJson(CLAUDE_QUOTA, null);
-  if (!isObject(q)) return null;
-  let at = q.at;
-  if (!at) {
-    try {
-      at = fs.statSync(CLAUDE_QUOTA).mtimeMs;
-    } catch {}
-  }
-  const windows = [];
-  if (Number.isFinite(q.fiveHour?.pct)) windows.push({ id: "5h", length: 5 * HOUR, pct: q.fiveHour.pct, resets: time(q.fiveHour.resets) || null });
-  if (Number.isFinite(q.week?.pct)) windows.push({ id: "week", length: 168 * HOUR, pct: q.week.pct, resets: time(q.week.resets) || null });
-  return windows.length ? { provider: "anthropic", source: "claude", at, windows } : null;
+// The account a reading belongs to: a stable id, and an email to show when known.
+const accountOf = (id, email = null) => (id ? { id: String(id), label: typeof email === "string" && email ? email : null } : null);
+
+// Claude Code's signed-in account, from its config (~/.claude.json, or the one in
+// CLAUDE_CONFIG_DIR).
+function claudeAccount() {
+  const dir = process.env.CLAUDE_CONFIG_DIR;
+  const c = readJson(dir ? path.join(dir, ".claude.json") : path.join(HOME, ".claude.json"), null);
+  const a = isObject(c?.oauthAccount) ? c.oauthAccount : null;
+  return a?.accountUuid ? accountOf(a.accountUuid, a.emailAddress) : null;
 }
 
-function codexLimits(state) {
-  let best = null;
-  for (const f of Object.values(state.files ?? {})) if (f.agent === "codex" && f.limits && (!best || f.limits.at > best.at)) best = f.limits;
-  if (!best) return null;
-  const windows = [];
-  for (const w of [best.primary, best.secondary]) {
-    if (!isObject(w) || !Number.isFinite(w.used_percent)) continue;
-    const minutes = num(w.window_minutes);
-    windows.push({ id: minutes >= 10000 ? "week" : minutes === 300 ? "5h" : `${minutes}m`, length: minutes * 60e3, pct: w.used_percent, resets: time(w.resets_at) || null });
+// The statusline writes one file per account (claude-quota.<account>.json) with the
+// account inside; an older single claude-quota.json counts for the signed-in account when
+// that account has no file of its own.
+function claudeLimits() {
+  let names = [];
+  try {
+    names = fs.readdirSync(CACHE).filter((n) => /^claude-quota(\.[A-Za-z0-9-]+)?\.json$/.test(n));
+  } catch {}
+  const current = claudeAccount();
+  const best = new Map();
+  for (const name of names) {
+    const file = path.join(CACHE, name);
+    const q = readJson(file, null);
+    if (!isObject(q)) continue;
+    const account = isObject(q.account) && q.account.id ? accountOf(q.account.id, q.account.email) : name === "claude-quota.json" ? current : null;
+    let at = q.at;
+    if (!at) {
+      try {
+        at = fs.statSync(file).mtimeMs;
+      } catch {}
+    }
+    const windows = [];
+    if (Number.isFinite(q.fiveHour?.pct)) windows.push({ id: "5h", length: 5 * HOUR, pct: q.fiveHour.pct, resets: time(q.fiveHour.resets) || null });
+    if (Number.isFinite(q.week?.pct)) windows.push({ id: "week", length: 168 * HOUR, pct: q.week.pct, resets: time(q.week.resets) || null });
+    if (!windows.length) continue;
+    const key = account?.id ?? "";
+    const own = name !== "claude-quota.json";
+    const old = best.get(key);
+    if (!old || (own && !old.own) || (own === old.own && at > old.at)) best.set(key, { provider: "anthropic", source: "claude", at, account, windows, own });
   }
-  return windows.length ? { provider: "openai", source: "codex", at: best.at, plan: best.plan, windows } : null;
+  return [...best.values()].map(({ own, ...l }) => l);
+}
+
+// Codex: each session names the account it ran under (creator_account_id); the newest
+// reading of each account counts. Emails come from auth.json, remembered per account
+// because only the signed-in one is there.
+function codexLimits(state) {
+  try {
+    const auth = readJson(path.join(process.env.CODEX_HOME || path.join(HOME, ".codex"), "auth.json"), null);
+    const id = auth?.tokens?.account_id;
+    const claims = JSON.parse(Buffer.from(String(auth?.tokens?.id_token ?? "").split(".")[1] ?? "", "base64url").toString("utf8"));
+    if (typeof id === "string" && typeof claims?.email === "string") (state.codexAccounts ??= {})[id] = claims.email;
+  } catch {}
+  const best = new Map();
+  for (const f of Object.values(state.files ?? {})) {
+    if (f.agent !== "codex" || !f.limits) continue;
+    const key = f.limits.account ?? "";
+    const old = best.get(key);
+    if (!old || f.limits.at > old.at) best.set(key, f.limits);
+  }
+  const out = [];
+  for (const [key, l] of best) {
+    const windows = [];
+    for (const w of [l.primary, l.secondary]) {
+      if (!isObject(w) || !Number.isFinite(w.used_percent)) continue;
+      const minutes = num(w.window_minutes);
+      windows.push({ id: minutes >= 10000 ? "week" : minutes === 300 ? "5h" : `${minutes}m`, length: minutes * 60e3, pct: w.used_percent, resets: time(w.resets_at) || null });
+    }
+    if (windows.length) out.push({ provider: "openai", source: "codex", at: l.at, plan: l.plan, account: accountOf(key, state.codexAccounts?.[key]), windows });
+  }
+  return out;
 }
 
 // An API key from the environment, else from the person's interactive shell: Herdr runs
 // programs with the login environment, and keys often live in what ~/.zshrc sources. Only
 // the one variable is asked for; the key stays in this process, never printed or saved.
-const KEY_SHAPE = /^[\x21-\x7e]{8,512}$/;
+const KEY_SHAPE = /^[\x21-\x7e]{8,4096}$/;
 function apiKey(name) {
   const fromEnv = process.env[name];
   if (fromEnv) return KEY_SHAPE.test(fromEnv) ? fromEnv : null;
@@ -609,6 +657,27 @@ function apiKey(name) {
   } catch {
     return null;
   }
+}
+
+// Every variable whose name starts with the prefix, from the environment and the shell,
+// for the providers that may have more than one account (DEEPSEEK_API_KEY_WORK). Only those
+// names are asked for; the values stay in this process.
+function apiKeys(prefix) {
+  const out = {};
+  const shell = process.env.SHELL || "/bin/zsh";
+  if (/^[A-Z_]+$/.test(prefix) && /(^|\/)(zsh|bash)$/.test(shell)) {
+    const script = /zsh$/.test(shell)
+      ? `printf '\\0MARK\\0'; for n in \${(k)parameters[(I)${prefix}*]}; do printf '%s\\0%s\\0' "$n" "\${(P)n}"; done`
+      : `printf '\\0MARK\\0'; for n in $(compgen -v ${prefix}); do printf '%s\\0%s\\0' "$n" "\${!n}"; done`;
+    try {
+      const raw = execFileSync(shell, ["-ic", script], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"] });
+      const parts = raw.slice(raw.lastIndexOf("\0MARK\0") + 6).split("\0");
+      for (let i = 0; i + 1 < parts.length; i += 2) if (parts[i].startsWith(prefix) && KEY_SHAPE.test(parts[i + 1])) out[parts[i]] = parts[i + 1];
+    } catch {}
+  }
+  for (const [n, v] of Object.entries(process.env)) if (n.startsWith(prefix) && v) out[n] = KEY_SHAPE.test(v) ? v : null;
+  for (const n of Object.keys(out)) if (!out[n]) delete out[n];
+  return out;
 }
 
 // A fixed word for what went wrong: provider messages and exceptions can quote the request,
@@ -628,19 +697,74 @@ async function getJson(url, headers) {
   }
 }
 
-// DeepSeek: a prepaid balance (https://api-docs.deepseek.com/api/get-user-balance).
-async function deepseek() {
-  const key = apiKey("DEEPSEEK_API_KEY");
-  if (!key) return { provider: "deepseek", error: "DEEPSEEK_API_KEY is not set in the environment or the shell" };
-  try {
-    const j = await getJson("https://api.deepseek.com/user/balance", { Authorization: `Bearer ${key}`, Accept: "application/json" });
-    const infos = Array.isArray(j?.balance_infos) ? j.balance_infos : [];
-    const b = infos.find((x) => x?.currency === "USD") ?? infos[0];
-    if (!b) throw new Error("no balance in the reply");
-    return { provider: "deepseek", at: Date.now(), balance: { amount: Number(b.total_balance ?? 0), currency: String(b.currency ?? "USD"), available: j.is_available !== false } };
-  } catch (e) {
-    return { provider: "deepseek", error: e.message };
+// DeepSeek: a prepaid balance (https://api-docs.deepseek.com/api/get-user-balance), and,
+// with the web session's token (localStorage.userToken of platform.deepseek.com, in
+// DEEPSEEK_WEB_TOKEN), the cost by day and model the page platform.deepseek.com/usage
+// shows. That endpoint is not documented; without the token the card shows the balance.
+const DEEPSEEK_DAYS = 30;
+async function deepseekDaily(key) {
+  if (!key) return null;
+  const headers = { Authorization: `Bearer ${key}`, Accept: "application/json", "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36" };
+  const today = dayFormat.format(new Date());
+  const [y, m] = today.split("-").map(Number);
+  const months = [[y, m], m === 1 ? [y - 1, 12] : [y, m - 1]];
+  const replies = await Promise.all(months.map(([yy, mm]) => getJson(`https://platform.deepseek.com/api/v0/usage/cost?month=${mm}&year=${yy}`, headers)));
+  const byDay = {};
+  for (const j of replies) {
+    if (j?.code !== 0 || !Array.isArray(j.data?.biz_data)) throw new Error(j?.code === 40002 || j?.code === 40003 ? "DEEPSEEK_WEB_TOKEN has expired, copy localStorage.userToken from platform.deepseek.com again" : "cost request refused");
+    const usd = j.data.biz_data.find((x) => x?.currency === "USD");
+    for (const d of Array.isArray(usd?.days) ? usd.days : []) {
+      if (typeof d?.date !== "string") continue;
+      for (const row of Array.isArray(d.data) ? d.data : []) {
+        const cost = (Array.isArray(row?.usage) ? row.usage : []).reduce((a, u) => a + (Number(u?.amount) || 0), 0);
+        if (cost > 0 && typeof row.model === "string") (byDay[d.date] ??= {})[row.model] = cost;
+      }
+    }
   }
+  const days = [];
+  for (let i = DEEPSEEK_DAYS - 1; i >= 0; i--) {
+    const date = dayFormat.format(new Date(Date.now() - i * 24 * HOUR));
+    days.push({ date, models: byDay[date] ?? {} });
+  }
+  return { currency: "USD", days };
+}
+
+// One account per key: DEEPSEEK_API_KEY, and DEEPSEEK_API_KEY_<NAME> for more, each with
+// its DEEPSEEK_WEB_TOKEN or DEEPSEEK_WEB_TOKEN_<NAME>. The name labels the card.
+async function deepseek() {
+  const keys = apiKeys("DEEPSEEK_");
+  const accounts = Object.keys(keys)
+    .map((n) => /^DEEPSEEK_API_KEY(?:_([A-Z0-9]+))?$/.exec(n))
+    .filter(Boolean)
+    .map((m) => m[1] ?? "");
+  if (!accounts.length) return [{ provider: "deepseek", error: "DEEPSEEK_API_KEY is not set in the environment or the shell" }];
+  return Promise.all(
+    accounts.sort().map(async (suffix) => {
+      const name = suffix.toLowerCase();
+      const account = suffix ? accountOf(name, name) : null;
+      const who = suffix ? `deepseek (${name})` : "deepseek";
+      try {
+        const [j, daily] = await Promise.all([
+          getJson("https://api.deepseek.com/user/balance", { Authorization: `Bearer ${keys[suffix ? `DEEPSEEK_API_KEY_${suffix}` : "DEEPSEEK_API_KEY"]}`, Accept: "application/json" }),
+          deepseekDaily(keys[suffix ? `DEEPSEEK_WEB_TOKEN_${suffix}` : "DEEPSEEK_WEB_TOKEN"]).catch((e) => ({ error: e.message })),
+        ]);
+        const infos = Array.isArray(j?.balance_infos) ? j.balance_infos : [];
+        const b = infos.find((x) => x?.currency === "USD") ?? infos[0];
+        if (!b) throw new Error("no balance in the reply");
+        return {
+          provider: "deepseek",
+          who,
+          account,
+          at: Date.now(),
+          balance: { amount: Number(b.total_balance ?? 0), currency: String(b.currency ?? "USD"), available: j.is_available !== false },
+          ...(daily && !daily.error ? { daily } : {}),
+          ...(daily?.error ? { warning: daily.error } : {}),
+        };
+      } catch (e) {
+        return { provider: "deepseek", who, error: e.message };
+      }
+    }),
+  );
 }
 
 // z.ai's coding plan. The endpoint and its units are not documented; the mapping is what
@@ -663,6 +787,52 @@ async function zai() {
     return { provider: "zai", source: "online", at: Date.now(), plan: typeof j.data?.level === "string" ? j.data.level : null, windows };
   } catch (e) {
     return { provider: "zai", error: e.message };
+  }
+}
+
+// Qwen's subscription (Qwen Code, Agent Mode, Coder, Deep Research share it): the weekly
+// quota the page chat.qwen.ai/settings/usage-billing shows. None of these endpoints is
+// documented. Qwen Code's own OAuth token is refused there, and the web session's access
+// token lives 15 minutes, so the key is the session's refresh_token cookie (30 days),
+// copied from the browser into QWEN_REFRESH_TOKEN. A refresh returns the same refresh
+// token and leaves the browser's session alone; without these headers it is refused.
+const QWEN_HEADERS = {
+  Accept: "application/json",
+  "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+  source: "web",
+  Version: "0.3.63",
+  Timezone: new Date().toString().replace(/\s*\(.+\)$/, ""),
+  "x-request-origin": "https://chat.qwen.ai",
+};
+function jwtExpiry(token) {
+  try {
+    const exp = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8")).exp;
+    return Number.isFinite(exp) ? exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+async function qwen() {
+  const key = apiKey("QWEN_REFRESH_TOKEN");
+  if (!key) return { provider: "qwen", error: "QWEN_REFRESH_TOKEN is not set in the environment or the shell" };
+  const expires = jwtExpiry(key);
+  if (expires && expires < Date.now()) return { provider: "qwen", error: "QWEN_REFRESH_TOKEN has expired, copy the refresh_token cookie from chat.qwen.ai again" };
+  const base = "https://sg-entitlement.qwen.com/api/entitlement";
+  try {
+    const r = await getJson("https://auth.qwen.ai/api/v2/auths/refresh", { ...QWEN_HEADERS, Cookie: `refresh_token=${key}` });
+    const access = r?.success === true ? r.data?.access_token : null;
+    if (typeof access !== "string" || !KEY_SHAPE.test(access)) throw new Error("QWEN_REFRESH_TOKEN was refused, copy the refresh_token cookie from chat.qwen.ai again");
+    const headers = { Authorization: `Bearer ${access}`, Accept: "application/json" };
+    const [usage, cards] = await Promise.all([getJson(`${base}/agent/usage`, headers), getJson(`${base}/reset_card/remain`, headers).catch(() => null)]);
+    if (!isObject(usage) || usage.success !== true || !isObject(usage.data)) throw new Error("request refused");
+    const d = usage.data;
+    if (!Number.isFinite(d.remainingPercent)) throw new Error("no quota in the reply");
+    const unused = Array.isArray(cards?.data?.coupons) ? cards.data.coupons.filter((c) => c?.status === "UNUSED" && !(c.gmtExpire < Date.now())).length : 0;
+    const plan = [typeof d.memberType === "string" ? d.memberType : null, unused ? `${unused} reset${unused > 1 ? "s" : ""} left` : null].filter(Boolean).join(" · ") || null;
+    const windows = [{ id: "week", length: 168 * HOUR, pct: Math.max(0, Math.min(100, 100 - d.remainingPercent)), resets: Number.isFinite(d.resetAt) ? d.resetAt : null }];
+    return { provider: "qwen", source: "online", at: Date.now(), plan, windows, ...(expires && expires - Date.now() < 3 * 24 * HOUR ? { warning: "QWEN_REFRESH_TOKEN expires within 3 days, copy the refresh_token cookie from chat.qwen.ai again" } : {}) };
+  } catch (e) {
+    return { provider: "qwen", error: e.message };
   }
 }
 
@@ -700,12 +870,12 @@ async function main() {
   }
   try {
     const state = readJson(STATE, null);
-    const fresh = !isObject(state) || state.v !== VERSION || state.tz !== TZ || state.prices !== PRICE_HASH;
-    const s = fresh ? { v: VERSION, tz: TZ, prices: PRICE_HASH, files: {} } : state;
+    const fresh = !isObject(state) || state.v !== VERSION || state.tz !== TZ || state.prices !== PRICE_HASH || state.accounts !== 1;
+    const s = fresh ? { v: VERSION, tz: TZ, prices: PRICE_HASH, accounts: 1, files: {} } : state;
     const read = scan(s);
     const { days, hours, sessions } = aggregate(s);
-    const limits = [AGENTS.has("claude") ? claudeLimits() : null, AGENTS.has("codex") ? codexLimits(s) : null].filter(Boolean);
-    const online = await Promise.all([ONLINE.has("deepseek") ? deepseek() : null, ONLINE.has("zai") ? zai() : null]);
+    const limits = [...(AGENTS.has("claude") ? claudeLimits() : []), ...(AGENTS.has("codex") ? codexLimits(s) : [])];
+    const online = (await Promise.all([ONLINE.has("deepseek") ? deepseek() : null, ONLINE.has("zai") ? zai() : null, ONLINE.has("qwen") ? qwen() : null])).flat();
     const node = Number(process.versions.node.split(".")[0]);
     const out = {
       v: VERSION,
@@ -723,11 +893,12 @@ async function main() {
       hours,
       sessions,
       limits: [...limits, ...online.filter((o) => o && !o.error && o.windows)],
-      balances: online.filter((o) => o && !o.error && o.balance),
+      balances: online.filter((o) => o && !o.error && o.balance).map(({ who, warning, ...b }) => b),
       problems: [
         ...(node < 26 ? [`Node ${process.versions.node}; Node 26 is expected`] : []),
         ...problems.slice(0, 20),
-        ...online.filter((o) => o?.error).map((o) => `${o.provider}: ${o.error}`),
+        ...online.filter((o) => o?.error).map((o) => `${o.who ?? o.provider}: ${o.error}`),
+        ...online.filter((o) => o?.warning).map((o) => `${o.who ?? o.provider}: ${o.warning}`),
       ],
     };
     out.ms = Date.now() - started;

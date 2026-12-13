@@ -57,7 +57,9 @@ export function parseHistory(text) {
 
 // Where a limit's readings are kept: one series per machine, provider and window, so two
 // machines on different accounts don't mix.
-export const sampleKey = (machine, provider, w) => `${machine}|${provider}:${w.id}`;
+// An account's readings are kept apart; a reading without an account keeps the old key.
+export const sampleKey = (machine, provider, w, account = "") => `${machine}|${provider}${account ? `@${account}` : ""}:${w.id}`;
+export const accountKey = (x) => (typeof x?.account?.id === "string" ? x.account.id : "");
 
 // Folds one collector run into the history. `machine` is "" for this computer.
 export function mergeRun(h, machine, out, now = Date.now()) {
@@ -82,7 +84,7 @@ export function mergeRun(h, machine, out, now = Date.now()) {
   for (const limit of m.limits)
     for (const w of limit.windows ?? []) {
       if (!Number.isFinite(w.pct)) continue;
-      const series = (h.samples[sampleKey(machine, limit.provider, w)] ??= []);
+      const series = (h.samples[sampleKey(machine, limit.provider, w, accountKey(limit))] ??= []);
       const at = limit.at ?? now;
       const last = series.at(-1);
       if (!last || (at > last[0] && (last[1] !== w.pct || at - last[0] > HOUR))) series.push([at, w.pct, w.resets ?? 0]);
@@ -302,29 +304,33 @@ export function year(h, { project = null, now = Date.now() } = {}) {
 
 // ---------------------------------------------------------------- limits
 
-// Every limit across machines, newest reading per provider and window, and the balances.
+// Every limit across machines, newest reading per provider, account and window, and the
+// balances, newest per provider and account. One account read on two machines counts once.
+// Each provider and account is its own entry; windows carry their account.
 export function limitsOf(h) {
   const best = new Map();
   const balances = new Map();
   for (const [machine, m] of Object.entries(h.machines)) {
     for (const limit of m.limits ?? [])
       for (const w of limit.windows ?? []) {
-        const key = `${limit.provider}:${w.id}`;
+        const key = `${limit.provider}@${accountKey(limit)}:${w.id}`;
         const old = best.get(key);
-        if (!old || (limit.at ?? 0) > (old.at ?? 0)) best.set(key, { provider: limit.provider, source: limit.source, plan: limit.plan ?? null, at: limit.at, machine, ...w });
+        if (!old || (limit.at ?? 0) > (old.at ?? 0)) best.set(key, { provider: limit.provider, source: limit.source, plan: limit.plan ?? null, account: limit.account ?? null, at: limit.at, machine, ...w });
       }
     for (const b of m.balances ?? []) {
-      const old = balances.get(b.provider);
-      if (!old || b.at > old.at) balances.set(b.provider, { ...b, machine });
+      const key = `${b.provider}@${accountKey(b)}`;
+      const old = balances.get(key);
+      if (!old || b.at > old.at) balances.set(key, { ...b, machine });
     }
   }
   const byProvider = new Map();
   for (const w of best.values()) {
-    if (!byProvider.has(w.provider)) byProvider.set(w.provider, []);
-    byProvider.get(w.provider).push(w);
+    const key = `${w.provider}@${accountKey(w)}`;
+    if (!byProvider.has(key)) byProvider.set(key, []);
+    byProvider.get(key).push(w);
   }
   for (const ws of byProvider.values()) ws.sort((a, b) => a.length - b.length);
-  return { providers: [...byProvider.entries()], balances: [...balances.values()] };
+  return { providers: [...byProvider.values()].map((ws) => [ws[0].provider, ws]), balances: [...balances.values()] };
 }
 
 // How a window may end: the share used against an even pace, where the present rate

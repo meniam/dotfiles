@@ -140,7 +140,7 @@
             },
             "qwen": {
               "title": "Qwen Code",
-              "description": "The usage log in ~/.qwen/usage. Qwen reports no limits.",
+              "description": "The usage log in ~/.qwen/usage. The quota comes from the online check.",
               "type": "boolean",
               "default": true
             }
@@ -154,13 +154,19 @@
           "properties": {
             "deepseek": {
               "title": "DeepSeek balance",
-              "description": "The prepaid balance, with DEEPSEEK_API_KEY.",
+              "description": "The prepaid balance, with DEEPSEEK_API_KEY; more accounts with DEEPSEEK_API_KEY_<NAME> (and DEEPSEEK_WEB_TOKEN_<NAME>), the name labelling the card. With DEEPSEEK_WEB_TOKEN (localStorage.userToken of platform.deepseek.com) also the cost by day and model for 30 days. That endpoint is not documented by DeepSeek.",
               "type": "boolean",
               "default": true
             },
             "zai": {
               "title": "z.ai quota",
               "description": "The coding plan's five-hour and weekly quota, with ZAI_API_KEY. The endpoint is not documented by z.ai.",
+              "type": "boolean",
+              "default": true
+            },
+            "qwen": {
+              "title": "Qwen quota",
+              "description": "The subscription's weekly quota and reset cards, with QWEN_REFRESH_TOKEN: the refresh_token cookie of chat.qwen.ai (30 days), not Qwen Code's token. The endpoint is not documented by Qwen.",
               "type": "boolean",
               "default": true
             }

@@ -233,3 +233,19 @@ test("limits pick the newest reading per window and keep their machine", () => {
   assert.ok(h.samples[M.sampleKey("vps", "openai", windows[0])]);
   assert.equal(M.balanceForecast(h, "deepseek", 5, NOW, "", balances[0].balance.currency).days, null);
 });
+
+test("accounts of one provider stay apart, and one account on two machines counts once", () => {
+  const h = M.emptyHistory();
+  const limit = (id, at, pct) => ({ provider: "anthropic", source: "claude", at, account: { id, label: `${id}@example.com` }, windows: [{ id: "week", length: 168 * HOUR, pct, resets: NOW + 24 * HOUR }] });
+  M.mergeRun(h, "", run({}, { limits: [limit("home", NOW - HOUR, 90), limit("work", NOW - 2 * HOUR, 10)], balances: [{ provider: "deepseek", at: NOW, account: { id: "work", label: "work" }, balance: { amount: 5, currency: "USD", available: true } }, { provider: "deepseek", at: NOW, balance: { amount: 7, currency: "USD", available: true } }] }), NOW);
+  M.mergeRun(h, "vps", run({}, { limits: [limit("work", NOW, 20)] }), NOW);
+  const { providers, balances } = M.limitsOf(h);
+  const byAccount = Object.fromEntries(providers.map(([p, ws]) => [`${p}@${ws[0].account.id}`, ws[0]]));
+  assert.equal(providers.length, 2);
+  assert.equal(byAccount["anthropic@home"].pct, 90);
+  assert.equal(byAccount["anthropic@work"].pct, 20);
+  assert.equal(byAccount["anthropic@work"].machine, "vps");
+  assert.equal(balances.length, 2);
+  assert.ok(h.samples[M.sampleKey("", "anthropic", { id: "week" }, "home")]);
+  assert.ok(h.samples[M.sampleKey("vps", "anthropic", { id: "week" }, "work")]);
+});
