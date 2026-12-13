@@ -1,17 +1,6 @@
 # Hide Homebrew environment-variable hints without disabling automatic updates.
 export HOMEBREW_NO_ENV_HINTS=1
 
-# UTF-8 everywhere. macOS terminals export LANG on their own, but a container,
-# `ssh -T`, cron, and `docker build` do not: without it sort order, ls, and less
-# fall back to the POSIX locale and mangle non-ASCII output.
-#
-# LC_ALL is set alongside it, as it was in the previous configuration. Note that
-# ssh forwards both (SendEnv LANG LC_*), so a server without this locale answers
-# with `setlocale: LC_ALL: cannot change locale`. Drop the LC_ALL line if that
-# warning shows up more often than the guarantee is worth.
-export LANG="en_US.UTF-8"
-export LC_ALL="en_US.UTF-8"
-
 # less as the pager, with flags that matter for short output:
 #   -F  quit immediately when the text fits on one screen
 #   -R  pass colour escapes through instead of printing them literally

@@ -27,7 +27,7 @@ part of it: Powerlevel10k fetches that when a prompt is first drawn.
 
 ## Configuration layout
 
-GNU Stow links `~/.zshrc` and the numbered files below into
+GNU Stow links `~/.zshrc`, `~/.zprofile` and the numbered files below into
 `${XDG_CONFIG_HOME:-$HOME/.config}/zsh/`. `.zshrc` replays the Powerlevel10k
 instant prompt, returns for non-interactive shells, sources every matching file
 in lexical order, and finally sources the prompt settings.
@@ -35,8 +35,9 @@ in lexical order, and finally sources the prompt settings.
 | File | Responsibility |
 | --- | --- |
 | `00-options.zsh` | Interactive options and the Emacs keymap. |
+| `05-locale.zsh` | `LANG` and `LC_ALL` set to `en_US.UTF-8`; also sourced by `~/.zprofile`. |
 | `10-history.zsh` | Shared history and cache creation under `${ZDOTDIR:-$HOME}/.cache/zsh/`. |
-| `20-path.zsh` | Deduplicated, existence-checked command search paths. |
+| `20-path.zsh` | Deduplicated, existence-checked command search paths; also sourced by `~/.zprofile`. |
 | `30-env.zsh` | `EDITOR`/`VISUAL`, Homebrew, Zoxide, mise, direnv, Yazi, Eza, ripgrep, Micro, Python REPL, and fzf environment settings. |
 | `32-colors.zsh` | The `LS_COLORS` palette and its BSD `LSCOLORS` counterpart. |
 | `40-completion.zsh` | Zsh completion styles, compinit cache, Just completions, and the fzf integration lookup and completion trigger. |
@@ -46,6 +47,13 @@ in lexical order, and finally sources the prompt settings.
 | `80-prompt.zsh` | Fallback prompt for a shell where the theme did not load. |
 | `85-p10k.zsh` | Powerlevel10k settings, generated in full by `p10k configure`. |
 | `90-local.zsh` | Loads the optional untracked `${ZDOTDIR:-$HOME}/.zshrc.local`. |
+
+`~/.zprofile` serves login shells that never read `.zshrc`, such as the
+terminals herdr's `hc` starts. macOS runs `path_helper` before it, which puts
+`/bin` ahead of Homebrew, so a bare `bash` would be Apple's 3.2. The file
+re-sources `05-locale.zsh` and `20-path.zsh`, puts the mise shims first, and
+loads the optional untracked `~/.zprofile.local` for machine-specific lines such
+as the ones installers append.
 
 `85-p10k.zsh` is the one file the loop deliberately skips; `.zshrc` sources it
 afterwards. See [Prompt](#prompt) for why that source line cannot move into the

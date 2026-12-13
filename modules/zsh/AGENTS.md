@@ -6,10 +6,12 @@ The module is stowed into the user's home directory with this layout:
 
 ```text
 ~/.zshrc
+~/.zprofile             # Login shells without .zshrc: locale, PATH, mise shims
 ~/.config/zsh/
 ├── 00-options.zsh      # Shell options
+├── 05-locale.zsh       # LANG and LC_ALL, shared with ~/.zprofile
 ├── 10-history.zsh      # History file and retention settings
-├── 20-path.zsh         # Command search paths
+├── 20-path.zsh         # Command search paths, shared with ~/.zprofile
 ├── 30-env.zsh          # Exported environment variables
 ├── 32-colors.zsh       # LS_COLORS and LSCOLORS palettes
 ├── 40-completion.zsh   # Completion initialization and cache
@@ -45,6 +47,7 @@ Both Powerlevel10k lines in `.zshrc` are written in the literal form `p10k confi
 
 - Put shell options in `00-options.zsh`.
 - Keep history settings in `10-history.zsh` and command lookup paths in `20-path.zsh`.
+- Keep the locale in `05-locale.zsh` and the command paths in `20-path.zsh`: `~/.zprofile` sources both, so edit them there and not in a copy. `.zprofile` itself stays small and runs for login shells that never read `.zshrc`, so it must not print or call interactive-only tools.
 - Put exported environment variables in `30-env.zsh`, colour palettes in `32-colors.zsh`, and completion setup in `40-completion.zsh`. `32-colors.zsh` has to stay ahead of `40-completion.zsh`, whose `list-colors` zstyle reads `LS_COLORS`.
 - Keep plugin initialization in `50-plugins.zsh`, aliases in `60-aliases.zsh`, functions in `70-functions.zsh`, and prompt settings in `80-prompt.zsh`.
 - Leave `85-p10k.zsh` to `p10k configure`. It is generated in full, so a hand edit there is lost on the next wizard run; keep only the theme-independent fallback prompt in `80-prompt.zsh` and machine-specific prompt changes in `.zshrc.local`.
