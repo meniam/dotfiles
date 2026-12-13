@@ -7,6 +7,8 @@ import { duration } from "../settings.js";
 
 // Remote checkouts, and local ones that can't be watched, are read this often (git.poll_every).
 const GIT_FALLBACK_MS = 60000;
+// Catch missed events between one-shot watches.
+const WATCH_VERIFY_MS = 300000;
 const WATCH_DEBOUNCE_MS = 300;
 // How long an ended watch (taken back by Herdr, or cancelled) waits before it is armed again.
 const WATCH_REARM_MS = 2000;
@@ -14,24 +16,47 @@ const WATCH_REARM_MS = 2000;
 // app's open files, or past a machine core's 16 running execs.
 const AT_ONCE = 6;
 
+// Ignore index and object churn. Unknown paths and the root mean a full refresh.
+function affectsRefs(dir, path) {
+  const relative = path.startsWith(dir + "/") ? path.slice(dir.length + 1) : path;
+  return !/^(?:objects(?:\/|$)|(?:worktrees\/[^/]+\/)?index(?:\.lock)?$)/.test(relative);
+}
+
 export const gitMethods = {
   checkNew(cx) {
-    if (!window()?.active) return this.discover(cx);
     const now = Date.now();
+    if (!window()?.active) {
+      if (now < this.nextDiscovery) return;
+      this.nextDiscovery = now + 2000;
+      return this.discover(cx);
+    }
+    this.nextDiscovery = 0;
     const sp = spaces();
     const ps = panes();
     const { checkoutKeyBySpace: places, firstPaneBySpace, spaceByTab } = checkoutSnapshot(sp, ps);
     this.prune(places);
     const used = this.used;
     const changes = new Set();
+    const counts = new Set();
+    const expanded = !this.collapsed();
+    // With no remote machines the local list has no header and is always open.
+    const folded = this.folded.has(null) && !this.remoteMachines(sp.map((w) => ({ w }))).length
+      ? new Set() : this.folded;
     for (const w of sp) {
       if (!this.shown.has(w.id)) this.born[w.id] ??= now;
       const key = places.get(w.id);
+      if (expanded && this.showCounts(w.active) && !folded.has(w.machine ?? null)) {
+        counts.add(key);
+        // Selection can change while a metadata-only read is still running.
+        const needsCounts = this.git[key] && this.git[key].ahead === undefined;
+        if (!this.countKeys.has(key) && (this.inFlight.has(key) || needsCounts)) changes.add(key);
+      }
       const branch = firstPaneBySpace.get(w.id)?.branch;
       if (this.at.has(w.id) && this.at.get(w.id) !== key) changes.add(key);
       if (branch && branch !== this.branches.get(w.id) && this.git[key]?.branch !== branch)
         changes.add(key);
     }
+    this.countKeys = counts;
     this.at = places;
     this.branches = new Map(sp.map((w) => [w.id, firstPaneBySpace.get(w.id)?.branch]));
     for (const [repo, watch] of this.watching) {
@@ -40,7 +65,8 @@ export const gitMethods = {
       for (const key of used) if (this.git[key]?.repo === repo) changes.add(key);
     }
     this.addFinishedWork(changes, ps, spaceByTab, places, used);
-    this.addReconnected(changes, used);
+    const ms = machines();
+    this.addReconnected(changes, used, ms);
     for (const key of changes) {
       if (!used.has(key)) continue;
       if (this.inFlight.has(key)) this.inFlight.set(key, true);
@@ -52,8 +78,9 @@ export const gitMethods = {
       if (this.inFlight.has(key)) continue;
       const info = this.git[key];
       const [machine] = partsOf(key);
-      const fallback = (info || this.unsure.has(key)) && !this.watching.has(info?.repo);
-      if (!(key in this.git) || (fallback && !this.folded.has(machine) && now - this.checked[key] >= every))
+      const interval = this.watching.has(info?.repo) ? WATCH_VERIFY_MS : every;
+      const due = (info || this.unsure.has(key)) && now - this.checked[key] >= interval;
+      if (!(key in this.git) || (due && !folded.has(machine)))
         this.pending.add(key);
     }
 
@@ -61,10 +88,16 @@ export const gitMethods = {
     this.adopt(sp);
     this.answerAsk(cx);
     // Parents and Herdr's order depend only on which spaces sit where, what Git said, and the folders.
-    const sig = `${this.gitVersion}|${this.settings.nest_worktrees}|${[...places].join(";")}|${JSON.stringify(shared("myazin-sidebar.folders") ?? {})}`;
-    if (sig !== this.layoutSig || this.ordering) {
+    const folders = shared("myazin-sidebar.folders") ?? {};
+    const sig = `${this.gitVersion}|${this.settings.nest_worktrees}|${[...places].join(";")}|${JSON.stringify(folders)}`;
+    const changed = sig !== this.layoutSig;
+    if (this.containers && (changed || now >= this.containers.next)) this.containers.update(this, cx, changed);
+    if (changed) {
       this.layoutSig = sig;
+      this.rememberProjects(sp, folders);
       this.publishParents(sp, places);
+      this.reorder();
+    } else if (this.orderingDue(now, ms)) {
       this.reorder();
     }
     let redraw = this.machineListChanged;
@@ -72,7 +105,7 @@ export const gitMethods = {
     if (!this.refreshing && this.before.size) {
       redraw ||= sp.some((w) => {
         const key = places.get(w.id);
-        if (!this.before.has(key) || this.folded.has(w.machine ?? null)) return false;
+        if (!this.before.has(key) || folded.has(w.machine ?? null)) return false;
         const old = this.before.get(key);
         const next = this.git[key];
         if (old?.repo !== next?.repo || old?.linked !== next?.linked) return true;
@@ -101,15 +134,16 @@ export const gitMethods = {
       busy[pane.pane] = pane.status === "working" || !(pane.program?.shell || pane.program?.agent);
       if (this.busy[pane.pane] && !busy[pane.pane]) {
         const key = places.get(spaceByTab.get(pane.tab));
+        if (this.watching.has(this.git[key]?.repo)) continue;
         this.sameRepo(key, used).forEach((k) => due.add(k));
       }
     }
     this.busy = busy;
   },
 
-  addReconnected(due, used) {
+  addReconnected(due, used, ms) {
     const next = {};
-    for (const machine of machines()) {
+    for (const machine of ms) {
       const ready = machine.layout === "ready";
       if (ready && this.ready[machine.name] === false) {
         for (const key of used) if (partsOf(key)[0] === machine.name) due.add(key);
@@ -128,6 +162,7 @@ export const gitMethods = {
   refreshMachines(cx) {
     if (this.loadingMachines || !window()?.active) return;
     this.loadingMachines = true;
+    this.lastMachineRead = Date.now();
     cx.spawn(async () => {
       try {
         const r = await hc(["machine", "ls", "--json"]);
@@ -150,6 +185,7 @@ export const gitMethods = {
   discover(cx) {
     const { checkoutKeyBySpace: places } = checkoutSnapshot(spaces(), panes());
     this.prune(places);
+    this.countKeys.clear();
     if (this.before.size && !this.refreshing) {
       this.before.clear();
       cx.notify();
@@ -169,7 +205,7 @@ export const gitMethods = {
             this.pending.delete(key);
             this.inFlight.set(key, false);
             try {
-              await this.check(key, cx);
+              await this.check(key, cx, this.countKeys.has(key));
             } finally {
               const changed = this.inFlight.get(key);
               this.inFlight.delete(key);
@@ -184,11 +220,11 @@ export const gitMethods = {
     });
   },
 
-  async check(key, cx) {
+  async check(key, cx, withCounts = true) {
     const [on, cwd] = partsOf(key);
     const old = this.git[key];
     try {
-      const info = await readCheckout(cwd, on);
+      const info = await readCheckout(cwd, on, withCounts);
       if (!this.used.has(key)) return;
       this.git[key] = info;
       this.unsure.delete(key);
@@ -211,12 +247,13 @@ export const gitMethods = {
   prune(places) {
     const used = new Set([...places.values()].filter((key) => partsOf(key)[1]));
     this.used = used;
+    // A checkout can disappear before its first Git read completes.
+    for (const key of keyParts.keys()) if (!used.has(key)) keyParts.delete(key);
     for (const id of this.shown) if (!places.has(id)) this.shown.delete(id);
     for (const id of Object.keys(this.born)) if (!places.has(id)) delete this.born[id];
     for (const key of Object.keys(this.git)) {
       if (used.has(key)) continue;
       this.gitVersion++;
-      keyParts.delete(key);
       delete this.git[key];
       delete this.checked[key];
       this.unsure.delete(key);
@@ -231,26 +268,28 @@ export const gitMethods = {
     }
   },
 
-  // A watch on a local repo's shared .git folder: any batch of changes there marks the repo
+  // A watch on a local repo's shared .git folder: a relevant change marks the repo
   // due, and the tick reads its checkouts once the batch has settled. An empty batch means
   // Herdr took the watch back (64 are shared by every mod) or cancelled it; the next one is
   // armed after a pause, so a watch that keeps ending at once can't spin, and the repo is
   // read again, since changes made while unwatched would be missed.
   watch(repo, cx) {
     if (this.watching.has(repo)) return;
-    const [, dir] = partsOf(repo);
+    const [, dir] = JSON.parse(repo);
     const watch = { pending: watchFolder(dir), due: 0 };
     this.watching.set(repo, watch);
     cx.spawn(async (cx) => {
       const pause = (ms) => new Promise((done) => cx.timer.after(ms, done));
       try {
         while (this.watching.get(repo) === watch) {
-          const armed = Date.now();
           const paths = await watch.pending;
           if (this.watching.get(repo) !== watch) return;
-          watch.due = Date.now() + WATCH_DEBOUNCE_MS;
-          if (!paths?.length) await pause(WATCH_REARM_MS);
-          else if (Date.now() - armed < WATCH_DEBOUNCE_MS) await pause(WATCH_DEBOUNCE_MS);
+          if (!paths?.length) {
+            watch.due = Date.now() + WATCH_REARM_MS;
+            await pause(WATCH_REARM_MS);
+          } else if (paths.some((path) => affectsRefs(dir, path))) {
+            watch.due = Date.now() + WATCH_DEBOUNCE_MS;
+          }
           if (this.watching.get(repo) !== watch) return;
           watch.pending = watchFolder(dir);
         }

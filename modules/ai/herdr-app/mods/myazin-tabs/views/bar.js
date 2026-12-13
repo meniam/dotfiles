@@ -5,16 +5,19 @@
 // press: a copy follows the pointer, a line shows where it lands, nothing moves until release.
 // keys.json: "myazin-tabs.panel:files" works like clicking Files; "myazin-tabs.focus:files"
 // opens that panel if needed and gives its mod the keyboard; "myazin-tabs.last" returns to the tab
-// shown before, "myazin-tabs.move-left" / "move-right" move the shown one, "myazin-tabs.list:all"
+// shown before, "myazin-tabs.cycle" / "cycle:back" step through tabs by recent use when
+// tabs.recent_switch is on (else they run tab.next / tab.prev), "myazin-tabs.move-left" / "move-right" move the shown one, "myazin-tabs.list:all"
 // and "list:away" open those lists.
 // Dragging, icons, auto names and wrapping come from Better Tabs 3.3.0 (munza/herdr-mods).
+import { displayNames, HIDE_NAMES } from "../privacy.js";
 import { div } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings, nextCommand } from "herdr";
+import { checking, spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand } from "herdr";
 import { loadSettings, duration } from "../settings.js";
 import { DEFAULT_SETTINGS } from "../defaults.js";
 import { nameMethods, titleText } from "../actions/names.js";
 import { editorMethods } from "../actions/editor.js";
+import * as recent from "../actions/recent.js";
 import { TEXT, Icon, IconButton, DropLine, TabIcon, StatusMark, panesByTab, iconSources, activeFill } from "./ui.js";
 
 
@@ -59,9 +62,24 @@ function tabMoveIndex(tabs, sourceID, targetID, after) {
   return destination === from ? null : destination + 1;
 }
 
+// Shared state persists on disk. Reset it on the first bar of a new runtime.
+let started = false;
 export class Bar {
   init(_props, cx) {
     this.settings = DEFAULT_SETTINGS;
+    this.scroll = ScrollHandle.new();
+    try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
+    if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
+    this.recent = recent.load(localStorage.getItem("recent"));
+    this.recentRun = null;
+    this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
+    this.drag = null;
+    this.barHeight = BAR_HEIGHT;
+    if (checking()) return;
+    if (!started) {
+      started = true;
+      if (shared(HIDE_NAMES)) setShared(HIDE_NAMES, false);
+    }
     cx.spawn(async (cx) => {
       const { settings, problems } = await loadSettings("myazin-tabs", DEFAULT_SETTINGS);
       for (const problem of problems) console.warn(`myazin-tabs mod.json settings: ${problem}`);
@@ -72,23 +90,19 @@ export class Bar {
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
-        if (command.startsWith("panel:")) this.togglePanel(command.slice(6));
+        if (command === "hide-names") setShared(HIDE_NAMES, !shared(HIDE_NAMES));
+        else if (command.startsWith("panel:")) this.togglePanel(command.slice(6));
         else if (command.startsWith("focus:")) this.focusPanel(command.slice(6), cx);
         else if (command.startsWith("open:")) this.focusPanel(command.slice(5), cx, false);
         else if (command.startsWith("list:")) this.openList(command.slice(5));
         else if (command === "editor" || command.startsWith("editor:")) this.openInEditor(command.slice(7));
         else if (command === "last") this.lastTab();
+        else if (command === "cycle" || command === "cycle:back") this.cycleTab(command === "cycle" ? 1 : -1, cx);
         else if (command === "move-left" || command === "move-right") this.moveTab(command === "move-left" ? -1 : 1);
       }
     });
     // Renames run from a timer, never in render.
     cx.timer.every(300, () => this.nameTabs());
-    this.scroll = ScrollHandle.new();
-    try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
-    if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
-    this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
-    this.drag = null;
-    this.barHeight = BAR_HEIGHT;
   }
 
   // ── Wheel ────────────────────────────────────────────────────────────────
@@ -173,17 +187,21 @@ export class Bar {
     // the panel, cmd-t) keeps the panel as it is: it inherits, rather than closing it.
     // "Appeared": first seen under 3 s ago, since a new tab can be listed a tick before it's
     // selected.
-    const ids = new Set(spaces().flatMap((sp) => [sp.id, ...(sp.tabs ?? []).map((tab) => tab.id)]));
+    const ids = new Set();
+    for (const sp of spaces()) {
+      ids.add(sp.id);
+      for (const tab of sp.tabs ?? []) ids.add(tab.id);
+    }
     const nowMs = Date.now();
+    const firstScan = !this.bornAt;
     this.bornAt ??= new Map();
-    for (const id of ids) if (!this.bornAt.has(id)) this.bornAt.set(id, this.seenIds ? nowMs : 0);
+    for (const id of ids) if (!this.bornAt.has(id)) this.bornAt.set(id, firstScan ? 0 : nowMs);
     for (const id of this.bornAt.keys()) if (!ids.has(id)) this.bornAt.delete(id);
     // So does a tab Myazin Files just opened or selected (a file's viewer, a diff: shared
     // myazin-files.opened, actions/open.js panelRun): closing the panel under the click would
     // hide what was clicked. Coming back to that tab later restores its own state.
     const opened = nowMs - (Number(shared("myazin-files.opened")) || 0) < 2000;
     const fresh = opened || (!(key in this.panels) && nowMs - (this.bornAt.get(key) ?? 0) < 3000);
-    this.seenIds = ids;
     if (key !== this.space) {
       const first = this.space === undefined;
       this.space = key; this.pending = null;
@@ -206,7 +224,11 @@ export class Bar {
     this.panels[key] = now;
     // Closed local spaces and tabs are forgotten; a remote one (machine/ id) may only be offline.
     for (const id of Object.keys(this.panels)) if (!ids.has(id) && !id.includes("/")) delete this.panels[id];
-    localStorage.setItem("panels", JSON.stringify(this.panels));
+    try {
+      localStorage.setItem("panels", JSON.stringify(this.panels));
+    } catch (error) {
+      console.warn(`myazin-tabs: couldn't save panel state: ${error?.message ?? error}`);
+    }
   }
 
   // ── Dragging ─────────────────────────────────────────────────────────────
@@ -269,13 +291,14 @@ export class Bar {
   preview(t) {
     const drag = this.drag;
     if (!drag?.active) return null;
-    const width = Math.min(200, Math.max(90, String(drag.label).length * CHAR_WIDTH + 32));
+    const label = this.names.tab(drag.label);
+    const width = Math.min(200, Math.max(90, String(label).length * CHAR_WIDTH + 32));
     const x = drag.point.x - (this.bounds?.x ?? 0);
     // Beside the pointer, so it never covers the tab under it.
     const left = x + width + 12 < (this.width ?? 1200) ? x + 12 : Math.max(0, x - width - 12);
     return h_flex().id("drag-preview").absolute().left(left).top(BAR_PADDING / 2).h(TAB_HEIGHT).w(width).px(9).items_center()
       .rounded(7).border(1).border_color(t.accent).bg(t.raised).text_color(t.foreground).opacity(0.95)
-      .child(div().min_w(0).truncate().child(drag.label));
+      .child(div().min_w(0).truncate().child(label));
   }
 
   // ── Drawing ──────────────────────────────────────────────────────────────
@@ -284,10 +307,46 @@ export class Bar {
 
   // The tab shown before this one, like cd -: in another space, that space is shown first.
   lastTab() {
-    const space = spaces().find((sp) => (sp.tabs ?? []).some((tab) => tab.id === this.previousTab));
+    this.showTab(this.previousTab);
+  }
+
+  showTab(id) {
+    const space = spaces().find((sp) => (sp.tabs ?? []).some((tab) => tab.id === id));
     if (!space) return;
     if (!space.active) run("space.select", { id: space.id });
-    run("tab.select", { id: this.previousTab });
+    run("tab.select", { id });
+  }
+
+  // Ctrl+Tab. With tabs.recent_switch: the tab used before this one, in this space or in any
+  // (tabs.recent_scope); presses within tabs.recent_delay
+  // go further back (actions/recent.js). Off: Herdr's next and previous tab.
+  cycleTab(by, cx) {
+    if (!this.settings.tabs.recent_switch) return run(by > 0 ? "tab.next" : "tab.prev");
+    const all = spaces();
+    const shown = all.find((sp) => sp.active);
+    const from = this.settings.tabs.recent_scope === "all" ? all : shown ? [shown] : [];
+    const existing = from.flatMap((sp) => (sp.tabs ?? []).map((tab) => tab.id));
+    const current = shown?.tabs?.find((tab) => tab.active)?.id;
+    const ms = duration(this.settings.tabs.recent_delay, recent.SESSION_MS);
+    const { session, target } = recent.cycle(this.recentRun, this.recent, existing, current, by, Date.now(), ms);
+    this.recentRun = session;
+    if (!target) return;
+    this.showTab(target);
+    // The run ends after a pause: the tab it stopped on becomes the most recent.
+    cx.timer.after(ms + 50, () => {
+      if (recent.active(this.recentRun, Date.now())) return;
+      this.recentRun = null;
+      this.useTab(this.currentTab);
+    });
+  }
+
+  // Records a shown tab as the most recent, unless a Ctrl+Tab run is passing through it.
+  useTab(id) {
+    if (recent.active(this.recentRun, Date.now())) return;
+    const next = recent.touch(this.recent, id);
+    if (next === this.recent) return;
+    this.recent = next;
+    try { localStorage.setItem("recent", JSON.stringify(next)); } catch { /* kept in memory */ }
   }
 
   // The shown tab past its visible neighbour, around the ends. tab.move {by} counts hidden
@@ -320,7 +379,8 @@ export class Bar {
 
   tab(c, i, space, mine, sources, active, t) {
     const s = this.settings.tabs;
-    const name = s.naming === "title" ? liveLabel(c, mine.find((p) => p.program?.agent) ?? mine[0]) : c.name;
+    const lead = mine.find((p) => p.program?.agent) ?? mine[0];
+    const name = this.names.tab(s.naming === "title" ? liveLabel(c, lead) : c.name, lead?.program?.name);
     const icon = s.show_icon ? TabIcon(mine, t, sources) : null;
     const mark = s.show_status ? StatusMark(c.status, t) : null;
     const drag = this.drag;
@@ -360,6 +420,7 @@ export class Bar {
   // Layout commands wait until the render that asked for them is over: the latest request
   // runs once, right after it.
   afterRender(cx, work) {
+    if (checking()) return;
     this.afterWork = work;
     if (this.afterQueued) return;
     this.afterQueued = true;
@@ -373,6 +434,7 @@ export class Bar {
 
   render(cx) {
     // Whatever woke this render may give a tab a new name; the timer plans it, never render.
+    this.names = displayNames();
     this.namesDirty = true;
     const t = theme();
     const s = this.settings;
@@ -381,14 +443,15 @@ export class Bar {
     const all = space?.tabs ?? [];
     const shown = this.visibleTabs(all);
     const away = all.length - shown.length;
-    const byTab = panesByTab(panes());
-    const sources = iconSources();
+    const needPanes = s.tabs.show_icon || s.tabs.naming === "title";
+    const byTab = needPanes ? panesByTab(panes()) : null;
+    const sources = s.tabs.show_icon ? iconSources() : null;
     const active = shown.findIndex((tab) => tab.active);
-    const current = all.find((tab) => tab.active)?.id;
+    const current = shown[active]?.id;
     if (current && current !== this.currentTab) { this.previousTab = this.currentTab; this.currentTab = current; }
-    const selected = shown[active]?.id;
-    if (!wrap && (selected !== this.selected || active !== this.selectedIndex)) {
-      this.selected = selected;
+    if (current && !checking()) this.useTab(current);
+    if (!wrap && (current !== this.selected || active !== this.selectedIndex)) {
+      this.selected = current;
       this.selectedIndex = active;
       if (active >= 0) this.scroll.scroll_to_item(active);
     }
@@ -400,7 +463,8 @@ export class Bar {
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
     // A button only for a panel the layout has (Myazin Files holds Changes as a tab now).
-    const enabled = (shared("workspace.panels") ?? ["files", "changes"]).filter(
+    const panels = shared("workspace.panels");
+    const enabled = (Array.isArray(panels) ? panels : ["files", "changes"]).filter(
       (id) => s.buttons[id] !== false && (body?.children ?? []).some((c) => c.id === id),
     );
     // The panel restore reads what this render saw; layout() outside render lacks hidden.
@@ -438,7 +502,7 @@ export class Bar {
         this.fitHeight(Math.max(BAR_HEIGHT, Math.round(size.height / (settings().zoom || 1)) + BAR_PADDING))))
       .when(!wrap, (el) => el.h_full().overflow_x_scrollbar().track_scroll(this.scroll)
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } }))
-      .children(shown.map((c, i) => this.tab(c, i, space, byTab.get(c.id) ?? [], sources, active, t)))
+      .children(shown.map((c, i) => this.tab(c, i, space, byTab?.get(c.id) ?? [], sources, active, t)))
       // Wrapped, the + follows the last tab; scrolling, it stays outside so it never scrolls away.
       .when(wrap && s.buttons.new_tab, (el) => el.child(plus));
     const bar = h_flex().id("myazin-tabs-root").relative().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).bg(t.chrome).border_b(1).border_color(t.border)

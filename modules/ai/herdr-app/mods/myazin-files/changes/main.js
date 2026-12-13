@@ -1,3 +1,6 @@
+import { reviewMethods } from "./views/review.js";
+import { releasePictures } from "./git/pictures.js";
+import { toolsMethods, stored } from "./views/tools.js";
 // Myazin Files' Git half (it was the myazin-git mod): a Git sidebar, and the diff tab it
 // opens in the centre. Myazin Files' main.js hands it the copies whose props ask for Git
 // (view: changes, mode: diff, a pane header, a panel key). shared("myazin-git.*") keeps its
@@ -5,13 +8,14 @@
 // The class is built from separate files, so a method used here may live in any of:
 //   git/repository.js   following the repository, the index, history, commit and amend
 //   views/sidebar.js    the tabs, options menu, file groups and commit views
+//   views/search.js     the search row of Changes and Commits
 //   views/diff.js       opening a file in the centre tab, reading it, and drawing it
 //   views/pane-header.js  the header row above a pane
 // git/reads.js reads from Git, git/model.js parses its output, views/ui.js holds every look
 // but the token colours: syntax.js colours a diff's code, and Myazin Files has the same file.
 import { View } from "gpui-kit";
 import { TextareaState, VirtualListScrollHandle } from "gpui-base";
-import { props, shared, setShared, nextCommand, layout, run, notify, closeOverlay, checking } from "herdr";
+import { props, shared, setShared, nextCommand, layout, run, notify, closeOverlay, checking, window as appWindow } from "herdr";
 import { readRadar, announce } from "./git/github.js";
 import { loadSettings, duration } from "../settings.js";
 import { followFileIcons } from "./file-icons.js";
@@ -20,6 +24,7 @@ import { claimDiffTab } from "./tabs.js";
 import { gitMethods } from "./git/repository.js";
 import { sidebarMethods } from "./views/sidebar.js";
 import { changesKeyMethods } from "./views/keys.js";
+import { searchMethods } from "./views/search.js";
 import { diffMethods } from "./views/diff.js";
 import { paneHeaderMethods } from "./views/pane-header.js";
 
@@ -84,17 +89,26 @@ class MyazinGit extends View {
     this.splitOffset = 0;
     this.diffToken = 0;
     this.resetCommits();
+    if (this.mode === "diff") this.initReview();
     if (this.mode === "sidebar") {
+      this.initTools();
       this.initCommitBox(cx);
       // The Changes list's keyboard (views/keys.js).
       this.changesFocus = cx.focus_handle();
       this.changesScroll = VirtualListScrollHandle.new();
+      // The search row of Changes and Commits (views/search.js).
+      this.initSearch(cx);
     }
 
     if (checking()) return;
     this.restoreDiffSelection(p);
-    followFileIcons(this, cx);
-    cx.timer.every(CONTEXT_POLL_MS, (cx) => this.follow(cx));
+    if (this.hostFiles) {
+      // The parent already watches the icon pack and drives the panel timer.
+      Object.defineProperty(this, "fileIcons", { get: () => this.hostFiles.fileIcons });
+    } else {
+      followFileIcons(this, cx);
+      cx.timer.every(CONTEXT_POLL_MS, (cx) => this.follow(cx));
+    }
     this.applySettings(cx);
     // Inside Myazin Files' panel, its loop takes the commands and hands Git its own.
     if (!this.hostFiles)
@@ -110,6 +124,7 @@ class MyazinGit extends View {
   // one that watches. Failures (no gh, logged out, offline) only leave the group empty.
   startRadar(cx) {
     const check = (cx) => {
+      if (this.hidden() || this.disposed) return;
       cx.spawn(async (cx) => {
         try {
           const radar = await readRadar();
@@ -134,7 +149,9 @@ class MyazinGit extends View {
   }
 
   close() {
+    this.disposed = true;
     this.stopWatching();
+    return releasePictures(this.picture);
   }
 
   // `mod.open:myazin-git` from a key. `<mod>.<command>` can't reach a hidden
@@ -200,9 +217,13 @@ class MyazinGit extends View {
         setShared("myazin-git.diff-layout", this.diffLayout);
       }
       // A floor, so a bare number read as milliseconds cannot spin Git.
-      cx.timer.every(Math.max(1000, duration(settings.refresh.status, STATUS_POLL_MS)), (cx) =>
-        this.refresh(cx),
-      );
+      const interval = Math.max(1000, duration(settings.refresh.status, STATUS_POLL_MS));
+      cx.timer.every(interval, (cx) => {
+        // Local events trigger reads immediately. Keep a safety poll for missed
+        // changes, including Git metadata outside a worktree.
+        if (this.mode === "sidebar" && this.watched && Date.now() - this.lastScan < Math.max(interval, 30000)) return;
+        this.refresh(cx, true);
+      });
       cx.notify();
     });
   }
@@ -210,6 +231,9 @@ class MyazinGit extends View {
   // `myazin-git.<command>`, for keys.
   command(command, cx) {
     if (command === "refresh") this.refreshAll(cx);
+    if (command === "refs") this.openRefs(cx);
+    if (command === "ci") this.openCI(cx);
+    if (command === "write") this.openWriter(cx);
     if (["changes", "commit", "prs"].includes(command)) this.setTab(command, cx);
     if (command === "flat" || command === "tree") this.setView(command, cx);
     if (command === "inline" || command === "split") this.setDiffLayout(command, cx);
@@ -221,6 +245,21 @@ class MyazinGit extends View {
   }
 
   follow(cx) {
+    if (this.disposed) return;
+    if (appWindow()?.active === false) { this.away = true; return; }
+    if (this.away) {
+      this.away = false;
+      this.nextScan = 0;
+      this.stale = !this.frozen();
+    }
+    if (this.tool?.range || this.tool?.notes || this.scope === "review") {
+      const updated = shared("myazin-git.review-updated");
+      if (updated !== this.reviewUpdated) {
+        this.reviewUpdated = updated;
+        if (this.tool?.notes) this.tool.notes = stored(this.tool.key).notes ?? [];
+        cx.notify();
+      }
+    }
     // The diff's colouring stopped short of the screen in the last frame: draw again, and it
     // goes on from where it was (views/diff.js runsOf).
     if (this.syntaxBehind) {
@@ -234,9 +273,9 @@ class MyazinGit extends View {
       cx.notify();
     }
     if (this.contextKey() !== this.context) this.refresh(cx);
-    else if (this.stale && !this.hidden()) {
+    else if (this.stale && !this.loading && !this.busy && !this.hidden()) {
       this.stale = false;
-      this.refresh(cx);
+      this.refresh(cx, true);
     }
     if (this.mode === "diff") {
       claimDiffTab(this.diffSpace);
@@ -254,11 +293,11 @@ class MyazinGit extends View {
       !this.busy
     ) {
       this.reload = reload.at;
-      this.refresh(cx);
+      if (!this.frozen()) this.refresh(cx);
     }
   }
 }
 
-Object.assign(MyazinGit.prototype, gitMethods, sidebarMethods, changesKeyMethods, diffMethods, paneHeaderMethods);
+Object.assign(MyazinGit.prototype, gitMethods, toolsMethods, reviewMethods, sidebarMethods, changesKeyMethods, searchMethods, diffMethods, paneHeaderMethods);
 
 export default MyazinGit;

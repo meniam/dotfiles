@@ -10,6 +10,7 @@
 // `token_file`. The config holds no secrets, so this script reads it; the
 // token never reaches it: the shell reads it and hands it to curl on stdin.
 
+import { displayNames } from "./privacy.js";
 import { fieldBorder, fieldLine } from "./field.js";
 import { View, div } from "gpui-kit";
 import * as fs from "fs/promises";
@@ -64,10 +65,13 @@ async function conf(settings) {
   const file = expand(settings.connection.config);
   let config;
   try {
-    config = JSON.parse(await readTextFile(file));
+    const raw = await readTextFile(file);
+    if (raw == null) throw new Error("no such file");
+    config = JSON.parse(raw);
   } catch (e) {
     throw new Error(`Can't read ${settings.connection.config}: ${e?.message ?? e}`);
   }
+  if (!config || typeof config !== "object") throw new Error(`${settings.connection.config} is not a JSON object.`);
   const name = settings.connection.profile || config.default;
   const p = config.profiles?.[name];
   if (!p?.url) throw new Error(`No Sentry profile "${name ?? ""}" in ${settings.connection.config}.`);
@@ -108,6 +112,7 @@ const LINEAR_KEY = /\b([A-Z][A-Z0-9]+-\d+)\b/;
 // Where the lists are kept between openings.
 const CACHE = `${appHome()}/data/myazin-sentry-cache.json`;
 const ALL = "";
+const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 const HEADING_H = 30;
 const ROW_H = 36;
@@ -193,7 +198,6 @@ export default class Sentry extends View {
     });
     cx.spawn(async (cx) => {
       await this.readSettings();
-      await this.readCache(cx);
       await this.start(cx);
       if (p.issue) await this.openById(p.issue, cx);
       cx.notify();
@@ -286,8 +290,11 @@ export default class Sentry extends View {
       if (this.signedOut) this.keys.focus();
       return cx.notify();
     }
-    this.seedAll();
-    this.loadAll(cx);
+    // Only show cached issues after resolving the profile and organization.
+    this.cacheScope = JSON.stringify([this.c.profile, this.c.base, this.org]);
+    this.cache = null;
+    await this.readCache(cx);
+    if (!this.demo) this.loadAll(cx);
   }
 
   projectName() {
@@ -317,7 +324,14 @@ export default class Sentry extends View {
 
   async readCache(cx) {
     if (this.demo) return;
-    this.cache = JSON.parse((await fs.readFile(CACHE, "utf8").catch(() => null)) ?? "{}");
+    // A missing or interrupted cache must never prevent a fresh load.
+    try {
+      const cache = JSON.parse(await fs.readFile(CACHE, "utf8"));
+      if (cache?.scope !== this.cacheScope || !isRecord(cache?.lists)) return;
+      this.cache = cache;
+    } catch {
+      return;
+    }
     this.seedAll();
     cx.notify();
   }
@@ -327,15 +341,31 @@ export default class Sentry extends View {
     if (!kept || this.demo) return;
     for (const t of TABS) {
       const l = this.lists[t.id];
-      if (kept[t.id] && !(l?.loaded && !l.cached)) this.lists[t.id] = { ...l, items: kept[t.id], loaded: true, cached: true, loading: l?.loading };
+      const items = kept[t.id];
+      if (l?.loading || (l?.loaded && !l.cached) || !Array.isArray(items)) continue;
+      if (!items.every((x) => x?.id != null && typeof x.project?.slug === "string" && Array.isArray(x.links))) continue;
+      this.lists[t.id] = { ...l, items, loaded: true, cached: true };
     }
   }
 
-  keep(tab, items) {
+  async keep(tab, items) {
     if (this.demo) return;
-    const c = (this.cache ??= {});
-    ((c.lists ??= {})[this.project ?? ALL] ??= {})[tab] = items;
-    fs.writeFile(CACHE, JSON.stringify(c)).catch(() => {});
+    const c = (this.cache ??= { scope: this.cacheScope });
+    const project = this.project ?? ALL;
+    const kept = c.lists?.[project];
+    c.lists = { ...c.lists, [project]: { ...(isRecord(kept) ? kept : {}), [tab]: items } };
+    // Tabs finish independently. Serialize writes and fold pending updates into one snapshot.
+    this.cacheDirty = true;
+    if (this.writingCache) return;
+    this.writingCache = true;
+    try {
+      while (this.cacheDirty) {
+        this.cacheDirty = false;
+        await fs.writeFile(CACHE, JSON.stringify(this.cache)).catch(() => {});
+      }
+    } finally {
+      this.writingCache = false;
+    }
   }
 
   issuesPath(query) {
@@ -348,16 +378,19 @@ export default class Sentry extends View {
     if (l.loading || !this.org) return;
     l.loading = true;
     cx.notify();
-    const project = this.project;
+    const path = this.issuesPath(TABS.find((t) => t.id === tab).query);
     cx.spawn(async (cx) => {
       try {
-        const res = await this.api("GET", this.issuesPath(TABS.find((t) => t.id === tab).query));
-        if (project !== this.project) return;
-        l.items = (res ?? []).map(slim);
+        if (this.lists[tab] !== l) return;
+        const res = await this.api("GET", path);
+        if (this.lists[tab] !== l) return;
+        if (!Array.isArray(res)) throw new Error("Invalid Sentry issue list.");
+        l.items = res.map(slim);
         l.error = "";
         l.cached = false;
         this.keep(tab, l.items);
       } catch (e) {
+        if (this.lists[tab] !== l) return;
         if (e?.signedOut) this.signedOut = true;
         l.error = String(e?.message ?? e);
       }
@@ -400,16 +433,18 @@ export default class Sentry extends View {
     cx.notify();
   }
 
-  matches(x) {
+  matches(x, words) {
     const hay = [x.shortId, x.title, x.culprit, x.project?.slug, x.level, x.assignee, x.release].filter(Boolean).join(" ").toLowerCase();
-    return this.filter.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
+    return words.every((w) => hay.includes(w));
   }
 
   // The rows shown, grouped by project when all of them are listed.
   shownRows() {
     const l = this.lists[this.tab];
     const all = !this.project;
-    const rows = (l?.items ?? []).filter((x) => this.matches(x)).map((x) => ({ issue: x, group: all ? x.project.slug : null }));
+    const words = this.filter.toLowerCase().split(/\s+/).filter(Boolean);
+    const items = l?.items ?? [];
+    const rows = (words.length ? items.filter((x) => this.matches(x, words)) : items).map((x) => ({ issue: x, group: all ? x.project.slug : null }));
     if (all) rows.sort((a, b) => a.group.localeCompare(b.group));
     if (this.found && this.filter.trim() === this.found.query) {
       const listed = new Set(rows.map((r) => r.issue.id));
@@ -458,18 +493,20 @@ export default class Sentry extends View {
   // and the tags that tell where it happened.
   loadDetail(cx) {
     const is = this.cur;
+    const request = (this.detailRequest = {});
     cx.spawn(async (cx) => {
       try {
         const [group, event] = await Promise.all([
           this.api("GET", `/issues/${is.id}/`),
           this.api("GET", `/issues/${is.id}/events/latest/`).catch(() => null),
         ]);
-        if (this.cur?.id !== is.id) return;
+        if (this.detailRequest !== request || this.screen !== "issue") return;
         this.cur = slim(group);
         this.detail = { ...describe(event), firstRelease: group.firstRelease?.shortVersion ?? null, lastRelease: group.lastRelease?.shortVersion ?? null };
         this.replaceRow(this.cur);
         this.err = "";
       } catch (e) {
+        if (this.detailRequest !== request || this.screen !== "issue") return;
         this.err = String(e?.message ?? e);
       }
       cx.notify();
@@ -620,9 +657,9 @@ export default class Sentry extends View {
   }
 
   // The agents on an issue: those in a tab named after its short ID.
-  agentsOf(is) {
+  agentsOf(is, snapshot = agents()) {
     if (!is) return [];
-    return agents().filter((a) => a.tab_name?.includes(is.shortId) || a.title?.includes(is.shortId))
+    return snapshot.filter((a) => a.tab_name?.includes(is.shortId) || a.title?.includes(is.shortId))
       .map((a) => ({ name: a.title || a.tab_name, status: a.status, address: a.address }));
   }
 
@@ -645,7 +682,7 @@ export default class Sentry extends View {
     }
     const s = this.spaceFor(is);
     if (!s) return this.say("No space to start it in.", cx, true);
-    if (this.demo) return this.say(`Demo: would open a tab ${is.shortId} in ${s.name} with an agent told to fix it.`, cx);
+    if (this.demo) return this.say(`Demo: would open a tab ${is.shortId} in ${displayNames().name(s.name)} with an agent told to fix it.`, cx);
     this.busy = "Finding the agent to start…";
     cx.notify();
     cx.spawn(async (cx) => {
@@ -665,8 +702,9 @@ export default class Sentry extends View {
   startLine(is) {
     const s = this.spaceFor(is);
     const folder = this.agentFolder(is, s);
-    const at = folder && folder !== (s ? place(s) : null) ? ` at ${folder.replace(home(), "~")}` : "";
-    return `Start: an agent in a tab of ${s?.name ?? "the space shown"}${at}, told to find the cause and fix it`;
+    const names = displayNames();
+    const at = !names.hidden && folder && folder !== (s ? place(s) : null) ? ` at ${folder.replace(home(), "~")}` : "";
+    return `Start: an agent in a tab of ${names.name(s?.name) ?? "the space shown"}${at}, told to find the cause and fix it`;
   }
 
   // ── keys ───────────────────────────────────────────────────────────────
@@ -749,9 +787,9 @@ export default class Sentry extends View {
   // An issue's row, one line: its level, short ID and title, the culprit
   // quietly after; then its agents, events, users, when last seen, and who
   // has it, in columns so the rows line up.
-  issueCard(o, is, on) {
+  issueCard(o, is, on, snapshot) {
     const color = levelColor(o, is.level);
-    const ag = this.agentsOf(is);
+    const ag = this.agentsOf(is, snapshot);
     const busy = ag.find((a) => a.status === "working");
     const wide = this.width >= 760;
     const stat = (text, w) => div().flex_none().w(w).text_size(12).text_color(o.muted).font_family(MONO).child(text);
@@ -835,14 +873,16 @@ export default class Sentry extends View {
         : this.tab === "mine" ? "Nothing is assigned to you." : this.tab === "new" ? "Nothing new in the last 24 hours." : "No unresolved issues.";
       if (empty) notes.push(this.note(o, empty));
     }
+    const counts = new Map();
     let last;
     rows.forEach((r, i) => {
+      if (r.group) counts.set(r.group, (counts.get(r.group) ?? 0) + 1);
       if (r.group && r.group !== last) {
-        entries.push({ key: `h-${r.group}`, h: HEADING_H, el: () => this.heading(o, r.group, rows.filter((x) => x.group === r.group).length) });
+        entries.push({ key: `h-${r.group}`, h: HEADING_H, el: () => this.heading(o, r.group, counts.get(r.group)) });
       }
       last = r.group;
       this.entryOf[i] = entries.length;
-      entries.push({ key: `r-${r.issue.id}`, row: i, h: ROW_H, el: () => div().h(ROW_H).pb(2).child(this.issueCard(o, r.issue, i === this.at)) });
+      entries.push({ key: `r-${r.issue.id}`, row: i, h: ROW_H, el: (snapshot) => div().h(ROW_H).pb(2).child(this.issueCard(o, r.issue, i === this.at, snapshot)) });
     });
     return { notes, entries };
   }
@@ -854,7 +894,10 @@ export default class Sentry extends View {
       .when(entries.length > 0, (el) => el.child(
         div().relative().h(Math.min(LIST_H, entries.reduce((h, e) => h + e.h, 0))).min_h(0).flex_shrink(1)
           .child(v_virtual_list("se-rows", entries.length, entries.map((e) => e.h), (i) => entries[i].key,
-            (range) => entries.slice(range.start, range.end).map((e) => e.el())).track_scroll(this.scroll).size_full()
+            (range) => {
+              const snapshot = agents();
+              return entries.slice(range.start, range.end).map((e) => e.el(snapshot));
+            }).track_scroll(this.scroll).size_full()
             .on_item_click((key, cx) => {
               const e = entries.find((x) => x.key === key);
               if (e?.row == null) return;
@@ -933,7 +976,7 @@ export default class Sentry extends View {
               run("agent.focus", { terminal: a.address });
             })
             .child(a.status === "working" ? icon("work", o.work, 14).spin(1100) : a.status === "blocked" ? icon("need", o.need, 14) : icon("idle", o.dim, 14))
-            .child(div().min_w(0).truncate().text_size(12.8).font_medium().text_color(o.fg).child(a.name))
+            .child(div().min_w(0).truncate().text_size(12.8).font_medium().text_color(o.fg).child(displayNames().tab(a.name)))
             .child(div().flex_1())
             .child(div().flex_none().text_size(11).text_color(o.dim).child(a.status ?? ""))))))
       .child(div().flex_none().h(1).bg(o.line))
@@ -1003,8 +1046,10 @@ export default class Sentry extends View {
   render() {
     const t = theme();
     const o = tones(t);
-    this.shown = this.shownRows();
-    if (this.screen === "list") this.at = Math.max(0, Math.min(this.at, this.shown.length - 1));
+    if (this.screen === "list") {
+      this.shown = this.shownRows();
+      this.at = Math.max(0, Math.min(this.at, this.shown.length - 1));
+    }
     const note = this.busy || this.err || this.flash;
     const noteColor = this.busy ? o.accent : this.err ? o.fix : o.muted;
     const scr = this.screen;

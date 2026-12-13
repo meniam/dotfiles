@@ -38,13 +38,21 @@ export const orderMethods = {
   // number keys pick the space the row shows. Runs from the tick, never from a render.
   // Folders group their spaces in Herdr's order too (a folder's spaces together, folders in
   // their order, then the spaces in none), so the number keys follow the list.
+  // The tick has no render frame, so it makes one: folderIndex must place each space by its
+  // checkout, as the list does, not by the folder Herdr made it in. Otherwise a space that
+  // works elsewhere than it started is put in another folder here and in the list, and each
+  // Git refresh undoes a drag inside the list's folder.
   reorder() {
     if (!window()?.active) return;
-    const { sp, out } = this.arrange();
-    const at = this.folderIndex?.(out);
-    const filed = at && [...at.values()].some(Boolean);
-    if (!this.settings.nest_worktrees && !filed) return;
-    this.nest(sp, filed ? this.byFolder(out, at) : out);
+    const go = () => {
+      const { sp, out } = this.arrange();
+      const at = this.folderIndex?.(out);
+      const filed = at && [...at.values()].some(Boolean);
+      if (!this.settings.nest_worktrees && !filed) return;
+      this.nest(sp, filed ? this.byFolder(out, at) : out);
+    };
+    if (this.renderFrame || !this.withFrame) go();
+    else this.withFrame(go);
   },
 
   // Rows grouped by folder within each machine, keeping their order otherwise. A machine's
@@ -86,18 +94,24 @@ export const orderMethods = {
       Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
     const list = sp.map((w, i) => ({ w, i, g: this.git[keyOf(w)] ?? null }));
-    const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.g.repo));
-    const nest = this.settings.nest_worktrees;
-    const nested = (r) => nest && r.g?.linked && mains.has(r.g.repo);
+    // Keep the first main row as the parent even when its worktrees come first.
+    const mains = new Set();
+    const children = new Map();
+    if (this.settings.nest_worktrees) {
+      for (const { g } of list) if (g && !g.linked) mains.add(g.repo);
+      for (const r of list) {
+        if (!r.g?.linked || !mains.has(r.g.repo)) continue;
+        if (!children.has(r.g.repo)) children.set(r.g.repo, []);
+        children.get(r.g.repo).push(r);
+      }
+    }
     const out = [];
-    const placed = new Set(); // repos whose worktrees are listed (under the first of its spaces)
     for (const r of list) {
-      if (nested(r)) continue;
-      const first = r.g && !r.g.linked && !placed.has(r.g.repo);
-      const kids = first ? list.filter((k) => nested(k) && k.g.repo === r.g.repo) : [];
-      out.push({ ...r, tree: null, kids: kids.length });
-      if (!first) continue;
-      placed.add(r.g.repo);
+      if (r.g?.linked && mains.has(r.g.repo)) continue;
+      const kids = r.g && children.get(r.g.repo);
+      out.push({ ...r, tree: null, kids: kids?.length ?? 0 });
+      if (!kids) continue;
+      children.delete(r.g.repo);
       kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
     }
     return { sp, out };
@@ -162,7 +176,7 @@ export const orderMethods = {
     if (!dirty) return;
     // Gone and old: the list alone is empty right after a start.
     for (const [k, c] of Object.entries(this.changed))
-      if (!listed.has(k) && now - c.at > 30 * 86400000) delete this.changed[k];
+      if (!listed.has(k) && (!Number.isFinite(c?.at) || now - c.at > 30 * 86400000)) delete this.changed[k];
     try {
       localStorage.setItem("spaces.changed", JSON.stringify(this.changed));
     } catch {}

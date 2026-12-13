@@ -20,10 +20,11 @@
 // files/model.js says what the data means; views/ui.js holds every look but the token
 // colours: syntax.js colours the file view's code, and changes/syntax.js is a copy.
 import { arm } from "./views/motion.js";
+import { readTrees, storeTrees } from "./files/state.js";
 import MyazinGit from "./changes/main.js";
 import { View } from "gpui-kit";
 import { InputState, ScrollHandle, TextareaState, VirtualListScrollHandle } from "gpui-base";
-import { appHome, checking, exec, nextCommand, props, run, setShared, shared, spaces, window } from "herdr";
+import { appHome, checking, exec, focused, nextCommand, props, run, setShared, shared, spaces, window } from "herdr";
 import { loadSettings, duration } from "./settings.js";
 import { DEFAULT_SETTINGS } from "./defaults.js";
 import { followFileIcons } from "./files/file-icons.js";
@@ -38,10 +39,10 @@ import { filterMethods } from "./views/filter.js";
 import { savedDotfiles, toolMethods } from "./views/tools.js";
 import { keyMethods } from "./views/keys.js";
 import { viewerMethods } from "./views/viewer.js";
-import { editorMethods } from "./views/editor.js";
-import { liveMethods } from "./views/live.js";
+import { editingMethods } from "./views/editing.js";
 import { contextMenuMethods } from "./views/context-menu.js";
 import { fileOpMethods } from "./actions/fileops.js";
+import { DOC_OWNERS, DOCS, workbenchMethods } from "./views/workbench.js";
 
 const SYNC_MS = 300;
 const CLEANUP_KEY = "myazin-files.cleanup";
@@ -51,10 +52,19 @@ const CLEANUP_LIMIT = 256;
 const CLEANUP_DELAY_MS = 10000;
 const CLEANUP_BATCH = 32;
 const CACHE_COPY = /^mods\/myazin-files\/\.cache\/[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/;
-const SWEEP_COPY = /^v[a-z0-9]+(?:-m\d+)?-(?:\d+|[0-9a-f]{16})-\d+\.(?:png|jpe?g|gif|webp|bmp|svg)(?:\.part)?$/i;
+// -m: a Markdown picture, -p: a PDF page, -s: a sanitized SVG (views/previews.js).
+const SWEEP_COPY = /^v[a-z0-9]+(?:-[mps]\d+)?-(?:\d+|[0-9a-f]{16})-\d+\.(?:png|jpe?g|gif|webp|bmp|svg|pdf)(?:\.part)?$/i;
 let cleanupWorker = null;
 const cacheOwners = new Set();
 const cleanupProtectedOwners = new Set();
+// Who may hold picture copies now: open viewers, this realm's owners, and the docs of open
+// viewers (views/workbench.js), whose ids aren't in the viewer registry.
+const liveOwners = () => {
+  const viewers = shared("myazin-files.viewers") ?? {};
+  const owners = [...Object.keys(viewers), ...cacheOwners];
+  for (const [doc, host] of Object.entries(shared(DOC_OWNERS) ?? {})) if (host in viewers || cacheOwners.has(host)) owners.push(doc);
+  return owners;
+};
 
 // Copies that are Git's (changes/main.js, once the myazin-git mod): the Changes panel
 // (props.view "changes"), the diff tab (mode "diff"), a pane header (Herdr's props.pane) and
@@ -68,7 +78,8 @@ const isGitCopy = (p) =>
 
 class BetterFiles extends View {
   init(given, cx) {
-    const p = props() ?? given ?? {};
+    // A doc (views/workbench.js) is a nested copy: its props are the ones it was made with.
+    const p = given?.embedded ? given : props() ?? given ?? {};
     // One mod, two classes: a Git copy becomes a MyazinGit, both being Views, and runs
     // that class's init and methods from here on.
     if (isGitCopy(p)) {
@@ -93,7 +104,8 @@ class BetterFiles extends View {
       ...(shared("mod-icons") ?? {}),
       "myazin-files": "mods/myazin-files/icons/file.svg",
     });
-    followFileIcons(this, cx);
+    // A doc takes its host's icons (views/workbench.js syncDocs) rather than watching too.
+    if (!p.embedded) followFileIcons(this, cx);
     if (this.mode === "viewer") return this.initViewer(p, cx);
     this.initSidebar(cx);
   }
@@ -103,9 +115,15 @@ class BetterFiles extends View {
     if (this.viewerId) cacheOwners.add(this.viewerId);
     this.viewerSpace = p.space;
     this.viewerFile = p.file;
+    // A viewer tab holds file tabs (views/workbench.js); each file is a nested copy, a doc.
+    if (!p.embedded) return this.initHost(p, cx);
+    this.embedded = p.embedded;
+    this.tabId = p.tab;
+    this.docKey = p.docKey;
+    DOCS.set(p.docKey, this);
     // `editing: true` opens the file straight in the editor.
     this.viewerEditing = Boolean(p.editing);
-    this.initEditor(cx);
+    this.edFocus = cx.focus_handle();
     this.codeFocus = cx.focus_handle();
     this.gutterOn = true;
     this.markdownDefault = DEFAULT_SETTINGS.markdown;
@@ -115,11 +133,20 @@ class BetterFiles extends View {
     this.previewScroll = ScrollHandle.new();
     // The file's lines, so a clicked terminal link can scroll to its line.
     this.linesScroll = VirtualListScrollHandle.new();
+    // A table's sideways scroll, so only the columns in view are drawn (views/previews.js).
+    this.tableX = ScrollHandle.new();
     this.syncViewer(cx);
     cx.timer.every(SYNC_MS, (cx) => this.syncViewer(cx));
     cx.spawn(async (cx) => {
       const { settings } = await loadSettings("myazin-files", DEFAULT_SETTINGS);
+      if (this.closed) return;
       this.markdownDefault = ["code", "rich"].includes(settings.markdown) ? settings.markdown : "preview";
+      this.imageHosts = (Array.isArray(settings.markdownImageHosts) ? settings.markdownImageHosts : [])
+        .filter(host => typeof host === "string")
+        .map(host => host.toLowerCase().trim())
+        .slice(0, 64);
+      this.viewerReady = true;
+      this.readMarkdownImages(cx);
       cx.notify();
       // Folding can't change once a view is made, so turning the gutter off starts a new one.
       if (settings.gutter === false) {
@@ -130,16 +157,21 @@ class BetterFiles extends View {
         this.text = undefined;
         this.readFile(cx);
       }
+      this.resumeEditing(cx);
       cx.timer.every(Math.max(500, duration(settings.refresh.file, 2000)), (cx) => {
+        if (window()?.active === false || window()?.visible === false) return;
+        // A doc behind another tab, or in a host not on screen, waits until it shows.
+        if (this.embedded && !this.hostOf()?.shows(this.tabId)) return;
+        const tab = this.viewerEntry()?.tab;
+        if (tab && !spaces().some((s) => s.active && s.tabs?.some((t) => t.active && t.id === tab))) return;
         this.readFile(cx);
-        this.readHunks(cx);
       });
     });
   }
 
   initSidebar(cx, checkingOnly = false) {
     this.startedAt = Date.now();
-    this.saved = new Map();
+    this.saved = checkingOnly ? new Map() : readTrees();
     this.entries = new Map();
     this.folders = new Set();
     this.marks = {};
@@ -174,7 +206,7 @@ class BetterFiles extends View {
       }
       cx.notify();
     });
-    this.treeScroll = ScrollHandle.new();
+    this.treeScroll = VirtualListScrollHandle.new();
     this.treeFocus = cx.focus_handle();
     this.dotfiles = savedDotfiles();
     if (checkingOnly) return;
@@ -189,7 +221,10 @@ class BetterFiles extends View {
     this.findMyazinGit(cx);
     this.findNewAgents(this.on, cx);
     this.agentsOn = this.on ?? null;
-    cx.timer.every(SYNC_MS, (cx) => this.follow(cx));
+    cx.timer.every(SYNC_MS, (cx) => {
+      this.follow(cx);
+      git.follow(cx);
+    });
     cx.spawn(async (cx) => {
       const { settings, problems } = await loadSettings("myazin-files", DEFAULT_SETTINGS);
       for (const problem of problems) console.warn(`myazin-files mod.json settings: ${problem}`);
@@ -206,11 +241,12 @@ class BetterFiles extends View {
         if (command.startsWith("again:")) {
           command = command.slice(6);
           const showing =
-            command === "search" ? this.part === "files" && this.filterOpen
+            command === "search" ? (this.part === "files" ? this.filterOpen : Boolean(this.git?.searchShown()))
             : command === "changes" ? this.part === "git" && this.git?.tab === "changes"
             : false;
           if (showing) {
-            if (command === "search") this.closeFilter(cx);
+            if (command === "search" && this.part === "files") this.closeFilter(cx);
+            else if (command === "search") this.git?.closeSearch(this.git.shownTab(), cx);
             run("layout.hide", { id: "panel" });
             continue;
           }
@@ -219,9 +255,16 @@ class BetterFiles extends View {
           this.showPart("files", cx);
           this.focusTree(cx);
         } else if (command === "search") {
-          // The tree's filter row, open and typed into (myazin-tabs.focus:files:search).
+          // The search row of the tab on show, open and typed into
+          // (myazin-tabs.focus:files:search): Changes and Commits have their own
+          // (changes/views/search.js); the rest, PRs too, open the tree's filter.
+          if (this.part === "git" && this.git?.openSearch(cx)) continue;
           this.showPart("files", cx);
           this.openFilter(cx);
+        } else if (command === "reveal") {
+          // A viewer's Reveal in Files (views/workbench.js askReveal).
+          this.showPart("files", cx);
+          this.followReveal(cx);
         } else if (command === "refresh") {
           if (this.part === "git") this.git?.command("refresh", cx);
           else this.refresh(cx);
@@ -236,21 +279,22 @@ class BetterFiles extends View {
   }
 
   // A closing tab takes its copies of images with it, and any copy still being made when it
-  // closes goes as soon as it's done. Pictures from the web stay: every tab shares them, and
-  // they're downloaded again after a day.
+  // closes goes as soon as it is done.
   async close() {
+    if (this.git) this.rememberTree();
     this.closed = true;
+    // A host's docs keep their drafts, all started at once: the host has only a moment.
+    if (this.isHost) await this.closeHost();
     if (this.mode === "menu") setShared("myazin-files.menu-for", null);
     this.git?.close();
     // Unsaved edits wait as a draft for the next time this file is edited.
     if (this.ed?.dirty) await this.writeDraft().catch(() => {});
     if (cleanupWorker?.owner === this) cleanupWorker = null;
-    this.watchRequest?.cancel?.();
-    this.watchRequest = null;
-    if (this.imageReading || this.markdownLocalPending?.size) this.markCleanupPending(true);
+    this.cancelReads();
+    if (this.imageReading || this.mediaJob) this.markCleanupPending(true);
     cacheOwners.delete(this.viewerId);
     if (cleanupProtectedOwners.delete(this.viewerId)) this.markCleanupPending(false);
-    const copies = [...new Set([this.imageCopy, ...(this.imageCopies ?? []), ...(this.markdownCopies?.values() ?? [])])].filter((c) => c && !c.startsWith("mods/myazin-files/.cache/web-"));
+    const copies = [...new Set([this.imageCopy, ...(this.imageCopies ?? []), ...(this.markdownCopies?.values() ?? []), ...(this.previewCopies ?? [])])].filter((c) => c && !c.startsWith("mods/myazin-files/.cache/web-"));
     this.queueCleanup(copies);
     if (await this.dropCopies(copies)) {
       this.imageCopies?.clear();
@@ -288,8 +332,7 @@ class BetterFiles extends View {
     const overflow = shared(CLEANUP_OVERFLOW) === true;
     if (cleanupWorker || Date.now() < (this.cleanupNext ?? 0) || (!Array.isArray(queue) && !overflow)) return;
     if (Date.now() < (Number(shared("myazin-files.cleanupNotBefore")) || 0)) return;
-    const viewers = shared("myazin-files.viewers") ?? {};
-    const active = [...Object.keys(viewers), ...cacheOwners];
+    const active = liveOwners();
     if (this.mode === "viewer" && this.viewerId) active.push(this.viewerId);
     const batch = (Array.isArray(queue) ? queue : []).filter(path => typeof path === "string" && CACHE_COPY.test(path) &&
       !active.some(id => path.startsWith(`mods/myazin-files/.cache/${id}-`))).slice(0, CLEANUP_BATCH);
@@ -302,7 +345,7 @@ class BetterFiles extends View {
         if (batch.length) {
           const failed = [];
           for (const path of batch) {
-            const owners = [...cacheOwners, ...Object.keys(shared("myazin-files.viewers") ?? {})];
+            const owners = liveOwners();
             if (cleanupWorker !== worker) return;
             if (owners.some(id => path.startsWith(`mods/myazin-files/.cache/${id}-`)) || !(await this.dropCopies([path]))) failed.push(path);
             if (cleanupWorker !== worker) return;
@@ -334,8 +377,7 @@ class BetterFiles extends View {
     const result = await exec(program, args, {}).catch(() => null);
     if (cleanupWorker !== worker || result?.code !== 0 || generation !== (Number(shared(CLEANUP_GENERATION)) || 0) ||
       Date.now() < (Number(shared("myazin-files.cleanupNotBefore")) || 0)) return;
-    const viewers = shared("myazin-files.viewers") ?? {};
-    active = [...new Set([...active, ...Object.keys(viewers), ...cacheOwners])];
+    active = [...new Set([...active, ...liveOwners()])];
     for (const id of cleanupProtectedOwners) if (!active.includes(id)) cleanupProtectedOwners.delete(id);
     const fields = result.stdout.split("\0");
     const count = (fields.length - 1) / 2;
@@ -356,7 +398,7 @@ class BetterFiles extends View {
       this.cleanupConfirmEmpty = false;
       for (const path of names) {
         if (cleanupWorker !== worker || generation !== (Number(shared(CLEANUP_GENERATION)) || 0)) return;
-        const owners = [...cacheOwners, ...Object.keys(shared("myazin-files.viewers") ?? {})];
+        const owners = liveOwners();
         const protectedBy = owners.filter(id => path.startsWith(`mods/myazin-files/.cache/${id}-`));
         if (protectedBy.length) {
           this.cleanupSawProtected = true;
@@ -380,8 +422,20 @@ class BetterFiles extends View {
     }
   }
 
-  // Keeps up with the focused pane, tabs closing, and questions left by the menu.
+  // Avoid writing navigation state on idle timer ticks.
+  rememberTree() {
+    if (!this.root || this.restoreRow != null || this.part !== "files" || this.filterText()) return;
+    if (!this.rootClosed) this.treeRow = Math.floor(this.treeScroll.offset().y / 26);
+    if (this.savedEntries === this.entries && this.savedRow === this.treeRow && this.savedClosed === this.rootClosed) return;
+    this.savedEntries = this.entries;
+    this.savedRow = this.treeRow;
+    this.savedClosed = this.rootClosed;
+    storeTrees(this.saved, this);
+  }
+
   follow(cx) {
+    this.rememberTree();
+    this.followTab(cx);
     this.retryCleanup(cx);
     const space = spaces().find((s) => s.active)?.id ?? null;
     if (space !== this.filterSpace) {
@@ -389,22 +443,20 @@ class BetterFiles extends View {
       // Another space: the panel's content fades in (views/motion.js).
       arm("panel-body", cx);
     }
-    if (this.stale && this.shown()) {
-      this.stale = false;
-      this.refresh(cx);
-    }
-    if (this.placeKey() !== this.key && !this.shown()) this.stale = true;
-    else if (this.placeKey() !== this.key) {
-      this.refresh(cx);
-      if ((this.on ?? null) !== this.agentsOn) {
-        this.agentsOn = this.on ?? null;
-        this.findNewAgents(this.on, cx);
+    if (this.stale || this.placeKey() !== this.key) {
+      this.stale = !this.shown();
+      if (!this.stale) {
+        this.refresh(cx);
+        if ((this.on ?? null) !== this.agentsOn) {
+          this.agentsOn = this.on ?? null;
+          this.findNewAgents(this.on, cx);
+        }
       }
     }
     this.pruneViewers();
     this.syncCompose(cx);
-    this.followTab(cx);
     this.followExpand(cx);
+    this.followReveal(cx);
     this.followTreeAsk(cx);
     this.followGitAsk(cx);
     // The right-click menu closed: its row isn't marked any more.
@@ -468,9 +520,35 @@ class BetterFiles extends View {
     cx.notify();
   }
 
-  render() {
+  render(cx) {
+    // Herdr redraws on tab changes. Defer I/O to the next tick, keeping the
+    // periodic check for changes that do not request a frame.
+    const activeTab = (this.git || this.mode === "viewer") && !checking() && focused()?.tab;
+    if (activeTab && !this.syncQueued && activeTab !== this.renderTab) {
+      this.renderTab = activeTab;
+      this.syncQueued = true;
+      cx.timer.after(0, (cx) => {
+        this.syncQueued = false;
+        if (this.closed) return;
+        if (this.isHost) return this.hostSync(cx);
+        if (this.mode === "viewer") return this.syncViewer(cx);
+        this.follow(cx);
+        this.git.follow(cx);
+      });
+    }
     if (this.mode === "menu") return this.menuView();
-    if (this.mode === "viewer") return this.viewerView();
+    if (this.isHost) return this.hostView();
+    if (this.mode === "viewer") {
+      // The host's asks (views/workbench.js queueDoc) run in a tick of the doc's own.
+      if (this.docQueue?.length && !this.docDrainQueued) {
+        this.docDrainQueued = true;
+        cx.timer.after(0, (cx) => this.drainDoc(cx));
+      }
+      const view = this.viewerView();
+      // Tables, SVG and HTML a render asked for are parsed in steps after it.
+      this.queueJobs?.(cx);
+      return view;
+    }
     if (this.part === "git" && this.git) return this.git.render();
     return this.sidebarView();
   }
@@ -488,10 +566,10 @@ Object.assign(
   toolMethods,
   keyMethods,
   viewerMethods,
-  editorMethods,
-  liveMethods,
+  editingMethods,
   contextMenuMethods,
   fileOpMethods,
+  workbenchMethods,
 );
 
 export default BetterFiles;

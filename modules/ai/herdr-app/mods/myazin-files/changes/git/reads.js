@@ -1,3 +1,4 @@
+import { checkout, decodeStatus, statusArgs } from "./snapshot.js";
 // Reading from Git, with no view state: each function takes a `git(args)` runner
 // and returns plain data. Nothing here fetches, so it all reads the last fetch.
 import { changedFiles, parseLog, commitFiles, githubRepo } from "./model.js";
@@ -7,38 +8,52 @@ const LOG_FORMAT = "--format=%H%x00%h%x00%an%x00%ae%x00%at%x00%P%x00%s%x00%b%x1e
 
 const lines = (text) => text.split("\n").filter(Boolean);
 
+// The two halves of one panel receive the same watch event a few frames apart.
+// Share one read only across consumers, never across hosts or successive reads
+// by the same consumer. A Git write invalidates the slot.
+export function panelStatus(panel, consumer, cwd, on) {
+  const prior = panel.scan;
+  const now = Date.now();
+  if (prior && prior.consumer !== consumer && prior.cwd === cwd && prior.on === on && now - prior.at < 350) {
+    panel.scan = null;
+    return prior.task;
+  }
+  const task = (async () => {
+    const at = await checkout(args => panel.git(args, cwd, on));
+    if (!at) return { top: { code: 1 } };
+    const status = decodeStatus(await panel.git([...statusArgs, "--ignored=matching"], at.root, on));
+    return { top: { code: 0, stdout: at.root + "\n" }, status, at };
+  })();
+  panel.scan = { consumer, cwd, on, at: now, task };
+  return task;
+}
+
 // `paths`, when given, limits the read to them: a diff tab needs its own file, and parsing
 // a repository's 50 000 untracked files took 200 ms on each poll.
-export async function readStatus(git, paths = null) {
+export async function readStatus(git, paths = null, sharedStatus = null) {
   // `--literal-pathspecs`: a name like `[a].txt` is that file, not a pattern.
   const only = paths ? ["--", ...paths] : [];
   const literal = paths ? ["--literal-pathspecs"] : [];
-  const status = await git([
-    ...literal,
-    "status",
-    "--porcelain=v1",
-    "-z",
-    "--no-renames",
-    "--untracked-files=all",
-    ...only,
-  ]);
+  const status = sharedStatus ?? decodeStatus(await git([...literal, ...statusArgs, ...only]));
   if (status.code !== 0) throw Error(status.stderr || "Cannot read changes");
 
-  const staged = await git([...literal, "diff", "--cached", "--numstat", "-z", ...NO_HELPERS, ...only]);
-  const unstaged = await git([...literal, "diff", "--numstat", "-z", ...NO_HELPERS, ...only]);
+  const [staged, unstaged, head] = await Promise.all([
+    git([...literal, "diff", "--cached", "--numstat", "-z", ...NO_HELPERS, ...only]),
+    git([...literal, "diff", "--numstat", "-z", ...NO_HELPERS, ...only]),
+    status.meta ? { code: status.meta.head ? 0 : 1 } : git(["rev-parse", "--verify", "HEAD"]),
+  ]);
   if (staged.code !== 0) throw Error(staged.stderr || "Cannot read change statistics");
   if (unstaged.code !== 0) throw Error(unstaged.stderr || "Cannot read change statistics");
 
-  const head = await git(["rev-parse", "--verify", "HEAD"]);
   return {
     files: changedFiles(status.stdout, [staged.stdout, unstaged.stdout]),
-    hasHead: head.code === 0,
+    hasHead: head.code === 0, meta: status.meta,
   };
 }
 
 // The current branch, and "owner/repo" when origin is on GitHub.
-export async function readBranchAndRepo(git) {
-  const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"]);
+export async function readBranchAndRepo(git, meta) {
+  const branch = meta ? { code: 0, stdout: meta.branch ?? "HEAD" } : await git(["rev-parse", "--abbrev-ref", "HEAD"]);
   // shortcut: only GitHub remotes get a commit link, upgrade when another host is needed.
   const origin = await git(["remote", "get-url", "origin"]);
   return {
@@ -50,7 +65,8 @@ export async function readBranchAndRepo(git) {
 // What to compare HEAD with: its upstream, or on a branch never pushed, the
 // remote's default branch. Null with neither.
 // shortcut: a branch pushed without an upstream compares with the default branch, upgrade by also trying <remote>/<branch>.
-async function comparisonRef(git) {
+async function comparisonRef(git, meta) {
+  if (meta?.upstream) return { ref: "@{u}", name: meta.upstream };
   const upstream = await git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
   if (upstream.code === 0) return { ref: "@{u}", name: upstream.stdout.trim() };
 
@@ -64,16 +80,16 @@ async function comparisonRef(git) {
 
 // The files and commits HEAD has over that ref. `previous` is the last result:
 // this runs with every status poll, and only a new commit or fetch can change it.
-export async function readCommitted(git, previous, fileLimit) {
+export async function readCommitted(git, previous, fileLimit, meta) {
   try {
-    const against = await comparisonRef(git);
+    const against = await comparisonRef(git, meta);
     if (!against) return null;
 
     const base = await git(["merge-base", "HEAD", against.ref]);
-    const head = await git(["rev-parse", "--verify", "HEAD"]);
+    const head = meta?.head ? { code: 0, stdout: meta.head } : await git(["rev-parse", "--verify", "HEAD"]);
     if (base.code !== 0 || head.code !== 0) return null;
     const from = base.stdout.trim();
-    const key = `${from}:${head.stdout.trim()}`;
+    const key = JSON.stringify([from, head.stdout.trim(), against.name, fileLimit]);
     if (previous?.key === key) return previous;
 
     const numstat = await git(["diff", ...NO_HELPERS, "--numstat", "-z", from, "HEAD"]);
@@ -125,7 +141,8 @@ export async function readBehind(git, committed) {
   return behind.code === 0 ? Number(behind.stdout) || 0 : 0;
 }
 
-export async function readLog(git, count, skip) {
+// `extra`: more arguments for `git log`, such as the search's --grep or a hash.
+export async function readLog(git, count, skip, extra = []) {
   const log = await git([
     "log",
     "--no-color",
@@ -136,6 +153,7 @@ export async function readLog(git, count, skip) {
     String(count),
     "--skip",
     String(skip),
+    ...extra,
   ]);
   if (log.code !== 0) throw Error(log.stderr || "Cannot read history");
   return parseLog(log.stdout);
@@ -145,8 +163,7 @@ export async function readCommitFiles(git, hash) {
   // Together, --numstat and --name-status print only the last, so ask twice.
   const show = (flag) =>
     git(["show", "--diff-merges=first-parent", "--format=", ...NO_HELPERS, flag, "-z", hash]);
-  const numstat = await show("--numstat");
-  const names = await show("--name-status");
+  const [numstat, names] = await Promise.all([show("--numstat"), show("--name-status")]);
   if (numstat.code !== 0 || names.code !== 0) {
     throw Error(numstat.stderr || names.stderr || "Cannot read commit");
   }
@@ -155,13 +172,18 @@ export async function readCommitFiles(git, hash) {
 
 // The branch against its upstream, for the sync button: pull when behind, push when
 // ahead, publish a branch that has none, else fetch (as git-changes and Zed choose).
-export async function readSync(git) {
+export async function readSync(git, hasHead, meta) {
+  if (meta) {
+    const remotes = await git(["remote"]);
+    const { branch, upstream, ahead, behind } = meta;
+    return { branch, upstream, ahead, behind, hasHead, remote: lines(remotes.stdout ?? "")[0] ?? null };
+  }
   const branch = await git(["symbolic-ref", "-q", "--short", "HEAD"]);
-  const head = await git(["rev-parse", "--verify", "-q", "HEAD"]);
+  if (hasHead === undefined) hasHead = (await git(["rev-parse", "--verify", "-q", "HEAD"])).code === 0;
   const remotes = await git(["remote"]);
   const sync = {
     branch: branch.code === 0 ? branch.stdout.trim() : null,
-    hasHead: head.code === 0,
+    hasHead,
     remote: lines(remotes.stdout ?? "")[0] ?? null,
     upstream: null,
     ahead: 0,
@@ -197,14 +219,15 @@ export function syncCommands(type, sync) {
   return [["fetch", "--prune"]];
 }
 
-const STASH_FORMAT = "--format=%gd%x1f%s%x1f%ct";
+const STASH_FORMAT = "--format=%gd%x1f%H%x1f%ct%x1f%s";
 
 // Stashes, newest first: { ref, message, time }.
 export async function readStashes(git) {
   const list = await git(["stash", "list", STASH_FORMAT]);
   if (list.code !== 0) return [];
   return lines(list.stdout).map((line) => {
-    const [ref, message, time] = line.split("\x1f");
-    return { ref, message: message ?? "", time: Number(time) || 0 };
+    const [ref, hash, time, ...parts] = line.split("\x1f");
+    const message = parts.join("\x1f");
+    return { ref, hash, message: message ?? "", time: Number(time) || 0 };
   });
 }

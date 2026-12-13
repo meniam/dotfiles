@@ -1,0 +1,14 @@
+{
+  "name": "myazin-usage",
+  "source": {
+    "type": "own"
+  },
+  "installed": {
+    "at": "2026-12-13",
+    "by": "claude-code",
+    "method": "manual: написан с нуля по мотивам мода agent-usage из stefanoginella/herdr-powertools (Apache-2.0); код не копировался"
+  },
+  "version": "1.0.0",
+  "modified": false,
+  "notes": "Сборщик collect.mjs (Node 26) читает Claude Code, Codex, Pi и Qwen Code, кэш скана в ~/.cache/herdr-app/myazin-usage, история в data/myazin-usage-history.json. Квоту Claude пишет ~/.claude/statusline.sh (не в dotfiles) в ~/.cache/herdr-app/myazin-usage/claude-quota.json. Баланс DeepSeek и квота z.ai по DEEPSEEK_API_KEY и ZAI_API_KEY из окружения; эндпоинт z.ai /api/monitor/usage/quota/limit не документирован. Удалённые машины через exec on: node -e, не проверено: на 2026-12-13 машин не было.\n\n2026-12-13 (claude-code): аудит Codex gpt-6.3-astra, 27 замечаний. Исправлено: ключи не попадают в ошибки (фиксированные коды, проверка формы ключа, из оболочки берётся только нужная переменная); Claude считает последний блок потокового ответа; Qwen без двойных рассуждений; Pi без дублей скопированных записей; Codex не зависит от порядка token_count и token_usage_record; цены по провайдеру, смена цен перечитывает всё; перезапись и удаление файлов, разрез UTF-8 на 4 МиБ, битые строки; день по точному времени в поясе; пояс для удалённых машин; один скан на все копии; битая история не перезаписывается; файлы 0600; прогноз по времени чтения; валюта баланса; statusline хранит окно до сброса. Не сделано: подписи часов через переход на летнее время, разделение аккаунтов на разных машинах (кроме серий замеров и баланса), токены сессии за всю жизнь в списке диапазона."
+}

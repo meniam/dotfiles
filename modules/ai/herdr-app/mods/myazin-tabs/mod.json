@@ -1,6 +1,6 @@
 {
   "$schema": "./mod.schema.json",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "place": "none",
   "title": "Myazin's Tabs",
   "overlay": {
@@ -11,7 +11,9 @@
   "settings": {
     "tabs": {
       "close_button": false,
-      "max_width": 160
+      "max_width": 160,
+      "recent_switch": true,
+      "recent_delay": 300
     },
     "buttons": {
       "changes": false
@@ -21,6 +23,12 @@
     }
   },
   "palette": [
+    {
+      "title": "Hide Names / Show Names",
+      "command": "myazin-tabs.hide-names",
+      "group": "View",
+      "words": "privacy screenshot screen sharing recording"
+    },
     {
       "title": "Last tab",
       "command": "myazin-tabs.last",

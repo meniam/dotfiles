@@ -1,0 +1,192 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Myazin Usage mod.json",
+  "description": "What Herdr reads from Myazin's Usage's mod.json, and the settings it takes.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "This file's schema, for editors."
+    },
+    "version": {
+      "type": "string",
+      "description": "The mod's version."
+    },
+    "title": {
+      "type": "string",
+      "description": "The mod's name, as Herdr shows it."
+    },
+    "place": {
+      "enum": [
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "none"
+      ],
+      "description": "Where Herdr first docks the mod. \"none\": only where a layout or another mod puts it."
+    },
+    "size": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Its first size, in pixels."
+    },
+    "focusable": {
+      "type": "boolean",
+      "description": "Lets pane.go give a shown copy the keyboard."
+    },
+    "overlay": {
+      "type": "object",
+      "description": "How mod.open shows it.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "dialog",
+            "popup",
+            "window"
+          ]
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0
+        },
+        "height": {
+          "type": "number",
+          "minimum": 0
+        },
+        "frame": {
+          "enum": [
+            "none"
+          ],
+          "description": "\"none\": no frame around it."
+        },
+        "at": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "palette": {
+      "type": "array",
+      "description": "Entries for the command palette: Herdr's and Myazin's Palette's.",
+      "items": {
+        "type": "object",
+        "required": [
+          "title",
+          "command"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "args": {
+            "type": "object"
+          },
+          "words": {
+            "type": "string",
+            "description": "More words to find it by."
+          },
+          "group": {
+            "type": "string",
+            "description": "Its group in Herdr's palette; Myazin's Palette shows it on the row."
+          }
+        }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "description": "Your changes. A setting left out uses its default.",
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "title": "Key",
+          "description": "The key that opens the usage dashboard, as keys.json spells it.",
+          "type": "string",
+          "format": "key",
+          "x-action": "mod.open:myazin-usage",
+          "pattern": "^\\S+$",
+          "default": "cmd-shift-u"
+        },
+        "agents": {
+          "title": "Agents",
+          "description": "Which agents' files to read, here and on connected machines. An agent turned off keeps its history.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "claude": {
+              "title": "Claude Code",
+              "description": "Transcripts in ~/.claude/projects. The limits come from the statusline's cache.",
+              "type": "boolean",
+              "default": true
+            },
+            "codex": {
+              "title": "Codex",
+              "description": "Sessions in ~/.codex/sessions, with the account's limits.",
+              "type": "boolean",
+              "default": true
+            },
+            "pi": {
+              "title": "Pi",
+              "description": "Sessions in ~/.pi/agent/sessions: DeepSeek, z.ai GLM, Kimi and the rest Pi runs, with the costs Pi works out.",
+              "type": "boolean",
+              "default": true
+            },
+            "qwen": {
+              "title": "Qwen Code",
+              "description": "The usage log in ~/.qwen/usage. Qwen reports no limits.",
+              "type": "boolean",
+              "default": true
+            }
+          }
+        },
+        "online": {
+          "title": "Online checks",
+          "description": "Ask the provider for the account's figures, from this computer only, with the key in the environment Herdr runs programs in.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "deepseek": {
+              "title": "DeepSeek balance",
+              "description": "The prepaid balance, with DEEPSEEK_API_KEY.",
+              "type": "boolean",
+              "default": true
+            },
+            "zai": {
+              "title": "z.ai quota",
+              "description": "The coding plan's five-hour and weekly quota, with ZAI_API_KEY. The endpoint is not documented by z.ai.",
+              "type": "boolean",
+              "default": true
+            }
+          }
+        },
+        "machines": {
+          "title": "Connected machines",
+          "description": "Read the agents on every connected machine too (Node.js there; 26 expected).",
+          "type": "boolean",
+          "default": true
+        },
+        "refresh": {
+          "title": "Refresh",
+          "description": "How often to read again while Herdr is in front.",
+          "type": "string",
+          "format": "duration",
+          "default": "5m"
+        },
+        "prices": {
+          "title": "Prices",
+          "description": "USD per million tokens for models without a price in Pi's table, by model id; * matches any characters. For example {\"gpt-6.3-astra\": {\"input\": 8, \"output\": 40, \"cacheRead\": 0.4}}.",
+          "type": "string",
+          "format": "json",
+          "default": "{}"
+        }
+      }
+    }
+  }
+}

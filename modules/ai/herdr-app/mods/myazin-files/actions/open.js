@@ -27,8 +27,25 @@ const PRUNE_AFTER_MS = 15000;
 
 export const viewerEntries = () => shared(VIEWERS) ?? {};
 
+// Asks kept on a viewer's entry: enough for a quick run of clicks before it looks.
+const MAX_ASKS = 8;
+
+// Which viewer of a space takes a file: one holding it, the one on screen, the one used last.
+// `viewers` are [id, entry] pairs (liveViewers).
+export function pickViewer(viewers, file, shownTab) {
+  const holds = (entry) => (Array.isArray(entry.files) ? entry.files : entry.file ? [entry.file] : []).some((f) => sameFile(f, file));
+  return (
+    viewers.find(([, entry]) => holds(entry)) ??
+    viewers.find(([, entry]) => entry.tab && entry.tab === shownTab) ??
+    [...viewers].sort(([, a], [, b]) => (b.usedAt ?? b.at ?? 0) - (a.usedAt ?? a.at ?? 0))[0] ??
+    null
+  );
+}
+
 export const openMethods = {
   setViewer(id, change) {
+    // A doc's own state goes on its tab in the host (views/workbench.js docChanged).
+    if (this.embedded && id === this.viewerId) return this.docChanged(change);
     const entries = viewerEntries();
     setShared(VIEWERS, { ...entries, [id]: { ...entries[id], ...change } });
   },
@@ -88,48 +105,37 @@ export const openMethods = {
     return id;
   },
 
-  // A click: already open goes to that tab, otherwise it's shown in the shared one.
-  openFile(file, cx) {
-    const space = spaces().find((s) => s.active)?.id;
-    if (!space) return;
-    const viewers = this.liveViewers(space);
-    const open = viewers.find(([, entry]) => sameFile(entry.file, file));
-    if (open) {
-      if (open[1].tab) panelRun("tab.select", { id: open[1].tab });
-    } else {
-      const shared_ = viewers.find(([, entry]) => entry.preview);
-      if (shared_) {
-        const [id, entry] = shared_;
-        this.setViewer(id, { file });
-        if (entry.tab) {
-          run("tab.rename", { id: entry.tab, name: baseName(file.path) });
-          panelRun("tab.select", { id: entry.tab });
-        }
-      } else this.newViewer(file, space, true);
+  // A click: the file opens as a file tab of a viewer in this space (views/workbench.js),
+  // previewed unless `keep`. A viewer already holding it shows it; else the viewer on screen,
+  // else the one used last; with none, a new viewer tab. The viewer hears it through `asks` on
+  // its registry entry.
+  openFile(file, cx, keep = false) {
+    if (this.embedded) {
+      this.docOpen(file, keep);
+      return cx?.notify();
     }
-    cx?.notify();
-  },
-
-  // A double-click: the shared tab holding this file becomes one you keep, and the next
-  // click starts a new shared tab. A double-click has already been a click, so it never
-  // needs a second tab of its own.
-  keepFile(file, cx) {
-    const space = spaces().find((s) => s.active)?.id;
-    const open = this.liveViewers(space).find(([, entry]) => sameFile(entry.file, file));
-    if (open) this.setViewer(open[0], { preview: false });
-    cx?.notify();
-  },
-
-  // From the menu: always a tab of its own.
-  openInNewTab(file, cx) {
     const space = spaces().find((s) => s.active)?.id;
     if (!space) return;
-    const open = this.liveViewers(space).find(([, entry]) => sameFile(entry.file, file));
-    if (open) {
-      this.setViewer(open[0], { preview: false });
-      if (open[1].tab) panelRun("tab.select", { id: open[1].tab });
-    } else this.newViewer(file, space, false);
+    const target = pickViewer(this.liveViewers(space), file, spaces().find((s) => s.id === space)?.tabs?.find((t) => t.active)?.id);
+    if (target) {
+      const [id, entry] = target;
+      const asks = Array.isArray(entry.asks) ? entry.asks.slice(-(MAX_ASKS - 1)) : [];
+      const at = Math.max(Date.now(), (asks[asks.length - 1]?.at ?? 0) + 1);
+      this.setViewer(id, { asks: [...asks, { at, file: { path: file.path, root: file.root, on: file.on ?? null }, keep }] });
+      if (entry.tab) panelRun("tab.select", { id: entry.tab });
+    } else this.newViewer(file, space, !keep);
     cx?.notify();
+  },
+
+  // A double-click: the file's tab becomes one you keep. A double-click has already been a
+  // click, so the ask follows that one's and never makes a second tab.
+  keepFile(file, cx) {
+    this.openFile(file, cx, true);
+  },
+
+  // From the menu: a file tab you keep.
+  openInNewTab(file, cx) {
+    this.openFile(file, cx, true);
   },
 
   // Hands a changed file to Myazin Git, the way its own list does. `top` is the Git

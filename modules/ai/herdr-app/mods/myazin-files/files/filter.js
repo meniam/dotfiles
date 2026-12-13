@@ -10,13 +10,17 @@ export const MAX_INDEXED = 40000;
 // was cut short ends mid-name, so its last piece is dropped.
 export function indexOf(stdout) {
   const text = String(stdout ?? "");
-  const pieces = text.split("\0");
-  const whole = text.endsWith("\0") || !text;
-  if (!whole) pieces.pop();
+  // Stop scanning at the cap without splitting the rest of a large Git listing.
   const files = new Set();
-  let capped = !whole;
-  for (const piece of pieces) {
-    const path = piece.replace(/^\.\//, "");
+  let capped = false;
+  for (let start = 0; start < text.length; ) {
+    const end = text.indexOf("\0", start);
+    if (end < 0) {
+      capped = true;
+      break;
+    }
+    const path = text.slice(start, end).replace(/^\.\//, "");
+    start = end + 1;
     if (!path || path === ".") continue;
     if (files.size >= MAX_INDEXED) {
       capped = true;
@@ -44,6 +48,7 @@ export const isHidden = (path) => path.startsWith(".") || path.includes("/.");
 // Each indexed path with its lower-case name and path and whether it's hidden, worked out once
 // per index: a query typed letter by letter ran them all again for each letter.
 const PREPARED = new WeakMap();
+const LAST_SEARCH = new WeakMap();
 function prepared(index) {
   let entries = PREPARED.get(index);
   if (!entries) {
@@ -109,7 +114,14 @@ export function findMatches(index, query, { dotfiles = true } = {}) {
   };
   let count = 0;
   const squeezed = wanted.replace(/\s+/g, "");
-  for (const entry of prepared(index)) {
+  // Extending a query can only narrow the candidates within the same mode.
+  // Keep even the ones outside the displayed top 200. Switching to a path
+  // search, deleting text or toggling dotfiles starts from the complete index.
+  const last = LAST_SEARCH.get(index);
+  const source = last && last.byPath === byPath && last.dotfiles === dotfiles && wanted.startsWith(last.wanted)
+    ? last.candidates : prepared(index);
+  const candidates = [];
+  for (const entry of source) {
     if (!dotfiles && entry.hidden) continue;
     const text = byPath ? entry.lower : entry.name;
     // Where the name starts in `text`, so marks count from the name.
@@ -117,14 +129,24 @@ export function findMatches(index, query, { dotfiles = true } = {}) {
     const at = text.indexOf(wanted);
     let hit;
     if (at !== -1) {
+      candidates.push(entry);
       count++;
       if (outranked(at === 0, entry.path)) continue;
       count--;
       hit = { path: entry.path, dir: entry.dir, exact: true, early: at === 0, score: 0, at, nameAt };
     }
     else {
-      const found = squeezed && fuzzy(squeezed, text);
+      // A single letter already failed the exact search. Once overflow is known
+      // and the list is all exact, only another exact hit can change the result.
+      if (wanted.length === 1) continue;
+      if (count > MAX_MATCHES && best[MAX_MATCHES - 1].exact) {
+        // No scoring needed now, but this may be a fuzzy hit for the next letter.
+        if (text.includes(squeezed.at(-1))) candidates.push(entry);
+        continue;
+      }
+      const found = fuzzy(squeezed, text);
       if (!found) continue;
+      candidates.push(entry);
       hit = { path: entry.path, dir: entry.dir, exact: false, early: false, score: found.score, found: found.hits, nameAt };
     }
     count++;
@@ -141,6 +163,7 @@ export function findMatches(index, query, { dotfiles = true } = {}) {
     best.splice(lo, 0, hit);
     if (best.length > MAX_MATCHES) best.pop();
   }
+  LAST_SEARCH.set(index, { wanted, byPath, dotfiles, candidates });
   for (const hit of best) {
     if (hit.exact) {
       hit.marks = [];

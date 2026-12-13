@@ -1,5 +1,6 @@
 // A file in the centre pane, read-only, following the file as it changes on disk. Editing
 // belongs in the code editor it can open.
+import { checkGutter } from "../files/gutter.js";
 import { diffTabs } from "../changes/tabs.js";
 import { div, image } from "gpui-kit";
 import { h_flex, v_flex, Editor, EditorState, Scrollbar, v_virtual_list } from "gpui-base";
@@ -9,8 +10,8 @@ import {
   buildRows,
   fileLinesOf,
   hunkKey,
-  isImage,
   isMarkdown,
+  LIVE_MAX_CHARS,
   headingAnchor,
   headingLine,
   REFERENCE,
@@ -24,10 +25,10 @@ import {
 } from "../files/model.js";
 import { WHOLE_FILE_LINES, fenceLanguage, languageOf as lexerLanguage, syntaxColors, tokenizeLine } from "../syntax.js";
 import { JUMP, viewerEntries } from "../actions/open.js";
-import { BUSY, pickCopyImage, pickFetchImage, pickRm } from "../files/shell.js";
+import { BUSY, pickCopyImage, pickRm } from "../files/shell.js";
 import { appIcons, editorId, foundEditors, foundMicro } from "../actions/outside.js";
-import { LIVE_MAX_CHARS } from "./live.js";
 import { fileIcon, isLight } from "../files/file-icons.js";
+import { DRAWN, isPdf, isRaster, kindOf } from "../files/kinds.js";
 import { EmptyState, GUTTER_COLORS, TEXT, FileIcon, IconButton, Loading, Markdown, Message, MenuButton, PaneBar, RAM, TextButton, activeFill, codeFont, codeSize } from "./ui.js";
 
 const CHAR_WIDTH = 0.62; // Of the code font's size, to size the sideways scroll.
@@ -37,6 +38,8 @@ const JUMP_FRESH_MS = 5000;
 const rowHeight = () => Math.round(codeSize() * 1.6);
 const REMOVED_ROW = 8;
 const COLOR_CHARS = 4000;
+// How often the preview beside the editor takes the text again while typing.
+const SIDE_MS = 150;
 const COLOR_TICK_MS = 16;
 
 // Copies go in a hidden folder: saving any other file in a mod's folder makes Herdr reload
@@ -53,21 +56,67 @@ const chord = (event) => {
 };
 const WORD = /[\p{L}\p{N}_]/u;
 
-// A short, stable name for a web address, so the same badge is one file in the cache.
-const webName = (url) => {
-  let hash = 2166136261;
-  for (let i = 0; i < url.length; i++) hash = Math.imul(hash ^ url.charCodeAt(i), 16777619);
-  return `web-${(hash >>> 0).toString(16)}`;
-};
+function selectedColumns(line, from, to) {
+  if (!line.includes("\t")) return line.slice(from, to);
+  let result = "", col = 0;
+  for (const char of line) {
+    const width = char === "\t" ? 4 - (col % 4) : char.length;
+    const overlap = Math.min(to, col + width) - Math.max(from, col);
+    if (overlap > 0) result += overlap === width ? char : " ".repeat(overlap);
+    col += width;
+    if (col >= to) break;
+  }
+  return result;
+}
+
+async function readGutter(file, previous) {
+  const git = (args) => exec("git", ["--no-optional-locks", "--literal-pathspecs", ...args],
+    { cwd: file.root, on: file.on }).catch(() => null);
+  const status = await git(["status", "--porcelain=v1", "--", file.path]);
+  if (!status) return null;
+  if (status.code !== 0 || !status.stdout.trim()) return { hunks: [] };
+  if (status.stdout.startsWith("??"))
+    return { hunks: [{ line: 0, count: Infinity, kind: "added", oldStart: 0, old: [] }] };
+  const diff = await git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U0", "HEAD", "--", file.path]);
+  if (diff?.code !== 0) return null;
+  if (previous?.diff === diff.stdout) return previous;
+  return { hunks: parseHunks(diff.stdout), diff: diff.stdout };
+}
 
 export const viewerMethods = {
+  kind() {
+    const path = this.file?.path;
+    if (this.kindFor !== path) {
+      this.kindFor = path;
+      this.kindIs = path ? kindOf(path) : "text";
+    }
+    return this.kindIs;
+  },
+
+  // "preview" (the table, the picture, the page) or "source", per tab.
+  display() {
+    return this.viewerEntry()?.display === "source" ? "source" : "preview";
+  },
+
+  showsDrawn() {
+    return DRAWN.has(this.kind()) && this.display() === "preview";
+  },
+
+  // Markdown, CSV, SVG and HTML can show their unsaved text drawn beside the editor.
+  sideCapable() {
+    return this.edLanguage === "markdown" || DRAWN.has(this.kind());
+  },
+
   // What this tab shows: the registry, then what it was opened with, after a restart.
+  // A doc's entry is its tab in the host (views/workbench.js docEntry).
   viewerEntry() {
+    if (this.embedded) return this.docEntry();
     return viewerEntries()[this.viewerId] ?? null;
   },
 
   // Runs as the tab opens, which is when the focused tab is its own.
   claimTab() {
+    if (this.embedded) return;
     const entry = this.viewerEntry();
     const where = this.tabSpaces();
     const holds = (other) => Boolean(other.tab) && !this.wrongTab(other, where);
@@ -102,18 +151,36 @@ export const viewerMethods = {
   },
 
   syncViewer(cx) {
-    this.retryCleanup(cx);
+    if (this.docQueue?.length && !this.docDrainQueued) {
+      this.docDrainQueued = true;
+      cx.timer.after(0, (cx) => this.drainDoc(cx));
+    }
+    if (!this.embedded) this.retryCleanup(cx);
     this.claimTab();
     const file = this.viewerEntry()?.file ?? this.viewerFile;
     if (!file) return;
     if (file.path !== this.file?.path || file.root !== this.file?.root || file.on !== this.file?.on) {
-      this.leaveEditor();
+      this.leaveEditor?.();
+      this.editable = undefined;
+      this.edStarting = null;
+      this.editorError = null;
       this.file = { ...file };
+      this.mediaList = this.mediaKeys = null;
+      this.mediaStamps?.clear();
+      this.markdownShown?.clear();
+      this.edDiagrams?.clear();
       this.markedLine = null;
+      this.markedColumn = null;
+      this.imageSources = this.blocksOf = this.blocksText = this.blocks = null;
       this.imageShown = null;
       this.imageFor = null;
+      this.imageSize = null;
+      this.raw = undefined;
+      this.dropJobs?.();
+      this.tableShown = null;
       this.reading = null;
       this.diffing = null;
+      this.gutterCheck = this.nextGutter = this.hunksFrom = null;
       this.text = undefined;
       this.problem = null;
       this.code?.release();
@@ -121,71 +188,74 @@ export const viewerMethods = {
       this.hunks = [];
       this.openHunks = new Set();
       this.readFile(cx);
-      this.readHunks(cx);
       cx.notify();
     }
     this.takeJump(cx);
-    this.resumeEditing(cx);
+    if (this.viewerReady) this.resumeEditing(cx);
     this.publishHead();
     this.colorStep(cx);
+    if (this.tableShown) this.followTable(cx);
+    // The preview beside the editor catches the last keystrokes and their pictures.
+    if (this.sideOn()) {
+      if (this.sideSnap?.version !== this.ed.version) cx.notify();
+      this.readMarkdownImages(cx);
+    }
   },
 
-  // A terminal link with a line asked for this file: scroll there once the lines are drawn.
+  // A terminal link with a line (and a column) asked for this file, on its machine: scroll
+  // there once the lines are drawn, and put the editor's cursor on that column.
   takeJump(cx) {
     const jump = shared(JUMP);
     if (!jump || jump.at === this.jumpAt || jump.path !== this.file?.path) return;
+    if ((jump.on ?? null) !== (this.file.on ?? null)) return;
     if (Date.now() - jump.at > JUMP_FRESH_MS) return;
     this.jumpAt = jump.at;
     this.jumpLine = jump.line;
+    this.jumpColumn = Number.isInteger(jump.column) && jump.column > 0 ? jump.column : null;
     if (this.ed && jump.line) {
-      this.ed.setSelection(this.ed.doc.lineStart(jump.line - 1));
+      this.ed.setSelection(this.ed.doc.posOf(jump.line - 1, (this.jumpColumn ?? 1) - 1));
       this.jumpLine = null;
+      this.jumpColumn = null;
       this.revealCursor(true);
     }
     cx.notify();
   },
 
-  // Asked on every check, not just when the text changes: a commit clears marks without
-  // touching the file.
-  readHunks(cx) {
+  readHunks(cx, text) {
     const file = this.file;
-    if (!file || !this.gutterOn || this.diffing || isImage(file.path)) return;
-    this.diffing = file;
-    cx.spawn(async (cx) => {
-      const git = (args) =>
-        exec("git", ["--no-optional-locks", ...args], { cwd: file.root, on: file.on }).catch(() => null);
-      let marks = [];
-      const status = await git(["status", "--porcelain=v1", "--", file.path]);
-      if (status?.code === 0 && status.stdout.startsWith("??")) {
-        marks = [{ line: 0, count: Infinity, kind: "added", oldStart: 0, old: [] }];
-      } else if (status?.code === 0 && status.stdout.trim()) {
-        const diff = await git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U0", "HEAD", "--", file.path]);
-        if (diff?.code === 0) {
-          // The same diff as last time changes nothing: parsing and comparing a big one every
-          // two seconds took 40 ms.
-          if (this.hunksFrom?.file === file && this.hunksFrom.stdout === diff.stdout && this.hunks === this.hunksFrom.marks) {
-            if (this.diffing === file) this.diffing = null;
-            return;
-          }
-          marks = parseHunks(diff.stdout);
-          this.hunksFrom = { file, stdout: diff.stdout, marks };
-        }
-      }
-      if (!(marks.length && marks[0].count !== Infinity)) this.hunksFrom = null;
-      if (this.diffing === file) this.diffing = null;
-      if (this.file !== file) return;
-      if (JSON.stringify(marks) !== JSON.stringify(this.hunks)) {
-        this.hunks = marks;
-        cx.notify();
-      } else if (this.hunksFrom?.marks === marks) this.hunks = marks;
-    });
+    if (!file || !this.gutterOn || isRaster(file.path) || isPdf(file.path) || typeof text !== "string") return;
+    const event = shared("myazin-git.reload");
+    const reload = event?.root && (event.on ?? null) === (file.on ?? null) &&
+      (file.root === event.root || file.path.startsWith(event.root + "/")) ? event.at : null;
+    checkGutter(this, cx, text, reload, readGutter);
   },
 
   // Only a real change touches the view, so the place you're reading stays put.
   readFile(cx) {
     if (this.closed) return;
     const file = this.file;
-    if (file && isImage(file.path)) return this.readImage(cx);
+    // Keep parsers, media transfer and zoom code out of the tree and plain text views.
+    if (file && !this.queueJobs && !["text", "markdown"].includes(this.kind())) {
+      if (this.loadingPreviews) return;
+      this.loadingPreviews = true;
+      cx.spawn(async (cx) => {
+        try {
+          const { previewMethods } = await import("./previews.js");
+          if (this.closed) return;
+          Object.assign(this, previewMethods);
+          this.previewError = null;
+          this.readFile(cx);
+        } catch (error) {
+          this.previewError = "Could not load previews: " + error.message;
+        } finally {
+          this.loadingPreviews = false;
+          if (!this.closed) cx.notify();
+        }
+      });
+      return;
+    }
+    if (file && isRaster(file.path)) return this.readImage(cx);
+    if (file && isPdf(file.path)) return this.readPdf(cx);
     if (!file || this.reading) return;
     this.reading = file;
     cx.spawn(async (cx) => {
@@ -198,8 +268,14 @@ export const viewerMethods = {
         shown = { problem: "This file can't be shown: it's too large, or can't be read." };
       }
       if (this.reading === file) this.reading = null;
-      if (this.file !== file) return;
-      this.editorDisk(raw, cx);
+      if (this.closed || this.file !== file) return;
+      if (!shown.problem) this.readHunks(cx, raw);
+      // Tables, SVG and HTML draw the whole text Herdr read (up to 1 MiB), not the viewer's
+      // cut of it; their views bound their own work.
+      const whole = !shown.problem && DRAWN.has(this.kind()) ? raw : undefined;
+      const changed = (shown.problem ?? null) !== this.problem || shown.text !== this.text || whole !== this.raw;
+      this.raw = whole;
+      this.editorDisk?.(raw, cx);
       if (shown.problem) {
         this.problem = shown.problem;
         this.text = undefined;
@@ -207,7 +283,7 @@ export const viewerMethods = {
         this.code = null;
         // The preview is the editor read-only: it would go on showing the old text over the
         // message. Edits being made stay, a save brings the file back.
-        this.closeReading();
+        this.closeReading?.();
       } else if (shown.text !== this.text) {
         this.problem = null;
         this.text = shown.text;
@@ -217,7 +293,10 @@ export const viewerMethods = {
         }
       }
       this.readMarkdownImages(cx);
-      cx.notify();
+      if (changed) {
+        if (this.viewerReady) this.resumeEditing(cx, raw);
+        cx.notify();
+      }
     });
   },
 
@@ -240,6 +319,7 @@ export const viewerMethods = {
   // What the pane's header row says, the same row a diff uses: file, folder, and whether
   // this is the shared tab.
   viewerHead() {
+    if (this.isHost) return this.hostHead();
     const file = this.file;
     if (!file) return null;
     const name = baseName(file.path);
@@ -254,6 +334,8 @@ export const viewerMethods = {
   },
 
   publishHead() {
+    // A doc's host publishes for the pane they share.
+    if (this.embedded) return;
     // Never onto a tab in another space: that one has its own viewer.
     const entry = this.viewerEntry();
     const tab = entry && !this.wrongTab(entry) ? entry.tab : null;
@@ -268,6 +350,8 @@ export const viewerMethods = {
   // Myazin Git' pane header shows a published title. With any other header, the file
   // draws its own row, so there's always exactly one.
   headerShowsTitle() {
+    // A doc sits under its host's tab strip and draws its own row for its side's actions.
+    if (this.embedded) return false;
     const find = (node) =>
       node?.content?.pane?.header?.content?.mod ?? (node?.children ?? []).map(find).find(Boolean);
     return find(layout()) === "myazin-files";
@@ -275,19 +359,135 @@ export const viewerMethods = {
 
   // The file as rows, the way Myazin Git draws a diff. Herdr's editor can't mark a line,
   // and marks laid over it slid as it scrolled, but here a line's colour is part of its row.
+  // Cache geometry while dragging. Removed-line markers are shorter than text rows.
+  lineLayout(lines) {
+    const height = rowHeight();
+    const cached = this.lineLayoutCache;
+    if (cached && cached.lines === lines && cached.hunks === this.hunks &&
+        cached.open === this.openHunks && cached.height === height) return cached;
+    const rows = buildRows(lines, this.hunks ?? [], this.openHunks);
+    let sized = height, ends = null;
+    if (rows.some(row => row.type === "removed")) {
+      let y = 0;
+      sized = rows.map(row => row.type === "removed" ? REMOVED_ROW : height);
+      ends = sized.map(h => (y += h));
+    }
+    const widest = lines.reduce((most, line) => Math.max(most, line.length), 0);
+    this.lineSelection = null;
+    this.lineDragging = false;
+    return this.lineLayoutCache = { lines, hunks: this.hunks, open: this.openHunks, height, rows, sized, ends, widest };
+  },
+
+  linePoint(event) {
+    const { rows, height, ends } = this.lineLayoutCache;
+    const y = event.local_position.y / zoom() + this.linesScroll.offset().y;
+    let index = Math.floor(y / height);
+    if (ends) {
+      let lo = 0, hi = ends.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (ends[mid] <= y) lo = mid + 1;
+        else hi = mid;
+      }
+      index = lo;
+    }
+    const x = event.local_position.x / zoom() - 3 - codeSize() * 3.5;
+    const col = Math.round(x / (this.codeCharW ?? codeSize() * CHAR_WIDTH));
+    return { index, col: Math.max(0, Math.min(col, rows[index]?.text?.length ?? 0)) };
+  },
+
+  lineDown(event, cx) {
+    if (!event.local_position) return;
+    this.codeFocus.focus();
+    const point = this.linePoint(event);
+    this.pressedRow = this.lineLayoutCache.rows[point.index];
+    const text = this.lineLayoutCache.rows[point.index]?.text;
+    this.lineDragging = false;
+    this.lineMoved = false;
+    if (text == null) {
+      this.lineSelection = null;
+    } else {
+      const anchor = { ...point }, head = { ...point };
+      if (event.click_count >= 3) {
+        anchor.col = 0;
+        head.col = text.length;
+      } else if (event.click_count === 2) {
+        while (anchor.col && WORD.test(text[anchor.col - 1])) anchor.col--;
+        while (head.col < text.length && WORD.test(text[head.col])) head.col++;
+      } else {
+        this.lineDragging = true;
+        if (event.modifiers?.shift && this.lineSelection) Object.assign(anchor, this.lineSelection.anchor);
+      }
+      this.lineSelection = { anchor, head };
+      this.lineMoved = event.click_count > 1 || Boolean(event.modifiers?.shift);
+    }
+    cx.notify();
+  },
+
+  lineMove(event, cx) {
+    if (!this.lineDragging || !event.local_position || event.pressed_button !== "left") return;
+    const next = this.linePoint(event);
+    const rows = this.lineLayoutCache.rows;
+    if (next.index < 0) Object.assign(next, { index: 0, col: 0 });
+    if (next.index >= rows.length) Object.assign(next, { index: rows.length - 1, col: rows.at(-1).text?.length ?? 0 });
+    const { head } = this.lineSelection;
+    if (next.index === head.index && next.col === head.col) return;
+    this.lineMoved = true;
+    this.lineSelection.head = next;
+    cx.notify();
+  },
+
+  lineRange() {
+    if (!this.lineSelection) return null;
+    const { anchor, head } = this.lineSelection;
+    const delta = anchor.index - head.index || anchor.col - head.col;
+    if (!delta) return null;
+    return delta < 0 ? [anchor, head] : [head, anchor];
+  },
+
+  lineKey(event, cx) {
+    const key = chord(event);
+    if (!this.lineLayoutCache) return;
+    const { rows } = this.lineLayoutCache;
+    if (key === "escape") {
+      this.lineSelection = null;
+    } else if (key === "cmd-a" || key === "ctrl-a") {
+      this.lineSelection = { anchor: { index: 0, col: 0 }, head: { index: rows.length - 1, col: rows.at(-1).text?.length ?? 0 }, all: true };
+    } else if (key === "cmd-c" || key === "ctrl-c") {
+      if (this.lineSelection?.all) cx.write_to_clipboard(this.text);
+      else {
+        const range = this.lineRange();
+        if (!range) return;
+        const [start, end] = range;
+        const raw = this.text.includes("\t") ? this.text.split("\n") : null;
+        const parts = [];
+        for (let i = start.index; i <= end.index; i++) {
+          const row = rows[i];
+          if (row.type === "removed") continue;
+          const line = raw && row.type === "line" ? raw[row.number - 1].replace(/\r$/, "") : row.text;
+          const from = i === start.index ? start.col : 0;
+          const to = i === end.index ? end.col : row.text.length;
+          // Tabs occupy several display cells. Copy the original character when fully selected.
+          parts.push(selectedColumns(line, from, to));
+        }
+        if (parts.length) cx.write_to_clipboard(parts.join("\n"));
+      }
+    } else return;
+    cx.stop_propagation();
+    cx.notify();
+  },
+
   linesView() {
     const lines = this.fileLines();
     const runs = this.lineRuns(lines);
-    const rows = buildRows(lines, this.hunks ?? [], this.openHunks);
-    const height = rowHeight();
-    const sized = rows.some((row) => row.type === "removed")
-      ? rows.map((row) => (row.type === "removed" ? REMOVED_ROW : height))
-      : height;
+    const { rows, sized, widest } = this.lineLayout(lines);
     const listId = `viewer-lines-${this.viewerId}-${this.file.path}`;
     if (this.jumpLine && this.text !== undefined) {
       const index = rows.findIndex((row) => row.type === "line" && row.number === this.jumpLine);
       if (index >= 0) this.linesScroll?.scroll_to_item(index, "center");
       this.markedLine = this.jumpLine;
+      // Kept for Edit, which puts the cursor on the link's column.
+      this.markedColumn = this.jumpColumn ?? null;
       this.jumpLine = null;
     }
     const list = v_virtual_list(
@@ -295,15 +495,18 @@ export const viewerMethods = {
       rows.length,
       sized,
       (i) => rows[i].key,
-      (range) => rows.slice(range.start, range.end).map((row) => this.fileRow(row, runs)),
+      (range) => rows.slice(range.start, range.end).map((row, i) => this.fileRow(row, runs, range.start + i)),
     )
       // A handler per list, not per row: Herdr's virtual lists allow no handlers in a row.
-      .on_item_click((key, cx) => this.toggleChange(rows.find((row) => row.key === key), cx))
+      .on_item_click((key, cx) => {
+        if (!this.lineMoved && this.pressedRow?.key === key) this.toggleChange(this.pressedRow, cx);
+      })
       .when(Boolean(this.linesScroll), (el) => el.track_scroll(this.linesScroll))
       .size_full();
-    const widest = lines.reduce((most, line) => Math.max(most, line.length), 0);
     return div()
       .id("viewer-lines")
+      .track_focus(this.codeFocus)
+      .on_key_down((event, cx) => this.lineKey(event, cx))
       .flex_1()
       .min_h(0)
       .min_w(0)
@@ -320,6 +523,18 @@ export const viewerMethods = {
               .w_full()
               .min_w(Math.max(300, (widest * CHAR_WIDTH + LINE_COLUMNS) * codeSize()))
               .h_full()
+              .id("viewer-line-content")
+              .relative()
+              .on_mouse_down("left", (event, cx) => this.lineDown(event, cx))
+              .on_window_mouse_move((event, cx) => this.lineMove(event, cx))
+              .on_window_mouse_up("left", () => (this.lineDragging = false))
+              .child(div().id("viewer-line-probe").absolute().invisible().whitespace_nowrap().on_size_change((size, cx) => {
+                const width = size.width / zoom() / 100;
+                if (width > 0 && Math.abs(width - (this.codeCharW ?? 0)) > 0.001) {
+                  this.codeCharW = width;
+                  cx.notify();
+                }
+              }).child("0".repeat(100)))
               .child(list),
           ),
       )
@@ -330,6 +545,7 @@ export const viewerMethods = {
   toggleChange(row, cx) {
     if (!row?.hunk?.old.length) return;
     const key = hunkKey(row.hunk);
+    this.openHunks = new Set(this.openHunks);
     if (!this.openHunks.delete(key)) this.openHunks.add(key);
     cx.notify();
   },
@@ -428,7 +644,7 @@ export const viewerMethods = {
     return known;
   },
 
-  fileRow(row, lineRuns) {
+  fileRow(row, lineRuns, index) {
     const t = theme();
     if (row.type === "removed")
       return h_flex()
@@ -449,6 +665,9 @@ export const viewerMethods = {
     const SYNTAX = syntaxColors(t);
     const runs = old ? [{ text: row.text, kind: "old" }] : this.rowRuns(row, lineRuns);
     // The line a terminal link pointed at.
+    const range = this.lineRange();
+    const selected = range && index >= range[0].index && index <= range[1].index && !(old && this.lineSelection.all);
+    const charW = this.codeCharW ?? codeSize() * CHAR_WIDTH;
     const marked = !old && row.number === this.markedLine;
     return h_flex()
       .id(`viewer-${row.key}`)
@@ -479,6 +698,16 @@ export const viewerMethods = {
         h_flex()
           .flex_1()
           .min_w(0)
+          .relative()
+          .h_full()
+          .items_center()
+          .cursor_text()
+          .when(selected, (el) => {
+            const from = index === range[0].index ? range[0].col : 0;
+            const to = index === range[1].index ? range[1].col : row.text.length + 0.5;
+            return el.child(div().absolute().top(0).h_full().left(from * charW)
+              .w(Math.max(0, to - from) * charW).bg(t.selection ?? t.selected));
+          })
           .whitespace_nowrap()
           .children(
             runs.map((run) =>
@@ -509,7 +738,8 @@ export const viewerMethods = {
   readImage(cx) {
     if (this.closed) return;
     const file = this.file;
-    if (file.on || this.imageReading) return;
+    if (this.imageReading) return;
+    if (file.on) return this.readRemoteImage(cx);
     if (this.imageFor !== file.path) {
       this.imageFor = file.path;
       this.imageShown = null;
@@ -528,6 +758,8 @@ export const viewerMethods = {
         if (problem !== this.problem || copy !== this.imageShown) {
           this.problem = problem;
           this.imageShown = copy;
+          // Its natural size, for zoom and 1:1.
+          if (copy) await this.measureImage(copy);
           cx.notify();
         }
       }
@@ -547,22 +779,15 @@ export const viewerMethods = {
       this.imageCopy = this.imageShown;
       if (this.imageReading === file) this.imageReading = null;
       if (this.closed) this.releaseCacheOwner();
-      if (!this.closed && this.file !== file && this.file && isImage(this.file.path)) this.readImage(cx);
+      if (!this.closed && this.file !== file && this.file && isRaster(this.file.path)) this.readImage(cx);
     });
   },
 
-  // Another machine's file isn't on this one to load.
   imageView() {
-    if (this.file.on) return Message("Images on another machine can't be shown here.");
     if (this.problem) return Message(this.problem);
     if (!this.imageShown) return Loading("viewer-image-loading", "Loading image");
-    return h_flex()
-      .id("viewer-image")
-      .flex_1()
-      .min_h(0)
-      .min_w(0)
-      .p(16)
-      .child(image(this.imageShown).flex_1().min_w(0).h_full());
+    const size = this.imageSize?.copy === this.imageShown ? this.imageSize.size : null;
+    return this.pictureView("viewer-image", this.imageShown, size, `image:${this.file.path}`);
   },
 
   // Preview, Rich or Code, chosen per tab and kept in the registry, else the setting. Preview is
@@ -575,7 +800,7 @@ export const viewerMethods = {
   showsPreview() {
     if (!this.file || !isMarkdown(this.file.path) || this.ed) return false;
     const view = this.markdownView();
-    // Too big for the live preview (views/live.js LIVE_MAX_CHARS): Rich shows it.
+    // Too big for the live preview (LIVE_MAX_CHARS): Rich shows it.
     return view === "rich" || (view === "preview" && (this.editable === false || (this.text ?? "").length > LIVE_MAX_CHARS));
   },
 
@@ -584,12 +809,48 @@ export const viewerMethods = {
     return Boolean(this.file && isMarkdown(this.file.path)) && !this.ed && this.markdownView() === "preview" && !this.showsPreview();
   },
 
+  // Markdown being edited with its preview beside it (the tab's `side`): the editor's text,
+  // unsaved edits and all.
+  // CSV, SVG and HTML (views/previews.js) show theirs the same way.
+  sideOn() {
+    return Boolean(this.ed) && !this.edReadOnly && (this.sideCapable ? this.sideCapable() : this.edLanguage === "markdown") && Boolean(this.viewerEntry()?.side);
+  },
+
+  // What the preview shows: the file as read, or beside the editor the editor's text. That one
+  // is taken again at most every SIDE_MS while typing; syncViewer catches the last keystroke.
+  // HTML's preview is its page as Markdown (views/previews.js htmlMarkdown).
+  previewText() {
+    if (this.kind?.() === "html") return this.htmlMarkdown(this.drawnSource()) ?? "";
+    if (!this.sideOn()) return this.text;
+    return this.previewSnapshot();
+  },
+
+  // The editor's text, taken again at most every SIDE_MS while typing.
+  previewSnapshot() {
+    const ed = this.ed;
+    const snap = this.sideSnap;
+    if (!snap || snap.ed !== ed || (snap.version !== ed.version && Date.now() - snap.at >= SIDE_MS))
+      this.sideSnap = { ed, version: ed.version, at: Date.now(), text: ed.text() };
+    return this.sideSnap.text;
+  },
+
+  // The drawn view of a CSV, SVG or HTML file: of the file, or beside the editor of its text.
+  drawnView() {
+    const kind = this.kind();
+    const text = this.drawnSource();
+    if (kind === "table") return this.tableView(text);
+    if (kind === "svg") return this.svgView(text);
+    if (this.htmlMarkdown(text) === null) return Loading("viewer-html-loading", "Reading the page");
+    return this.previewView();
+  },
+
   // Split once per version of the file, like the code view's lines.
   previewBlocks() {
-    const key = `${this.file.path}\0${this.text}`;
-    if (this.blocksOf !== key) {
-      this.blocksOf = key;
-      this.blocks = markdownBlocks(this.text ?? "", parentOf(this.file.path));
+    const text = this.previewText();
+    if (this.blocksOf !== this.file || this.blocksText !== text) {
+      this.blocksOf = this.file;
+      this.blocksText = text;
+      this.blocks = markdownBlocks(text ?? "", parentOf(this.file.path));
       // A selection names a block by its place, which may now hold something else.
       this.codeSel = null;
     }
@@ -598,67 +859,93 @@ export const viewerMethods = {
 
   // Every picture a Markdown file shows, on its own line or in a row.
   markdownSources() {
-    // The live preview needs only the pictures, not Rich's blocks.
-    if (!this.showsPreview()) return markdownImages(this.text ?? "", parentOf(this.file.path));
-    return this.previewBlocks().flatMap((block) =>
-      block.type === "image" ? [block] : block.type === "images" ? block.rows.flatMap((row) => row.items) : [],
-    );
+    // Edits invalidate the parsed list. The pictures themselves can still
+    // change independently and are checked by readMarkdownImages.
+    const rich = this.showsPreview() || this.sideOn();
+    const text = rich ? this.previewText() : this.text;
+    const cached = this.imageSources;
+    if (cached?.file === this.file && cached.text === text && cached.rich === rich) return cached.items;
+    let items = rich
+      ? this.previewBlocks().flatMap((block) =>
+          block.type === "image" ? [block] : block.type === "images" ? block.rows.flatMap((row) => row.items) : [])
+      : markdownImages(text ?? "", parentOf(this.file.path));
+    // Typing that leaves the pictures as they were keeps the same list, so no new media job
+    // starts for it (readMarkdownImages compares lists).
+    const key = items.map((item) => item.url ?? item.path ?? "").join("\n");
+    if (cached?.file === this.file && cached.rich === rich && cached.key === key) items = cached.items;
+    this.imageSources = { file: this.file, text, rich, items, key };
+    return items;
   },
 
-  // A Markdown file's pictures, copied into the cache the way the image viewer does. One from
-  // this computer gets a name of its own for as long as the tab is open, and is checked whenever
-  // the file is. The last copy stays on screen until the new one is in: a name shown before its
-  // file is there would stay blank, as Herdr doesn't see the hidden folder change. One from the
-  // web is downloaded once per tab, and kept for a day under a name of its address, so every
-  // tab shares it.
+  // One bounded batch for a local document. Never pass a source path or URL
+  // to the image widget. Only a checked copy may be displayed.
   readMarkdownImages(cx) {
-    if (this.closed) return;
     const file = this.file;
-    if (!file || !isMarkdown(file.path) || this.text === undefined) return;
+    if (this.closed || !this.viewerReady || !file || !isMarkdown(file.path) || this.text === undefined) return;
+    const sources = this.markdownSources();
+    if (this.mediaJob) {
+      if (sources !== this.mediaList) this.mediaList = null;
+      return;
+    }
+    if (this.mediaList === sources && Date.now() - this.mediaAt < 5000) return;
+    this.mediaList = sources;
+    this.mediaAt = Date.now();
     this.markdownCopies ??= new Map();
     this.markdownShown ??= new Map();
-    this.markdownCopying ??= new Set();
-    this.markdownSlots ??= new Map();
-    for (const { path, url } of this.markdownSources()) {
+    this.mediaStamps ??= new Map();
+    const keys = new Set(), items = [];
+    let length = 0;
+    for (const { path, url } of sources) {
+      if (keys.size >= 32) break;
       const key = url ?? path;
-      if (!key || this.markdownCopying.has(key) || (path && file.on) || (url && this.markdownShown.has(key))) continue;
-      this.markdownCopying.add(key);
+      if (!key || keys.has(key) || key.length > 4096 || length + key.length > 24000) continue;
       if (url) {
-        const base = absolute(`${CACHE}/${webName(url)}`);
-        cx.spawn(async (cx) => {
-          const { program, args } = pickFetchImage(url, base, window()?.platform);
-          const result = await exec(program, args, {}).catch(() => null);
-          this.markdownCopying.delete(key);
-          const copy = result?.code === 0 ? result.stdout.trim() : "";
-          if (copy.startsWith(`${appHome()}/`)) this.markdownCopies.set(key, copy.slice(appHome().length + 1));
-          this.markdownShown.set(key, this.markdownCopies.has(key));
-          cx.notify();
-        });
-        continue;
+        const host = /^https:\/\/([a-z0-9.-]+)(?::443)?(?:[/?#]|$)/i.exec(url)?.[1]?.toLowerCase();
+        if (!host || !this.imageHosts.includes(host)) continue;
       }
-      if (!this.markdownSlots.has(path)) this.markdownSlots.set(path, this.markdownSlots.size + 1);
-      const start = `${this.viewerId}-m${this.markdownSlots.get(path)}`;
-      this.markdownLocalPending ??= new Set();
-      this.markdownLocalPending.add(path);
-      cx.spawn(async (cx) => {
-        const old = this.markdownCopies.get(path);
-        const { program, args } = pickCopyImage(path, absolute(CACHE), start, extension(path), absolute(old), window()?.platform);
-        const result = await exec(program, args, { timeout: 10000 }).catch(() => null);
-        this.markdownCopying.delete(path);
-        this.markdownLocalPending.delete(path);
-        if (result?.code === BUSY) return;
-        const copy = result?.code === 0 ? `${CACHE}/${result.stdout.trim()}` : null;
-        if (copy && this.closed) {
-          if (!(await this.dropCopies([copy]))) this.queueCleanup([copy]);
+      keys.add(key);
+      length += key.length;
+      if (url && this.markdownShown.has(key)) continue;
+      items.push({ path, url, slot: keys.size, stamp: this.mediaStamps.get(key) });
+    }
+    this.mediaKeys = keys;
+    if (!items.length || file.on || !this.viewerId) return;
+    this.mediaJob = true;
+    cx.spawn(async (cx) => {
+      const script = appHome() + "/mods/myazin-files/files/media.py";
+      const result = await exec("python3", ["-I", "-B", "-S", script, absolute(CACHE), this.viewerId, file.path,
+        JSON.stringify({ items, hosts: this.imageHosts })], { timeout: 20000 }).catch(() => null);
+      let copies = [];
+      try {
+        if (result?.code === 0) copies = JSON.parse(result.stdout);
+      } catch {
+        // If a helper was interrupted, only display its next complete result.
+      }
+      const retired = [];
+      let changed = false;
+      const stale = this.closed || file !== this.file || sources !== this.mediaList;
+      items.forEach(({ path, url }, i) => {
+        const key = url ?? path;
+        const [name, stamp] = copies[i] ?? [];
+        const old = this.markdownCopies.get(key);
+        const copy = name ? CACHE + "/" + name : stamp ? old : null;
+        if (stale) {
+          if (name && copy !== old) retired.push(copy);
           return;
         }
-        if (copy) this.markdownCopies.set(path, copy);
-        if (this.markdownShown.get(path) !== Boolean(copy) || copy !== old) {
-          this.markdownShown.set(path, Boolean(copy));
-          cx.notify();
-        }
+        if (old && old !== copy) retired.push(old);
+        if (copy) this.markdownCopies.set(key, copy);
+        else this.markdownCopies.delete(key);
+        if (stamp && copy) this.mediaStamps.set(key, stamp);
+        else this.mediaStamps.delete(key);
+        if (this.markdownShown.get(key) !== Boolean(copy) || copy !== old) changed = true;
+        this.markdownShown.set(key, Boolean(copy));
       });
-    }
+      this.mediaJob = false;
+      if (retired.length && !(await this.dropCopies(retired))) this.queueCleanup(retired);
+      if (changed && !this.closed) cx.notify();
+      if (stale && !this.closed) { this.mediaList = null; this.readMarkdownImages(cx); }
+    });
   },
 
   // A web link opens in the browser, a link to a file here opens it like a click in the tree,
@@ -724,16 +1011,17 @@ export const viewerMethods = {
     const t = theme();
     const name = item.alt || baseName(item.path ?? item.url);
     const note = (text) => (small ? div().flex_none().text_size(TEXT.caption).text_color(t.dim).child(text) : Message(text));
-    if (item.path && this.file.on) return note(`${name}: images on another machine can't be shown here.`);
+    if (this.file.on) return note(`${name}: images on another machine can't be shown here.`);
     const key = item.url ?? item.path;
+    if (!key?.startsWith("mermaid:") && !this.mediaKeys?.has(key)) return note(small ? name : "Image blocked by preview settings.");
     const shown = this.markdownShown?.get(key);
     if (shown === false) return note(small ? name : `${name} isn't available.`);
     if (!shown) return note(small ? name : "Loading…");
     const picture = image(this.markdownCopies.get(key))
       .flex_none()
       .max_w_full()
-      .when(Boolean(item.width), (el) => el.w(item.width))
-      .when(Boolean(item.height), (el) => el.h(item.height));
+      .when(Boolean(item.width), (el) => el.w(Math.min(4096, item.width)))
+      .when(Boolean(item.height), (el) => el.h(Math.min(4096, item.height)));
     if (!item.href) return picture;
     return div()
       .id(id)
@@ -1020,7 +1308,9 @@ export const viewerMethods = {
           if (block.type === "code") return this.previewCode(block, i);
 
           const id = `viewer-md-${this.viewerId}-${i}`;
-          const markdown = (key, text) => Markdown(key, text).on_link_click((url, cx) => this.followLink(url, cx));
+          // Only our validated image blocks may load pictures. Inline markup
+          // falls back to a clickable link or escaped HTML.
+          const markdown = (key, text) => Markdown(key, text.replace(/!\[/g, "[").replace(/<(img|picture|svg|source)\b/gi, "&lt;$1")).on_link_click((url, cx) => this.followLink(url, cx));
           // shortcut: style leading ATX headings; use native heading styles when TextView exposes them.
           // Worked out once per block: the blocks stay until the text changes, and a big
           // section's lines went through REFERENCE on every frame.
@@ -1053,25 +1343,53 @@ export const viewerMethods = {
     const preview = this.viewerEntry()?.preview;
     // Typora is for markdown only; Micro, a terminal editor, takes any text file.
     const md = Boolean(file && isMarkdown(file.path));
-    const text = Boolean(file) && !isImage(file.path);
+    const text = Boolean(file) && !isRaster(file.path) && !isPdf(file.path);
     const editors = file?.on ? [] : [...foundEditors().filter((e) => !e.markdown || md), ...(text && foundMicro() ? [{ name: "Micro", micro: true }] : [])];
     const markdown = Boolean(file && isMarkdown(file.path)) && (!this.ed || this.edReadOnly);
     const previewing = this.showsPreview();
     const view = this.markdownView();
     const showView = (next) => (cx) => {
       this.setViewer(this.viewerId, { markdown: next });
-      if (next !== "preview") this.closeReading();
+      if (next !== "preview") this.closeReading?.();
       this.resumeEditing(cx);
       cx.notify();
     };
     // Only changes that replaced something have old lines to show.
-    const openable = this.gutterOn && !previewing && !this.ed ? (this.hunks ?? []).filter((hunk) => hunk.old.length).map(hunkKey) : [];
+    const kind = file ? this.kind() : "text";
+    // Table, picture or page, or the source, for CSV, SVG and HTML (views/previews.js).
+    const drawn = DRAWN.has(kind) && (!this.ed || this.edReadOnly);
+    const display = this.display();
+    const showDisplay = (next) => (cx) => {
+      this.setViewer(this.viewerId, { display: next });
+      cx.notify();
+    };
+    const picture =
+      (kind === "image" || kind === "pdf" || (kind === "svg" && (display === "preview" || this.sideOn()))) && !(this.ed && !this.sideOn())
+        ? this.pictureActions()
+        : null;
+    const pages = kind === "pdf" ? this.pdfActions() : null;
+    const openable = this.gutterOn && !previewing && !this.ed && !this.showsDrawn() ? (this.hunks ?? []).filter((hunk) => hunk.old.length).map(hunkKey) : [];
     const allOpen = openable.length > 0 && openable.every((key) => this.openHunks.has(key));
     return h_flex()
       .id("viewer-actions")
       .gap(6)
       .items_center()
       .children(this.editorActions())
+      .when(Boolean(pages), (el) => el.child(pages))
+      .when(Boolean(picture), (el) => el.child(picture))
+      .when(drawn, (el) =>
+        el.child(
+          h_flex()
+            .id("viewer-display")
+            .gap(2)
+            .child(TextButton({ id: "viewer-display-preview", label: kind === "table" ? "Table" : "Preview", active: display === "preview", onClick: showDisplay("preview") }))
+            .child(TextButton({ id: "viewer-display-source", label: "Source", active: display === "source", onClick: showDisplay("source") })),
+        ),
+      )
+      // The page itself, scripts and all, runs only in the browser and only when asked.
+      .when(kind === "html" && Boolean(file) && !file.on, (el) =>
+        el.child(TextButton({ id: "viewer-browser", label: "Open in browser", onClick: () => this.openHtml(file) })),
+      )
       .when(markdown, (el) =>
         el.child(
           h_flex()
@@ -1132,6 +1450,9 @@ export const viewerMethods = {
   },
 
   viewerView() {
+    if (!this.queueJobs && (this.loadingPreviews || this.previewError)) {
+      return this.previewError ? Message(this.previewError) : Loading("viewer-loading", "Loading preview");
+    }
     const t = theme();
     const head = this.viewerHead();
     const inHeader = this.headerShowsTitle();
@@ -1149,17 +1470,34 @@ export const viewerMethods = {
       root.child(
         PaneBar()
           .id("viewer-bar")
-          .child(
-            FileIcon({ icons: this.fileIcons, path: this.file.path, color: t.dim, t }),
-          )
-          .child(div().flex_none().truncate().max_w(260).font_medium().child(head.title))
+          // A doc's tab already names the file: its row keeps the folder and the actions.
+          .when(!this.embedded, (el) =>
+            el
+              .child(FileIcon({ icons: this.fileIcons, path: this.file.path, color: t.dim, t }))
+              .child(div().flex_none().truncate().max_w(260).font_medium().child(head.title)))
           .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(head.detail))
           .child(this.viewerActions()),
       );
-    if (this.file && isImage(this.file.path)) root.child(this.imageView());
+    if (this.editorError) root.child(Message(this.editorError, true));
+    if (this.file && isRaster(this.file.path)) root.child(this.imageView());
+    else if (this.file && isPdf(this.file.path)) root.child(this.pdfView());
+    else if (this.ed && this.sideOn())
+      root.child(
+        // Stretched, or h_flex centres the editor and the preview to no height.
+        h_flex()
+          .items_stretch()
+          .id("viewer-side")
+          .flex_1()
+          .min_h(0)
+          .min_w(0)
+          .child(this.editorView())
+          .child(div().w(1).h_full().flex_none().bg(t.border))
+          .child(this.edLanguage === "markdown" && !DRAWN.has(this.kind()) ? this.previewView() : v_flex().flex_1().min_w(0).min_h(0).child(this.drawnView())),
+      );
     else if (this.ed) root.child(this.editorView());
     else if (this.problem) root.child(Message(this.problem));
     else if (this.text === undefined) root.child(head ? Loading("viewer-loading", "Loading file") : EmptyState({ id: "viewer-empty", art: RAM.looking, title: "This tab has no file" }));
+    else if (this.showsDrawn()) root.child(this.drawnView());
     else if (this.showsPreview()) root.child(this.previewView());
     else if (this.previewOpening()) root.child(Loading("viewer-preview-loading", "Loading preview"));
     else if (this.gutterOn) root.child(this.linesView());

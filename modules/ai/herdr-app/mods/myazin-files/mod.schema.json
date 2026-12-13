@@ -126,6 +126,13 @@
           "type": "boolean",
           "default": true
         },
+        "markdownImageHosts": {
+          "title": "Markdown image hosts",
+          "description": "Allow HTTPS images from these exact public hostnames. Empty blocks all web images. Redirects are blocked.",
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
         "markdown": {
           "title": "Markdown opens as",
           "description": "How a Markdown file first shows: Preview renders it, Code shows its text with changed lines. Each tab remembers the last choice from the toggle.",
@@ -171,7 +178,7 @@
               "properties": {
                 "status": {
                   "title": "Git refresh",
-                  "description": "How often Git is read for changes.",
+                  "description": "Fallback interval for Git changes. Watched sidebars refresh on events and poll at most once every 30 seconds.",
                   "type": [
                     "string",
                     "integer"

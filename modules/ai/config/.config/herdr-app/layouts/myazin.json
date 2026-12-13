@@ -56,6 +56,19 @@
           ]
         },
         {
+          "id": "usage",
+          "type": "block",
+          "content": {
+            "mod": "myazin-usage",
+            "props": {
+              "view": "widget"
+            }
+          },
+          "size": {
+            "px": 130
+          }
+        },
+        {
           "id": "sidebar-footer",
           "type": "block",
           "content": {
@@ -190,9 +203,30 @@
       },
       "size": {
         "px": 340
-      }
+      },
+      "hidden": true
     }
   ],
+  "options": {
+    "usage_widget": {
+      "kind": "switch",
+      "label": "Usage widget",
+      "description": "Limits and balances of the coding agents above the sidebar footer (Myazin's Usage).",
+      "default": false,
+      "set": {
+        "on": {
+          "usage": {
+            "hidden": false
+          }
+        },
+        "off": {
+          "usage": {
+            "hidden": true
+          }
+        }
+      }
+    }
+  },
   "background": "canvas",
   "theme": "myazin",
   "colors": {

@@ -1,9 +1,12 @@
+import { patchParts, patches } from "../git/patch.js";
+import { oid } from "../git/snapshot.js";
+import { pictures, releasePictures, isPicture } from "../git/pictures.js";
 // The diff: opening a file in the centre tab, reading it, and drawing it.
 import { diffTabIn } from "../tabs.js";
 import { div } from "gpui-kit";
 import { h_flex, Scrollbar, v_virtual_list } from "gpui-base";
 import { spaces, panes, readTextFile, theme, shared, setShared, run, layout } from "herdr";
-import { COMMIT_SCOPES, diffRows, markWords, splitDiffRows, conflictRows } from "../git/model.js";
+import { COMMIT_SCOPES, conflictRows } from "../git/model.js";
 import { WHOLE_FILE_LINES, languageOf, syntaxColors, tokenizeLine } from "../syntax.js";
 import { TEXT, SIZE, codeFont, codeSize, FileIcon, Panel, PaneBar, DiffStat, Message, TextButton } from "./ui.js";
 import { Loading, GIT_COLORS, fieldBorder } from "../../views/ui.js";
@@ -92,6 +95,10 @@ export const diffMethods = {
       scope,
       at: Date.now(),
     };
+    if (scope === "review" || scope === "history") {
+      selected.commit = file.range;
+      selected.file = file;
+    }
     if (scope === "commit") {
       const { hash, short, subject } = this.selectedCommit;
       selected.commit = { hash, short, subject };
@@ -145,6 +152,11 @@ export const diffMethods = {
       });
     localStorage.setItem("diff.selection", JSON.stringify(selected));
     this.selection = id;
+    this.dropPicture();
+    this.noteAnchor = this.patchDoc = this.rawDiff = this.rawMode = null;
+    this.hunkIndex = 0;
+    this.truncated = false;
+    this.awaitStatus = false;
     this.freshLines = null;
     this.conflictCount = 0;
     this.path = selected.path;
@@ -159,7 +171,8 @@ export const diffMethods = {
     this.diffLoading = false;
     // The status was read for another file (statusFor): read it for this one, then the diff.
     // A status of the whole repository (null, read for a commit) may be cut at the file limit.
-    if (this.root && this.statusFor !== this.path && !COMMIT_SCOPES.includes(this.scope)) {
+    if (this.frozen()) this.stopWatching();
+    if (this.root && !this.frozen() && (this.statusFor !== this.path || !this.watched)) {
       this.awaitStatus = true;
       this.diffLoading = true;
       this.refresh(cx);
@@ -168,7 +181,7 @@ export const diffMethods = {
   },
 
   diffFile() {
-    if (["commit", "committed", "patch"].includes(this.scope)) return this.commitFile;
+    if (COMMIT_SCOPES.includes(this.scope)) return this.commitFile;
     const file = this.files.find((f) => f.path === this.path);
     if (!file) return null;
     // Git's counts for a conflict are of the markers, so they would mislead.
@@ -205,7 +218,22 @@ export const diffMethods = {
     });
   },
 
+  dropPicture() {
+    const old = this.picture;
+    this.picture = null;
+    if (old) releasePictures(old).catch(() => {});
+  },
+
   diffArgs() {
+    if (this.scope === "history" || this.scope === "review") {
+      const ref = this.commitRef;
+      const range = this.scope === "history" ? [ref?.parent, ref?.hash] : [ref?.from, ref?.tip];
+      if (this.scope === "history" && !ref?.parent && oid(ref?.hash)) return ["show", "--format=", ref.hash];
+      if (!range.every(oid)) throw Error("Invalid comparison revisions.");
+      return ["diff", ...range];
+    }
+    if (this.scope === "commit" && !oid(this.commitRef?.hash)) throw Error("Invalid commit.");
+    if (this.scope === "committed" && !oid(this.commitRef?.base)) throw Error("Invalid comparison base.");
     if (this.scope === "commit")
       return ["show", "--diff-merges=first-parent", "--format=", this.commitRef.hash];
     if (this.scope === "committed") return ["diff", this.commitRef.base, "HEAD"];
@@ -246,57 +274,96 @@ export const diffMethods = {
   },
 
   loadDiff(cx) {
+    if (this.disposed || !this.root || !this.path) return;
     this.shownFull = this.fullFile();
     const { path, context, root, on, scope } = this;
     const file = this.diffFile();
     const token = ++this.diffToken;
+    const stale = () => this.disposed || token !== this.diffToken || !this.isCurrent(context);
     this.note = null;
     if (!file || (scope === "staged" && !file.staged) || (scope === "unstaged" && !file.unstaged)) {
-      this.rows = [];
-      this.pairedRows = [];
+      this.dropPicture();
+      this.patchDoc = this.rawDiff = null;
+      this.rows = []; this.pairedRows = [];
       this.note = "This file has no changes left here.";
-      this.diffLoading = false;
+      this.diffLoading = this.truncated = false;
       cx.notify();
       return;
     }
-
-    const isStale = () => token !== this.diffToken || !this.isCurrent(context);
     this.diffLoading = true;
-    cx.notify();
+    if (!this.rows.length) cx.notify();
     cx.spawn(async (cx) => {
+      let changed = true;
       try {
-        const content = await this.readDiffContent(file, path, root, on);
-        if (isStale()) return;
-        this.freshLines = content.freshLines ?? null;
-        this.conflictCount = content.conflict?.count ?? 0;
-        if (content.conflict) this.showRows(content.conflict.inline, content.conflict.split);
-        else this.showLines(content.lines);
+        if (scope !== "patch" && !file.conflict && isPicture(path)) {
+          const doc = await pictures(this, file, this.picture);
+          if (stale()) { if (doc !== this.picture) await releasePictures(doc); return; }
+          if (doc !== this.picture) { this.dropPicture(); this.picture = doc; }
+          else changed = false;
+          return;
+        }
+        let raw, lines, freshLines;
+        if (scope === "patch") raw = file.patch ?? NO_PATCH;
+        else if (file.fresh) {
+          const fresh = await this.readFreshFile(path, root, on);
+          lines = fresh.lines; freshLines = fresh.freshLines;
+          raw = lines.join("\n");
+        } else if (file.conflict) {
+          const conflict = await this.readConflict(path, root, on);
+          if (stale()) return;
+          this.patchDoc = this.rawDiff = null;
+          this.conflictCount = conflict.rows?.count ?? 0;
+          if (conflict.rows) this.showRows(conflict.rows.inline, conflict.rows.split);
+          else { this.rows = []; this.pairedRows = []; this.note = conflict.message; }
+          return;
+        } else {
+          const [cmd,...args] = this.diffArgs();
+          const options = patches(args, path, this.shownFull, this.commitRef?.before);
+          options[1] = cmd;
+          const result = await this.git(options,root,on);
+          if (result.code !== 0) throw Error(result.stderr || "Cannot read diff.");
+          raw = result.stdout;
+        }
+        if (stale()) return;
+        const mode = JSON.stringify([this.shownFull,this.settings.limits,this.snapshot?.meta?.head,this.snapshot?.meta?.branch]);
+        if (this.rawMode === mode && raw === this.rawDiff && this.patchDoc && this.freshLines === (freshLines ?? null)) {
+          changed = false;
+          return;
+        }
+        const parts = patchParts(raw);
+        if (!lines) {
+          const first = parts.starts[0]?.at;
+          lines = first != null ? raw.slice(first).replace(/\n$/, "").split("\n",this.settings.limits.diff_lines+1)
+            : [scope === "patch" ? raw : file.binary ? "Binary file changed." : "No text diff (mode, rename or submodule change)."];
+        }
+        const prepared = await this.prepareDiff(lines,cx,stale);
+        if (!prepared || stale()) return;
+        const { rows, truncated } = prepared;
+        this.rawMode = mode;
+        this.rawDiff = raw;
+        this.freshLines = freshLines ?? null;
+        this.conflictCount = 0;
+        this.truncated = truncated;
+        this.patchDoc = {
+          rows, raw, parts, extra:new Map(), count:rows.filter(r=>r.kind==="@").length,
+          snapshot:this.snapshot, editable:parts.editable && !truncated && !this.shownFull && !file.fresh && ["staged","unstaged"].includes(scope),
+        };
+        this.hunkIndex = 0;
+        this.visiblePatch();
+        this.width = scrollWidth(rows.map(r=>r.text.length));
       } catch (error) {
-        if (token === this.diffToken) {
-          this.rows = [];
-          this.pairedRows = [];
+        if (!stale()) {
+          this.rows = []; this.pairedRows = [];
+          this.patchDoc = this.rawDiff = null;
           this.note = error.message;
         }
       } finally {
-        if (token === this.diffToken) {
+        if (token === this.diffToken && !this.disposed) {
           this.diffLoading = false;
-          cx.notify();
+          if (changed) cx.notify();
         }
       }
     });
-  },
-
-  async readDiffContent(file, path, root, on) {
-    // A diff handed over whole, as Branch PR does with GitHub's patch for a PR's file.
-    // shortcut: Full file has no effect here, GitHub's patch has only its hunks.
-    if (this.scope === "patch")
-      return { lines: file.patch?.split("\n") ?? [NO_PATCH] };
-    if (file.fresh) return this.readFreshFile(path, root, on);
-    if (file.conflict) {
-      const { rows, message } = await this.readConflict(path, root, on);
-      return rows ? { conflict: rows } : { lines: [message] };
-    }
-    return { lines: await this.readDiffLines(file, path, root, on) };
   },
 
   // An untracked file has nothing to diff against, so every line is an addition.
@@ -306,7 +373,7 @@ export const diffMethods = {
       return { lines: ["Cannot preview this file: binary, too large, or unreadable."] };
     if (text.includes("\0")) return { lines: ["Binary file · no text diff"] };
     if (!text) return { lines: ["Empty new file"] };
-    // Lines counted in one pass, and made only as far as showLines shows (one more marks the
+    // Lines counted in one pass, and made only as far as the panel shows (one more marks the
     // cut): a new file of 400 000 lines made them all for 1500 on screen.
     const body = text.endsWith("\n") ? text.slice(0, -1) : text;
     let count = 1;
@@ -320,30 +387,6 @@ export const diffMethods = {
       from = end + 1;
     }
     return { freshLines: count, lines };
-  },
-
-  async readDiffLines(file, path, root, on) {
-    const args = ["--literal-pathspecs", ...this.diffArgs()];
-    // shortcut: a file over 1,000,000 lines still shows in pieces, fine for a diff view.
-    if (this.shownFull) args.push("--unified=1000000");
-    args.push("--no-ext-diff", "--no-textconv", "--no-color", "--", path);
-    const result = await this.git(args, root, on);
-    if (result.code !== 0) throw Error(result.stderr || "Cannot read diff");
-    const all = result.stdout.replace(/\n$/, "").split("\n");
-    const first = all.findIndex((line) => line.startsWith("@@"));
-    if (first >= 0) return all.slice(first);
-    return [file.binary ? "Binary file changed" : "No text diff (mode or submodule change)"];
-  },
-
-  showLines(lines) {
-    const { diff_lines: maxLines, line_length: maxLength } = this.settings.limits;
-    this.truncated = lines.length > maxLines || lines.some((line) => line.length > maxLength);
-    const visible = lines
-      .slice(0, maxLines)
-      .map((line) => (line.length > maxLength ? `${line.slice(0, maxLength)}…` : line));
-    this.rows = markWords(diffRows(visible));
-    this.pairedRows = splitDiffRows(this.rows);
-    this.width = scrollWidth(visible.map((line) => line.length));
   },
 
   conflictLabel() {
@@ -362,6 +405,8 @@ export const diffMethods = {
       committed: "Committed",
       commit: this.commitRef?.short,
       patch: this.commitRef?.short,
+      history: this.commitRef?.short,
+      review: this.commitRef?.short,
     };
     const scope = file?.conflict ? this.conflictLabel() : scopes[this.scope];
     const picture = this.path && fileIcon(this.fileIcons, `${this.root}/${this.path}`, { light: isLight(theme().background) });
@@ -395,8 +440,12 @@ export const diffMethods = {
     const root = Panel({ id: "myazin-git-diff", framed: false });
     const split = this.diffLayout === "split";
     if (!this.layoutUsesOurHeader()) root.child(this.renderFileRow());
+    if (this.path && this.root) root.child(this.patchBar());
+    if (this.scope === "review" && this.commitRef?.key) root.child(this.reviewBar());
+    if (this.noteAnchor) root.child(this.noteEditor());
     if (this.error || this.note) root.child(Message(this.error || this.note, true));
     if (this.diffLoading && !this.rows.length) root.child(Loading("diff-loading", "Loading diff"));
+    if (this.picture) return root.child(this.pictureView());
     if (split) root.child(this.renderColumnTitles());
     root.child(this.renderDiffRows(split));
     if (this.truncated) {
@@ -461,20 +510,23 @@ export const diffMethods = {
         this.syntaxSlice = null;
         return rows.slice(range.start, range.end).map((row) => (split ? this.splitRow(row) : this.inlineRow(row)));
       },
-    ).size_full();
+    ).track_scroll(this.diffScroll).size_full().on_item_click((key, cx) => {
+      if (rows === (split ? this.pairedRows : this.rows)) this.clickDiff(rows[Number(key)],cx);
+    });
     return div()
       .flex_1()
       .min_h(0)
       .relative()
       .font_family(codeFont())
       .text_size(codeSize())
+      .on_mouse_down("left", e => { this.rightSide = e.local_position?.x > e.bounds?.width / 2; })
       .child(split ? this.scrollsTogether(list) : this.scrollsSideways(list))
       .child(Scrollbar.vertical(listId).viewport_from_layout().absolute().inset_0());
   },
 
   // Side by side moves both columns with one offset, keeping the line numbers still.
   scrollsTogether(list) {
-    return list.on_scroll_wheel((e, cx) => {
+    return div().size_full().child(list).on_scroll_wheel((e, cx) => {
       const delta = e.delta.x || (e.modifiers?.shift ? e.delta.y : 0);
       if (!delta) return;
       const furthest = Math.max(0, (this.width || 300) - 160);
@@ -521,7 +573,7 @@ export const diffMethods = {
   inlineRow(row) {
     const t = theme();
     if (row.kind === "@")
-      return div().h(rowHeight()).px(12).w_full().bg(t.raised).text_color(fieldBorder(t, true)).child(row.text);
+      return div().h(rowHeight()).px(12).w_full().bg(t.raised).text_color(fieldBorder(t, true)).child(row.kind === "@" && row.hunk === this.hunkIndex ? "› " + row.text : row.text);
     const { color, background } = this.rowLook(row.kind);
     const gutter = (value) =>
       div()
@@ -656,7 +708,7 @@ export const diffMethods = {
         .bg(t.raised)
         .text_color(row.kind === "@" ? fieldBorder(t, true) : t.dim)
         .truncate()
-        .child(row.text);
+        .child(row.kind === "@" && row.hunk === this.hunkIndex ? "› " + row.text : row.text);
     const side = (entry, line, right) => {
       const { color, background } = this.rowLook(entry?.kind);
       const sign = entry?.kind === "+" || entry?.kind === "-" ? entry.kind : "";

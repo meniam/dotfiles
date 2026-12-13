@@ -1,13 +1,13 @@
 // The sidebar: the folder tree, and the box for a prompt to an agent.
 import { appear, armed } from "./motion.js";
 import { div } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex, Scrollbar, v_virtual_list } from "gpui-base";
 import { openOverlay, setShared, settings, shared, spaces, theme, window } from "herdr";
 // The path whose right-click menu is open.
 export const MENU_FOR = "myazin-files.menu-for";
 import { isLight } from "../files/file-icons.js";
 import { openFolderLabel } from "../files/shell.js";
-import { baseName, changeOf, holdsChange, markKey, TOTAL_ROWS } from "../files/model.js";
+import { baseName, changeOf, holdsChange, markKey } from "../files/model.js";
 import { viewerEntries } from "../actions/open.js";
 import { appIcons, editorId, foundEditors, ownFileManager } from "../actions/outside.js";
 import { agentName } from "../actions/agents.js";
@@ -31,6 +31,7 @@ function menuPlace(x) {
 }
 
 const INDENT = 14;
+const ROW_HEIGHT = 26;
 // Every row has a border, so the marker's doesn't move the text.
 const CLEAR = "#00000000";
 // The filter row's height (8px padding, a 28px field, 8px padding, its 1px rule) and how
@@ -108,10 +109,7 @@ export const treeMethods = {
     else this.openFile(file, cx);
   },
 
-  // match: the row's place among the filter's matches, which decides whether it shows open.
-  // The row of the file the shown Herdr tab has open in a viewer takes the fill; files open in
-  // other tabs don't. As "<machine>\0<path>", read once for all the rows of a frame, not once
-  // per row (set openNow before drawing them).
+  // Only files open in the active tab take the selection fill.
   openFiles() {
     const out = new Set();
     const space = spaces().find((s) => s.active);
@@ -124,18 +122,18 @@ export const treeMethods = {
     return out;
   },
 
-  row(relative, name, dir, depth, t, light, match = null) {
+  row(relative, name, dir, depth, t, light, match, openFiles) {
     const path = `${this.root}/${relative}`;
     const open = match ? match.open : this.folders.has(relative);
     // A folder's own mark (ignored, a submodule) comes first, then the first change inside.
     const change = changeOf(this.marks, path);
     const inside = dir ? holdsChange(this.marks, path) : null;
     const color = markColor(change) ?? markColor(inside);
-    const selected = !dir && (this.openNow ?? this.openFiles()).has(`${this.on ?? ""}\0${path}`);
+    const selected = !dir && openFiles.has(`${this.on ?? ""}\0${path}`);
     const marked = (relative === this.cursor && this.showsCursor()) || path === this.menuFor;
     return h_flex()
       .id(`files-row-${relative}`)
-      .h(26)
+      .h(ROW_HEIGHT)
       .flex_none()
       .pl(8 + depth * INDENT)
       .pr(8)
@@ -151,17 +149,6 @@ export const treeMethods = {
       .drag_paths([path], { on: this.on ?? null })
       .when(selected, (el) => el.bg(activeFill(t)))
       .when(!selected, (el) => el.hover((s) => s.bg(t.hover)))
-      .on_click((event, cx) => {
-        this.cursor = relative;
-        if (!this.filterText()) this.treeFocus.focus();
-        if (!dir) this.clickFile(relative, event, cx);
-        else if (match) this.revealFolder(relative, cx);
-        else if (event?.click_count !== 2) this.toggleFolder(relative, cx);
-      })
-      .on_mouse_down("right", (event, cx) => {
-        cx.stop_propagation();
-        this.showRowMenu(this.targetOf(relative, dir), event, cx);
-      })
       .child(dir ? Chevron(open) : div().w(14).flex_none())
       .child(FileIcon({ icons: this.fileIcons, path, dir, open, color: t.muted, light }))
       .child(
@@ -178,8 +165,70 @@ export const treeMethods = {
       .when(Boolean(inside), (el) => el.child(div().size(6).flex_none().rounded_full().bg(color)));
   },
 
-  // The folder itself, first in the tree as in VS Code's explorer: its name in place of
-  // the header's old badge, and a chevron that folds the whole tree.
+  // Virtual rows cannot register handlers. Resolve clicks against the same snapshot
+  // as the visible range, even if a refresh has reordered the tree in the meantime.
+  rowList(rows, t, light, filtered = false) {
+    const open = this.openFiles();
+    const context = this.context;
+    const id = filtered ? "files-matches" : "files-tree";
+    const find = (key) => this.context === context && rows.find((r) => r.relative === key);
+    const list = v_virtual_list(id, rows.length, ROW_HEIGHT, (i) => rows[i].relative, (range) => {
+      const visible = [];
+      for (let i = range.start; i < range.end; i++) {
+        const r = rows[i];
+        if (r.more !== undefined) {
+          visible.push(h_flex().h(ROW_HEIGHT).items_center().pl(8 + (r.depth + 1) * INDENT)
+            .rounded(7).cursor_pointer().text_size(TEXT.body).text_color(t.foreground)
+            .border(hairline()).border_color(this.cursor === r.relative ? fieldBorder(t, true) : CLEAR)
+            .hover((el) => el.bg(t.hover)).child("Show more…"));
+          continue;
+        }
+        const row = this.row(r.relative, r.name, r.dir, r.depth + (filtered ? 0 : 1), t, light, filtered ? r : null, open);
+        visible.push(r.fresh && armed(r.fresh) ? appear(row, r.fresh) : row);
+      }
+      return visible;
+    })
+      .track_scroll(this.treeScroll)
+      .flex_1()
+      .min_h(0)
+      .on_item_click((key, cx) => {
+        const row = find(key);
+        if (!row) return;
+        this.cursor = key;
+        if (!filtered) this.treeFocus.focus();
+        if (row.more !== undefined) this.moreEntries(row.more, cx);
+        else if (!row.dir) this.clickFile(key, this.treePress, cx);
+        else if (filtered) this.revealFolder(key, cx);
+        else if (this.treePress?.click_count !== 2) this.toggleFolder(key, cx);
+      })
+      .on_item_secondary_click((key, event, cx) => {
+        cx.stop_propagation();
+        const row = find(key);
+        if (row && row.more === undefined) this.showRowMenu(this.targetOf(key, row.dir), event, cx);
+      });
+    return v_flex().relative().flex_1().min_h(0).min_w(0)
+      .on_mouse_move((event, cx) => {
+        if (filtered || context !== this.context || event.pressed_button) return;
+        const y = event.local_position.y / (settings().zoom || 1) + this.treeScroll.offset().y;
+        const row = rows[Math.floor(y / ROW_HEIGHT)];
+        this.hoverFolder(row?.dir ? row.relative : null, cx);
+      })
+      .on_hover((inside, cx) => { if (!inside) this.hoverFolder(null, cx); })
+      .on_mouse_down("left", (event) => { this.treePress = event; })
+      .child(list)
+      .child(Scrollbar.vertical(id).absolute().inset_0());
+  },
+
+  // VirtualListScrollHandle aligns to the top by default. Keep the viewport still
+  // when the keyboard moves within it, and scroll just enough at either edge.
+  revealRow(index) {
+    const y = this.treeScroll.offset().y;
+    const height = this.treeScroll.viewport_size().height;
+    if (index * ROW_HEIGHT < y || height < ROW_HEIGHT) this.treeScroll.scroll_to_item(index);
+    else if ((index + 1) * ROW_HEIGHT > y + height)
+      this.treeScroll.scroll_to_item(index + 1 - Math.floor(height / ROW_HEIGHT));
+  },
+
   // The tree itself, for the menu of its empty space: what that menu shows depends on.
   treeTarget() {
     return {
@@ -252,23 +301,53 @@ export const treeMethods = {
       );
   },
 
-  // The rows on show, in order, as data: what the tree draws and what the keys move through.
+  // Each sorted listing is immutable. Rebuild only the row descriptions
+  // for listings that changed. Keep directory positions for cheap expansion.
+  folderRows(list, prefix, depth, fresh) {
+    const cache = this.folderRowCache ??= new WeakMap();
+    const known = cache.get(list);
+    // A reveal shows the hidden names on its way with dotfiles off (fileops.js followReveal).
+    const shown = this.revealShown ?? null;
+    if (known && known.prefix === prefix && known.dotfiles === this.dotfiles && known.fresh === fresh && known.shown === shown) return known;
+    const rows = [], directories = [];
+    for (const entry of list) {
+      const relative = prefix ? prefix + "/" + entry.name : entry.name;
+      if (!this.dotfiles && entry.name.startsWith(".") && !shown?.has(relative)) continue;
+      if (entry.dir) directories.push(rows.length);
+      rows.push({ relative, name: entry.name, dir: entry.dir, depth, fresh });
+    }
+    const group = { prefix, dotfiles: this.dotfiles, fresh, shown, rows, directories };
+    cache.set(list, group);
+    return group;
+  },
+
+  // The tree and keyboard share the same snapshot. Join unchanged ranges by
+  // reference so an old frame can still resolve clicks against its own rows.
   visibleRows() {
     if (this.filterText()) return this.matches().rows;
     if (this.rootClosed) return [];
-    const out = [];
-    // `fresh` names the folder just opened above a row, so its rows fade in.
+    const cached = this.rowCache;
+    if (cached?.entries === this.entries && cached.dotfiles === this.dotfiles && cached.shown === (this.revealShown ?? null)) return cached.rows;
+    const chunks = [];
     const walk = (prefix, depth, fresh) => {
-      for (const entry of this.entries.get(prefix) ?? []) {
-        if (out.length >= TOTAL_ROWS) return;
-        if (!this.dotfiles && entry.name.startsWith(".")) continue;
-        const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-        out.push({ relative, name: entry.name, dir: entry.dir, depth, fresh });
-        if (entry.dir && this.folders.has(relative))
-          walk(relative, depth + 1, fresh ?? (armed(`open:${relative}`) ? `open:${relative}` : undefined));
+      const list = this.entries.get(prefix);
+      if (!list) return;
+      const { rows, directories } = this.folderRows(list, prefix, depth, fresh);
+      let start = 0;
+      for (const i of directories) {
+        const path = rows[i].relative;
+        if (!this.entries.has(path) || !this.folders.has(path)) continue;
+        chunks.push(rows.slice(start, i + 1));
+        start = i + 1;
+        walk(path, depth + 1, fresh ?? (armed("open:" + path) ? "open:" + path : undefined));
       }
+      if (!start) chunks.push(rows);
+      else if (start < rows.length) chunks.push(rows.slice(start));
+      if (this.more?.has(prefix)) chunks.push([{ relative: prefix + "/", more: prefix, depth }]);
     };
     walk("", 0);
+    const out = chunks.length < 512 ? [].concat(...chunks) : chunks.flat();
+    this.rowCache = { entries: this.entries, dotfiles: this.dotfiles, shown: this.revealShown ?? null, rows: out };
     return out;
   },
 
@@ -444,8 +523,7 @@ export const treeMethods = {
       .flex_1()
       .min_h(0)
       .min_w(0)
-      .overflow_y_scrollbar()
-      .track_scroll(this.treeScroll)
+      .overflow_hidden()
       .track_focus(this.treeFocus)
       .on_key_down((event, cx) => this.treeKey(event, cx))
       // The empty space below and between the rows (they stop their own right clicks):
@@ -458,23 +536,18 @@ export const treeMethods = {
     else if (this.filterText()) this.matchesView(body, t, light);
     else {
       const rows = this.visibleRows();
-      this.openNow = this.openFiles();
       body.child(this.rootRow(t, light));
       if (!rows.length && !this.loading && !this.rootClosed) body.child(EmptyState({ id: "files-empty", art: RAM.looking, title: "Empty folder" }));
-      body.children(
-        rows.map((r) => {
-          const row = this.row(r.relative, r.name, r.dir, r.depth + 1, t, light);
-          return r.fresh ? appear(row, r.fresh) : row;
-        }),
-      );
-      this.openNow = null;
-      if (rows.length >= TOTAL_ROWS) body.child(Message(`Showing the first ${TOTAL_ROWS} rows.`));
-      else if (this.limited) body.child(Message("File list limited to 500 entries per folder and 5,000 total."));
+      if (rows.length) body.child(this.rowList(rows, t, light));
       // A folder revealed from the filter is scrolled to once its row is there.
       const at = this.scrollTo ? rows.findIndex((r) => r.relative === this.scrollTo) : -1;
       if (at !== -1) {
-        this.treeScroll.scroll_to_item(at);
+        this.restoreRow = null;
+        this.revealRow(at);
         this.scrollTo = null;
+      } else if (this.restoreRow != null && !this.rootClosed && (rows.length > this.restoreRow || !this.loading)) {
+        if (rows.length) this.treeScroll.scroll_to_item(Math.min(this.restoreRow, rows.length - 1));
+        this.restoreRow = null;
       }
     }
     root.child(appear(body, "panel-body", { grow: true }));

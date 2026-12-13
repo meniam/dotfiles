@@ -10,6 +10,7 @@ let table = null;
 let tableText;
 let pending;
 const iconCache = new WeakMap();
+const MAX_CACHED_PATHS = 4096;
 const MIN_WATCH_MS = 150;
 const POLL_MS = 10000;
 // The longest path rule in the table has this many parts; the tests check it.
@@ -109,6 +110,8 @@ export function fileIcon(table, path, { dir = false, open = false, light = false
   icon ??= dir ? table.folder : table.file;
   if (dir && open) icon = find("open", icon) ?? icon;
   const picture = `${PACK}/icons/${icon}.svg`;
+  // Drop old paths in batches so scrolling through large trees keeps memory bounded.
+  if (cache.size >= MAX_CACHED_PATHS) cache.clear();
   cache.set(key, picture);
   return picture;
 }

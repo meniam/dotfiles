@@ -3,6 +3,7 @@
 import { appHome, exec, knownAgents, readTextFile, run, setShared, shared, window } from "herdr";
 import { EDITORS } from "../files/model.js";
 import {
+  fileUri,
   pickDetectEditors,
   pickOpenInEditor,
   pickOpenWithDefault,
@@ -128,6 +129,20 @@ export const outsideMethods = {
   // A new terminal tab beside the viewer, Micro in it with the file.
   openInMicro(path, space) {
     panelRun("tab.new", { ...(space ? { space } : {}), name: path.split("/").pop(), folder: path.slice(0, path.lastIndexOf("/")) || "/", argv: [foundMicro(), path] });
+  },
+
+  // cx.open_url only accepts HTTP(S). Ask the system browser to open the saved
+  // document directly. Its contents and its name never become shell source.
+  openHtml(file) {
+    if (!file || file.on || !/\.x?html?$/i.test(file.path)) return;
+    const platform = window()?.platform;
+    if (platform === "windows") return this.openWithDefault(file.path);
+    if (!file.path.startsWith("/")) return;
+    const script = platform === "linux"
+      ? 'browser=$(xdg-settings get default-web-browser) && [ -n "$browser" ] && command -v gtk-launch >/dev/null && exec gtk-launch "$browser" "$1"; exec xdg-open "$1"'
+      : `browser=$(/usr/bin/osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString("https://example.invalid/")).path.js') || exit 1
+[ -n "$browser" ] && exec /usr/bin/open -a "$browser" "$1"`;
+    return this.outside({ program: "sh", args: ["-c", script, "browser", fileUri(file.path)] }, "open the page in a browser");
   },
 
   openWithDefault(path) {

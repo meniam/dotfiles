@@ -7,6 +7,7 @@
 // They change shared state only; work that outlives the popup (a new space in a folder, a
 // machine command) is asked of the list through shared "myazin-sidebar.ask".
 // Ideas from falcon-sidebar (HugoFMiranda/herdr-falconherd), code our own.
+import { displayNames } from "../privacy.js";
 import { fieldBorder, fieldLine } from "../field.js";
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
@@ -20,6 +21,9 @@ import {
   setMachineColor,
   foldersOf,
   changeFolders,
+  foldAll,
+  assignFolder,
+  withoutFolder,
   newFolderId,
 } from "./folders.js";
 import { SPACE_SORTS, spaceSortOf } from "./spaces-order.js";
@@ -167,7 +171,7 @@ export class FolderMenu {
       });
     if (this.asking)
       return box(t, this.handle, this)
-        .child(div().px(8).py(6).text_color(t.muted).child(`Delete ${f.name}? Its spaces stay, out of any folder.`))
+        .child(div().px(8).py(6).text_color(t.muted).child(`Delete ${displayNames().name(f.name)}? Its spaces stay, out of any folder.`))
         .child(
           h_flex()
             .px(4)
@@ -179,10 +183,7 @@ export class FolderMenu {
             }))
             .child(
               item(t, "folder-delete-yes", "Delete", () => {
-                changeFolders(machine, (d) => ({
-                  list: d.list.filter((x) => x.id !== id),
-                  of: Object.fromEntries(Object.entries(d.of).filter(([, v]) => v !== id)),
-                }));
+                changeFolders(machine, (d) => withoutFolder(d, id));
                 close();
               }, { danger: true }),
             ),
@@ -235,6 +236,14 @@ export class ListMenu {
         close();
         openFolderDialog(null, newFolderId(), true);
       }, { icon: "folder-plus" }))
+      .child(item(t, "fold-all", "Collapse all folders", () => {
+        foldAll(true);
+        close();
+      }, { icon: "chevron-right" }))
+      .child(item(t, "unfold-all", "Expand all folders", () => {
+        foldAll(false);
+        close();
+      }, { icon: "chevron-down" }))
       // The sort, as in the lists view's menu; the one in force is checked. No heading, as in
       // Myazin Files' menus: each row says it sorts.
       .child(divider(t))
@@ -266,7 +275,7 @@ export class MachineMenu {
       .text_size(TEXT.label)
       .text_color(t.dim)
       .child(Icon(machine ? "server" : "monitor", 12).when(Boolean(color), (el) => el.text_color(color)))
-      .child(div().when(Boolean(color), (el) => el.text_color(color)).child(machine ?? "This computer"))
+      .child(div().when(Boolean(color), (el) => el.text_color(color)).child(displayNames().name(machine) ?? "This computer"))
       .when(Boolean(machine && state), (el) => el.child(`· ${String(state).replace(/_/g, " ")}`));
     if (this.asking)
       return box(t, this.handle, this)
@@ -276,7 +285,7 @@ export class MachineMenu {
             .px(10)
             .py(6)
             .text_color(t.muted)
-            .child(`Forget ${machine}? Its terminals keep running there; it leaves this list until it's added again.`),
+            .child(`Forget ${displayNames().name(machine)}? Its terminals keep running there; it leaves this list until it's added again.`),
         )
         .child(
           h_flex()
@@ -314,7 +323,7 @@ export class MachineMenu {
             ask("update", { machine });
             close();
           }, { icon: "arrow-up" }))
-          .child(item(t, "machine-forget", `Forget ${machine}…`, (cx) => {
+          .child(item(t, "machine-forget", `Forget ${displayNames().name(machine)}…`, (cx) => {
             this.asking = true;
             cx.notify();
           }, { icon: "x", danger: true })),
@@ -365,7 +374,7 @@ export class FolderDialog {
   }
 
   save() {
-    const { machine = null, folder: id, fresh = false } = props() ?? {};
+    const { machine = null, folder: id, fresh = false, moveSpace, project } = props() ?? {};
     const name = this.name.value().trim();
     const start = this.start.value().trim() || null;
     const rules = this.rules.value().trim() || null;
@@ -373,7 +382,8 @@ export class FolderDialog {
       const has = d.list.some((x) => x.id === id);
       if (!has && !fresh) return d; // deleted meanwhile
       const list = has ? d.list : [...d.list, { id, name: "New folder", folded: false, color: null }];
-      return { ...d, list: list.map((x) => (x.id === id ? { ...x, name: name || x.name, start, rules } : x)) };
+      const next = fresh && moveSpace ? assignFolder(d, moveSpace, id, project) : d;
+      return { ...next, list: list.map((x) => (x.id === id ? { ...x, name: name || x.name, start, rules } : x)) };
     });
     close();
   }
@@ -446,7 +456,7 @@ export class FolderDialog {
         cx.stop_propagation();
         close();
       })
-      .child(div().text_size(13).font_semibold().child(fresh ? `New folder${machine ? ` on ${machine}` : ""}` : "Edit folder"))
+      .child(div().text_size(13).font_semibold().child(fresh ? `New folder${machine ? ` on ${displayNames().name(machine)}` : ""}` : "Edit folder"))
       .child(field("Name", this.name, null))
       .child(field("Start new spaces in", this.start, "Its + and New space here open a space there.", choose))
       .child(

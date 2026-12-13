@@ -12,7 +12,7 @@ import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { colAt, layoutLine, placeOf, spanRows } from "../editor/layout.js";
 import { Icon, codeSize } from "./ui.js";
-import { REFERENCE, headingAnchor, imageLine, parentOf } from "../files/model.js";
+import { LIVE_MAX_CHARS, REFERENCE, headingAnchor, imageLine, parentOf } from "../files/model.js";
 import { appHome, exec, settings, theme } from "herdr";
 import { isLight } from "../files/file-icons.js";
 
@@ -85,10 +85,6 @@ const rowHeight = () => Math.round(codeSize() * 1.6);
 const zoom = () => settings().zoom || 1;
 // A line of pictures hides its text, so every column of it is one place, before the line.
 const HIDE_ALL = (text) => [{ from: 0, to: text.length, text: "", kind: "meta" }];
-
-// Live mode lays out the whole file on every change, in QuickJS: past this size (a vendored
-// changelog of a megabyte took most of a second) markdown is edited as code and Rich shows it.
-export const LIVE_MAX_CHARS = 600000;
 
 export const liveMethods = {
   liveOn() {
@@ -712,7 +708,7 @@ export const liveMethods = {
                 .w(BAR)
                 .h_full()
                 .flex_none()
-                .when(Boolean(hunks[i]), (el) => el.bg(hunks[i])),
+                .when(Boolean(hunks(i)), (el) => el.bg(hunks(i))),
             )
             .child(div().w(gutter - BAR).flex_none())
             .child(
@@ -798,7 +794,7 @@ export const liveMethods = {
                   const at = layout.kinds.indexOf("callout");
                   return at < 0 ? el : el.child(CalloutIcon({ icon: info.callout.icon, color: callout, x: lx + (at - from) * cw, cw, rowH }));
                 })
-                .when(task >= from && task < to, (el) => el.child(TaskBox({ t, id: `ed-task-${i}`, done: info.task?.done, x: lx + (task - from) * cw, cw, rowH, accent: colors.link, locked: Boolean(this.file?.on) })))
+                .when(task >= from && task < to, (el) => el.child(TaskBox({ t, id: `ed-task-${i}`, done: info.task?.done, x: lx + (task - from) * cw, cw, rowH, accent: colors.link, locked: false })))
                 .when(caret, (el) =>
                   el.child(
                     div()
@@ -842,7 +838,7 @@ command -v mmdc >/dev/null 2>&1 || { echo "mmdc isn't installed: npm i -g @merma
 in="\${out%.png}.mmd"; cfg="\${out%.png}.json"
 printf '%s' "$src" > "$in"
 set --
-if [ -x "${CHROME}" ]; then printf '{"executablePath":"%s","args":["--no-sandbox"]}' "${CHROME}" > "$cfg"; set -- -p "$cfg"; fi
+if [ -x "${CHROME}" ]; then printf '{"executablePath":"%s"}' "${CHROME}" > "$cfg"; set -- -p "$cfg"; fi
 mmdc -q -i "$in" -o "$out" -t "$theme" -b transparent -s 2 "$@" >/dev/null; code=$?
 rm -f "$in" "$cfg"; exit $code`;
 function hashOf(text) {
@@ -855,6 +851,7 @@ Object.assign(liveMethods, {
   // A diagram's picture for the layout, as a line of pictures: { items: [{ url, alt }] }, or
   // null while it can't be shown (it failed: the code shows instead). The first ask queues it.
   liveDiagram(source, dark) {
+    if (this.file?.on || source.length > 24000 || /(?:https?:|file:|data:|\/\/|%%\{|<img|^\s*---|\bclick\s|\bimg\s*:)/im.test(source)) return null;
     const key = `mermaid:${hashOf(`${dark ? "dark" : "light"}\n${source}`)}`;
     this.markdownShown ??= new Map();
     this.markdownCopies ??= new Map();
@@ -944,7 +941,7 @@ function Fade({ t, x, side }) {
 }
 
 // A task's box over the two cells markdown's `[ ]` became: empty, or filled and ticked.
-// A locked one (a file on another machine, which can't be saved) takes no clicks.
+// A locked one takes no clicks.
 function TaskBox({ t, id, done, x, cw, rowH, accent, locked }) {
   const side = Math.round(Math.min(rowH * 0.6, cw * 1.8));
   return div()

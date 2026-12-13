@@ -171,20 +171,38 @@ export async function subagentsOf(src) {
   const now = Date.now(), list = [];
   if (src.kind === "codex") {
     // The last three days' rollouts whose first line names this conversation as the parent.
+    // One awk process reads and closes each header. Separate lines preserve empty fields.
     const dirs = [0, 1, 2].map((n) => `${src.dir}/sessions/${day(now - n * 86400000)}`);
     const out = await sh(
       String.raw`id=$1; shift
-      for d in "$@"; do for f in "$d"/rollout-*.jsonl; do [ -f "$f" ] || continue
-        h=$(head -n 1 "$f"); case "$h" in *"\"parent_thread_id\":\"$id\""*) ;; *) continue;; esac
-        nick=$(printf %s "$h" | grep -o '"agent_nickname":"[^"]*"' | head -n 1 | cut -d'"' -f4)
-        role=$(printf %s "$h" | grep -o '"agent_path":"[^"]*"' | head -n 1 | cut -d'"' -f4)
+      for d in "$@"; do for f in "$d"/rollout-*.jsonl; do
+        [ -f "$f" ] || continue
+        case "$f" in *[[:cntrl:]]*) continue;; esac
+        printf '%s\n' "$f"
+      done; done |
+      LC_ALL=C awk -v id="$id" '
+        function field(key, prefix) {
+          prefix = "\"" key "\":\""
+          if (match(h, prefix "[^\"]*\""))
+            return substr(h, RSTART + length(prefix), RLENGTH - length(prefix) - 1)
+          return ""
+        }
+        {
+          f = $0
+          ok = (getline h < f)
+          close(f)
+          if (ok > 0 && index(h, "\"parent_thread_id\":\"" id "\""))
+            print f "\n" field("agent_nickname") "\n" field("agent_path")
+        }' |
+      while IFS= read -r f && IFS= read -r nick && IFS= read -r role; do
         last=$(tail -c 65536 "$f" | grep -o '"type":"task_[a-z]*"' | tail -n 1 | cut -d'"' -f4)
         printf '%s\t%s\t%s\t%s\t%s\n' "$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f")" "$f" "$nick" "$role" "$last"
-      done; done | sort -rn | head -n 40`,
+      done | sort -rn | head -n 40`,
       [src.id, ...dirs],
     );
     for (const row of out.split("\n").filter(Boolean)) {
       const [mtime, jsonl, nick, role, last] = row.split("\t");
+      if (!jsonl || !Number.isFinite(Number(mtime))) continue;
       const at = Number(mtime) * 1000;
       list.push({
         id: jsonl.match(/-([0-9a-f-]{36})\.jsonl$/)?.[1] ?? jsonl,
@@ -201,6 +219,7 @@ export async function subagentsOf(src) {
     const out = await sh('for f in "$1"/*.meta.json; do [ -f "$f" ] || continue; l=${f%.meta.json}.jsonl; printf "%s\\t%s\\n" "$(stat -c %Y "$l" 2>/dev/null || stat -f %m "$l" 2>/dev/null || echo 0)" "$l"; done | sort -rn | head -n 40', [dir]);
     for (const row of out.split("\n").filter(Boolean)) {
       const [mtime, jsonl] = row.split("\t");
+      if (!jsonl) continue;
       const meta = parse(await read(jsonl.replace(/\.jsonl$/, ".meta.json")));
       if (!meta) continue;
       const at = Number(mtime) * 1000;

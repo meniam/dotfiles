@@ -4,19 +4,20 @@
 // what agents printed, # to pull requests, $ to Linear and GitHub issues. Enter goes there or runs it;
 // Shift+Enter peeks at an agent; Cmd+Enter hands an agent a message, or a file; Tab shows all
 // of a section. Esc goes back, then closes.
+import { displayNames } from "./privacy.js";
 import * as fs from "fs/promises";
 import { activeFill, fieldBorder, fieldLine } from "./field.js";
 import { footerKey } from "./keys.js";
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import {
-  agents, appHome, closeOverlay, commands, exec, focused, hc, keys, layout, layouts, panes, props,
+  agents, appHome, checking, closeOverlay, commands, exec, focused, hc, keys, layout, layouts, panes, props,
   openOverlay, readTextFile, run, setShared, shared, spaces, terminals, theme, themes, window as win,
 } from "herdr";
 import { excludeMethods, readProjectExclude } from "./exclude.js";
 import { loadSettings } from "./settings.js";
 import { fileIcon, followFileIcons, isLight } from "./file-icons.js";
-import { ago, askedArgs, askOf, commandEntries, drill, FILES_EACH, FILES_SHOWN, githubRepo, message, parse, PREFIXES, previous, reveal, search, visit } from "./model.js";
+import { ago, askedArgs, askOf, commandEntries, drill, FILES_EACH, FILES_SHOWN, githubRepo, message, parse, PREFIXES, previous, reveal, search, teamCounter, visit } from "./model.js";
 
 // `key` is bound in keys.json by Myazin's Settings when it changes; the popup never reads it.
 // files.exclude: a folder name drops that folder at any depth; a path with / drops it from the
@@ -66,20 +67,26 @@ const BACK_TWICE_MS = 600;
 // they are. shortcut: a name with a newline in it breaks into two lines.
 const FZF_PATH = 'PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.fzf/bin:$HOME/.local/bin"';
 const LIST_FILES = `${FZF_PATH}; command -v fzf >/dev/null || exit 1
-f="\${TMPDIR:-/tmp}/myazin-palette-$(id -u)-$(printf %s "$1" | cksum | cut -d' ' -f1).txt"
-git -C "$1" -c core.quotePath=false ls-files -z --cached --others --exclude-standard > "$f.$$.z" || { rm -f "$f.$$.z"; exit 2; }
-tr '\\0' '\\n' < "$f.$$.z" > "$f.$$.all" &&
+umask 077
+dir="\${TMPDIR:-/tmp}/myazin-palette-$(id -u)"
+mkdir -m 700 "$dir" 2>/dev/null || {
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] && chmod 700 "$dir" || exit 2
+}
+f="$dir/$(printf '%s\\0%s\\0%s' "$1" "$2" "$3" | cksum | cut -d' ' -f1).txt"
+tmp=$(mktemp -d "$dir/build.XXXXXXXX") || exit 2
+trap 'rm -f "$tmp/z" "$tmp/all" "$tmp/list"; rmdir "$tmp"' EXIT
+git -C "$1" -c core.quotePath=false ls-files -z --cached --others --exclude-standard > "$tmp/z" || exit 2
+tr '\\0' '\\n' < "$tmp/z" > "$tmp/all" &&
 awk -v ex="$3" -v max="$2" 'BEGIN { n = split(ex, e, ","); for (i = 1; i <= n; i++) if (e[i] != "") { if (substr(e[i], 1, 1) == "/") root[substr(e[i], 2)] = 1; else name[e[i]] = 1 } }
-!seen[$0]++ { k = split($0, p, "/"); at = ""; for (i = 1; i < k; i++) { at = i == 1 ? p[1] : at "/" p[i]; if ((p[i] in name) || (at in root)) next } if (kept++ >= max) exit; print }' "$f.$$.all" > "$f.$$" &&
-mv "$f.$$" "$f"; s=$?
-rm -f "$f.$$.z" "$f.$$.all" "$f.$$"
+!seen[$0]++ { k = split($0, p, "/"); at = ""; for (i = 1; i < k; i++) { at = i == 1 ? p[1] : at "/" p[i]; if ((p[i] in name) || (at in root)) next } if (kept++ >= max) exit; print }' "$tmp/all" > "$tmp/list" &&
+mv "$tmp/list" "$f"; s=$?
 [ "$s" -eq 0 ] || { echo "Writing the file list beside $f failed." >&2; exit 2; }
-echo "$f"; wc -l < "$f" | tr -d ' '`;
+printf '%s\\n' "$f"; wc -l < "$f" | tr -d ' '`;
 // fzf's best $3 paths for $1 in the list $2, then how many matched in all. fzf says 1 for no
 // match, which is fine. Exit 3: the list is gone (a cleaned TMPDIR); 4: fzf failed; 5: no room
 // for fzf's answer beside the list; anything else from awk is its own failure.
 const FIND_FILES = `${FZF_PATH}; [ -r "$2" ] || exit 3
-t="$2.$$"; : > "$t" || exit 5
+t=$(mktemp "$2.XXXXXXXX") || exit 5
 fzf --filter "$1" --scheme=path < "$2" > "$t"; s=$?
 [ "$s" -le 1 ] || { rm -f "$t"; exit 4; }
 awk -v n="$3" 'NR<=n{print} END{print NR}' "$t"; s=$?; rm -f "$t"; exit $s`;
@@ -149,7 +156,7 @@ export default class MyazinPalette extends View {
     // Opened as the exclude dialog (exclude.js), not as the search popup.
     if (props()?.view === "exclude") {
       this.handle = cx.focus_handle();
-      followFileIcons(this, cx);
+      if (!checking()) followFileIcons(this, cx);
       return this.initExclude(props(), cx);
     }
     this.text = ""; // The mode's prefix and what's typed: what parse() and search() read.
@@ -175,7 +182,7 @@ export default class MyazinPalette extends View {
     this.issues = null;
     this.handle = cx.focus_handle();
     // File icons from Myazin Icons, as Myazin's Files draws them; none until the pack is read.
-    followFileIcons(this, cx);
+    if (!checking()) followFileIcons(this, cx);
     this.input = InputState.new({ placeholder: "Search tabs, agents, files and commands" });
     this.input.on("change", (_e, cx) => {
       // A prefix typed first switches the mode and leaves the box; ! goes back to everything.
@@ -204,6 +211,7 @@ export default class MyazinPalette extends View {
     this.note.set_auto_grow(3, 10);
     this.note.on("submit", (e, cx) => e.secondary && this.send(cx));
     this.input.focus();
+    if (checking()) return;
     cx.timer.after(600, () => !this.asking && this.input.focus());
     cx.spawn(async (cx) => {
       const files = await exists("myazin-files");
@@ -534,12 +542,11 @@ export default class MyazinPalette extends View {
   }
 
   data() {
-    const live = terminals().filter((x) => x.state === "live");
+    let countTeam;
     const teamOf = (mine) => {
-      let n = 0;
-      const walk = (a) => live.filter((x) => x.parent === a).forEach((k) => (n++, walk(k.address)));
-      mine.forEach((a) => walk(a.address));
-      return n;
+      if (!mine.length) return 0;
+      countTeam ??= teamCounter(terminals());
+      return countTeam(mine);
     };
     this.entries ??= commandEntries({
       commands: commands(),
@@ -740,7 +747,20 @@ export default class MyazinPalette extends View {
     return h_flex().gap(3).flex_none().children(parts.map((p) => div().px(5).rounded(4).border_1().border_color(t.border).bg(t.raised).text_size(11).text_color(t.dim).child(p)));
   }
 
-  row(t, r, i, on) {
+  // Only the drawn row gets aliases. Clicks and keyboard actions keep the source.
+  row(t, source, i, on) {
+    const names = this.names;
+    let r = source;
+    if (names.hidden) {
+      const machine = names.name(r.machine);
+      if (r.kind === "space") r = { ...r, title: names.name(r.title), branch: names.branch(r.branch), machine, hits: [] };
+      else if (r.kind === "new-space" && machine) r = { ...r, title: `New space on ${machine}`, machine, hits: [] };
+      else if (r.kind === "tab" || r.kind === "agent") {
+        const space = names.name(r.space ?? r.detail);
+        r = { ...r, title: names.tab(r.title, r.program?.name), space, detail: space, ask: false, sub: r.ask ? "" : r.sub, hits: [] };
+      } else if (r.kind === "output") r = { ...r, detail: names.name(r.detail) };
+      else if (r.kind === "head" && machine) r = { ...r, machine };
+    }
     if (r.group) {
       const color = (shared("space.colors") ?? {})[r.id] ?? "ansi6";
       // As the sidebar's spaces list: the name, its branch quietly beside it, its state on the right.
@@ -748,7 +768,7 @@ export default class MyazinPalette extends View {
         .text_size(12.8).text_color(t.foreground)
         .when(on, (el) => el.bg(activeFill(t)))
         .hover((s) => s.bg(activeFill(t)))
-        .on_click((e, cx) => this.choose(r, e.modifiers ?? {}, cx))
+        .on_click((e, cx) => this.choose(source, e.modifiers ?? {}, cx))
         .child(this.lead(h_flex().size(16).rounded(4).bg(colorFill(color, t)).items_center().justify_center()
           .text_size(10).font_bold().text_color("#ffffff").child([...r.title][0]?.toUpperCase() ?? "?")))
         .child(div().flex_none().max_w(320).child(this.title(t, r.title, r.hits, true)))
@@ -762,7 +782,7 @@ export default class MyazinPalette extends View {
         .when(Boolean(r.machine), (el) => el.child(div().font_normal().child(`on ${r.machine}`)))
         .when(Boolean(r.more), (el) => el.child(div().font_normal().child(r.more)));
     }
-    if (r.agent && r.program && r.kind !== "output") return this.agentRow(t, r, i, on);
+    if (r.agent && r.program && r.kind !== "output") return this.agentRow(t, r, i, on, source);
     const plain = r.kind === "new-tab" || r.kind === "new-space";
     const since = ago(r.since, Date.now());
     // Tabs say only what needs you; agents (`spell`) say every state.
@@ -782,7 +802,7 @@ export default class MyazinPalette extends View {
       .text_size(12.8)
       .when(on, (el) => el.bg(activeFill(t)))
       .hover((s) => s.bg(activeFill(t)))
-      .on_click((e, cx) => this.choose(r, e.modifiers ?? {}, cx))
+      .on_click((e, cx) => this.choose(source, e.modifiers ?? {}, cx))
       .child(r.kind === "exclude-open" ? this.lead(div().text_color(t.muted).child("⊘")) : plain ? this.lead(div().text_color(t.muted).child("+")) : r.kind === "file" ? this.fileGlyph(t, r.path) : r.kind === "command" ? this.lead(svg(commandIcon(r)).size(14).text_color(on ? t.foreground : t.dim)) : this.glyph(t, r.status))
       .child(div().flex_shrink_1().min_w(0).child(this.title(t, r.title, r.hits, !plain && (on || r.kind !== "command"))))
       // What runs in it, or what its agent asks, right after the name; the rest of the row is space.
@@ -799,7 +819,7 @@ export default class MyazinPalette extends View {
 
   // A tab or agent with an agent in it, as the sidebar's Agents list draws one: the program's
   // icon, the name, the space quietly after it (or what the agent asks), its state on the right.
-  agentRow(t, r, i, on) {
+  agentRow(t, r, i, on, source) {
     const p = r.program;
     const pic = !p.icon ? div() : p.tint ? svg(p.icon).size(ICON).text_color(t.foreground) : image(p.icon).size(ICON);
     // How long it has been in its state, as the sidebar counts it.
@@ -816,7 +836,7 @@ export default class MyazinPalette extends View {
       .text_size(12.8)
       .when(on, (el) => el.bg(activeFill(t)))
       .hover((s) => s.bg(activeFill(t)))
-      .on_click((e, cx) => this.choose(r, e.modifiers ?? {}, cx))
+      .on_click((e, cx) => this.choose(source, e.modifiers ?? {}, cx))
       .child(this.lead(pic))
       .child(div().flex_shrink_1().min_w(0).child(this.title(t, r.title, r.hits, on || r.status !== "idle")))
       .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(after[1]).child(after[0]))
@@ -911,6 +931,7 @@ export default class MyazinPalette extends View {
   }
 
   render() {
+    this.names = displayNames();
     const t = colors();
     if (this.ex) return this.exView(t);
     const ask = this.asking;
@@ -922,7 +943,7 @@ export default class MyazinPalette extends View {
       this.at = tab >= 0 ? tab : space >= 0 ? space : this.firstPick();
     }
     this.at = Math.min(this.at, Math.max(0, rows.length - 1));
-    const chip = this.compose ? `Message to ${this.compose.name}:` : ask ? `${ask.title.replace(/…$/, "")} ›` : this.attach ? `Hand ${this.attach.rel} to`
+    const chip = this.compose ? `Message to ${this.names.tab(this.compose.name)}:` : ask ? `${ask.title.replace(/…$/, "")} ›` : this.attach ? `Hand ${this.attach.rel} to`
       : this.mode ? `${CHIPS.find(([p]) => p === this.mode)[1]} ›` : null;
     return v_flex()
       .id("myazin-palette")

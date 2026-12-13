@@ -4,6 +4,7 @@
 // edit reparses only around itself.
 import { Tree, TreeFragment, grammars, highlightTree, parseMixed, tagHighlighter, tags as t } from "../vendor/lezer.js";
 import { fenceLanguage, tokenizeLine } from "../syntax.js";
+import { visualCol } from "./doc.js";
 
 // ---- which parser ----
 
@@ -1033,4 +1034,162 @@ export class Syntax {
       if (/String|Comment|Regex|Template|Char/.test(node.name)) return true;
     return false;
   }
+}
+
+// ---- comments ----
+
+const LINE = (token) => ({ line: token });
+const BLOCK = (open, close) => ({ block: [open, close] });
+const COMMENTS = {
+  js: LINE("//"), jsx: LINE("//"), ts: LINE("//"), tsx: LINE("//"),
+  go: LINE("//"), rust: LINE("//"), php: LINE("//"), scss: LINE("//"), sass: LINE("//"),
+  json: LINE("//"),
+  css: BLOCK("/*", "*/"),
+  html: BLOCK("<!--", "-->"), xml: BLOCK("<!--", "-->"), markdown: BLOCK("<!--", "-->"),
+  python: LINE("#"), yaml: LINE("#"),
+};
+const JSX_COMMENT = BLOCK("{/*", "*/}");
+// JSON allows no comments; JSONC and JSON5 take `//` (languageOf reads all three as json).
+const JSON_COMMENTS = new Set(["jsonc", "json5"]);
+// Files without a parser here, by extension or name.
+const OTHER_COMMENTS = {
+  sh: "#", bash: "#", zsh: "#", fish: "#", toml: "#", conf: "#", cfg: "#", rb: "#", pl: "#", r: "#",
+  dockerfile: "#", makefile: "#", mk: "#", cmake: "#", nix: "#", tf: "#", ps1: "#", gitignore: "#", env: "#",
+  sql: "--", lua: "--", hs: "--", elm: "--",
+  c: "//", h: "//", cc: "//", cpp: "//", hpp: "//", m: "//", mm: "//", java: "//", kt: "//", kts: "//",
+  swift: "//", cs: "//", scala: "//", dart: "//", zig: "//", groovy: "//", gradle: "//", proto: "//",
+  vim: '"', ini: ";", lisp: ";", clj: ";", el: ";", tex: "%", erl: "%",
+};
+
+// The language a parser's tree top belongs to, by the parsers made so far.
+function languageOfTop(type) {
+  for (const [name, parser] of made) {
+    try {
+      if (parser && parser.topNode === type) return name;
+    } catch {}
+  }
+  return null;
+}
+
+// How `line` comments: the language there (a script in HTML, a fence in markdown) when the
+// tree knows it, else the file's own, else by the file's extension. null for none.
+export function commentStyle(syntax, doc, line, language, path = "") {
+  const base = path.split("/").pop().toLowerCase();
+  const ext = base.includes(".") ? base.split(".").pop() : base;
+  if (language === "json") return JSON_COMMENTS.has(ext) ? LINE("//") : null;
+  if (syntax?.parser && syntax.tree !== Tree.empty) {
+    const text = doc.line(line);
+    const pos = doc.lineStart(line) + /^[ \t]*/.exec(text)[0].length;
+    const node = syntax.tree.resolveInner(pos, 1);
+    if (inJsxChildren(node, pos)) return JSX_COMMENT;
+    for (let n = node; n; n = n.parent) {
+      if (!n.type.isTop) continue;
+      const name = languageOfTop(n.type);
+      if (name === "json") return JSON_COMMENTS.has(ext) ? LINE("//") : null;
+      if (name && COMMENTS[name]) return COMMENTS[name];
+      break;
+    }
+  }
+  if (language && COMMENTS[language]) return COMMENTS[language];
+  return OTHER_COMMENTS[ext] ? LINE(OTHER_COMMENTS[ext]) : null;
+}
+
+// Whether a line starting at `pos` is markup among a JSX element's children, where `//`
+// would show as text and a comment is `{/* … */}`: text, a child element, or a `{…}` that
+// opens the line. The element a JSX expression starts with, an attribute and code inside
+// `{…}` stay JavaScript.
+function inJsxChildren(node, pos) {
+  let elements = 0;
+  let child = false;
+  for (let n = node; n && !n.type.isTop; n = n.parent) {
+    if (n.name === "JSXEscape") {
+      if (n.from !== pos) return false;
+      child = true;
+    } else if (n.name === "JSXAttribute" || n.name === "JSXSpreadAttribute") return false;
+    else if (n.name === "JSXText") child = true;
+    else if (n.name === "JSXElement" || n.name === "JSXFragment") elements++;
+    if (elements >= (child ? 1 : 2)) return true;
+  }
+  return false;
+}
+
+// ---- folding ----
+
+const FOLD_PAIRS = { "{": "}", "[": "]", "(": ")" };
+const FOLD_NODES = /^(Body|Block|BlockComment|Comment|CommentBlock|TemplateString|String|FencedCode|CodeBlock|Blockquote|BulletList|OrderedList|ListItem|Table|HTMLBlock|Frontmatter|Pair|Item|BlockLiteral|Element)$/;
+const HEADING = /^(?:ATX|Setext)Heading(\d)$/;
+
+// The last line of a node, or the one before when it ends where a line starts.
+function lastLineOf(doc, node) {
+  const line = doc.lineAt(node.to);
+  return line > doc.lineAt(node.from) && doc.lineStart(line) === node.to ? line - 1 : line;
+}
+
+// The last line a block starting on `line` hides, or -1.
+function foldEnd(doc, node, line) {
+  const open = doc.charAt(node.from);
+  if (FOLD_PAIRS[open] && doc.charAt(node.to - 1) === FOLD_PAIRS[open]) {
+    // A closing bracket first on its line stays in sight: `}` under the folded body.
+    const close = doc.lineAt(node.to - 1);
+    const lead = /^[ \t]*/.exec(doc.line(close))[0].length;
+    return doc.lineStart(close) + lead === node.to - 1 ? close - 1 : close;
+  }
+  const heading = HEADING.exec(node.name);
+  if (heading) {
+    // A markdown heading folds its section: up to the next heading as high or higher.
+    let last = null;
+    for (let n = node.node.nextSibling; n; n = n.nextSibling) {
+      const h = HEADING.exec(n.name);
+      if (h && Number(h[1]) <= Number(heading[1])) break;
+      last = n;
+    }
+    return last ? lastLineOf(doc, last) : -1;
+  }
+  if (!FOLD_NODES.test(node.name)) return -1;
+  const last = lastLineOf(doc, node);
+  // An HTML or XML element keeps its closing tag in sight when it starts a line.
+  if (node.name === "Element" && /^[ \t]*<\//.test(doc.line(last))) return last - 1;
+  return last;
+}
+
+// A block that starts on `line` and can fold: { header, last } (the last line it hides), the
+// outermost when several start there, or null. Lezer's tree says where blocks are; a file
+// without a parser folds by indentation.
+export function foldRange(syntax, doc, line, tabSize = 4) {
+  if (line < 0 || line >= doc.lineCount) return null;
+  if (!syntax?.parser) return indentFold(doc, line, tabSize);
+  if (syntax.tree === Tree.empty) return null;
+  const start = doc.lineStart(line);
+  const end = doc.lineEnd(line);
+  let best = -1;
+  syntax.tree.iterate({
+    from: start,
+    to: end,
+    enter: (node) => {
+      if (node.from < start) return;
+      if (node.from > end) return false;
+      if (node.to <= end) return false;
+      const last = foldEnd(doc, node, line);
+      if (last > line && last > best) best = last;
+    },
+  });
+  return best > line ? { header: line, last: best } : null;
+}
+
+function indentFold(doc, line, tabSize) {
+  const width = (i) => {
+    const text = doc.line(i);
+    const lead = /^[ \t]*/.exec(text)[0].length;
+    return lead === text.length ? -1 : visualCol(text, lead, tabSize);
+  };
+  const own = width(line);
+  if (own < 0) return null;
+  let last = line;
+  for (let i = line + 1, n = 0; i < doc.lineCount && n < 10000; i++, n++) {
+    const w = width(i);
+    if (w < 0) continue;
+    if (w <= own) break;
+    last = i;
+  }
+  return last > line ? { header: line, last } : null;
 }

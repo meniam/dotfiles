@@ -42,8 +42,8 @@ dotfiles. Новый мод перенеси туда же и добавь сс�
   git-changes, commit-review, pr-radar.
 - `myazin-icons` (Myazin's Icons): иконки Material Icon Theme для остальных модов,
   блок в раскладке не нужен. `build.py` пересобирает их из VS Code.
-- `myazin-menu` (Myazin's Menu): контекстные меню пан, вкладок и пространств,
-  выбор цвета пространства. Основа: штатный `menu`.
+- `myazin-menu` (Myazin's Menu): контекстные меню пан, вкладок, пространств и
+  агентов сайдбара (`tab: "agent"`), выбор цвета пространства. Основа: штатный `menu`.
 - `myazin-panels` (Myazin's Panels): заголовок панели (программа, папка, ветка,
   статус агента, кнопки), для агентов имя разговора, контекст, форк, побочный чат,
   саб-агенты, режим копирования; вид `zoom` разворачивает Files или Changes.
@@ -56,11 +56,24 @@ dotfiles. Новый мод перенеси туда же и добавь сс�
   агент на issue во вкладке с папкой проекта (`settings.folders`). Подключение из
   профиля скилла expert-sentry (`settings.connection`), токен читает только shell.
   Основа: shoobah/herdr-sentry.
+- `myazin-usage` (Myazin's Usage): расход агентов. Дашборд на `cmd-shift-u` и
+  виджет над футером сайдбара (`"props": {"view": "widget"}`, блок `usage`). Виджет
+  скрыт по умолчанию: опция раскладки `usage_widget` (Settings > Look > Usage
+  widget) прячет блок, пустого места не остаётся. `collect.mjs`
+  (Node 26, без зависимостей) читает Claude Code, Codex, Pi и Qwen Code здесь и на
+  подключённых машинах (`exec on`, `node -e`), инкрементально: состояние скана в
+  `~/.cache/herdr-app/myazin-usage`. История по дням в
+  `data/myazin-usage-history.json`. Квоту Claude пишет `~/.claude/statusline.sh`,
+  баланс DeepSeek и квоту z.ai сборщик спрашивает сам. Логика без Herdr в
+  `model.js`, тесты `node --test tests/`. Идея из agent-usage
+  (stefanoginella/herdr-powertools), код свой.
 - `myazin-settings` (Myazin's Settings): один диалог с настройками всех модов на
   `cmd-alt-,`; значения пишет в `settings` их `mod.json`. Основа: Better Config.
 - `myazin-sidebar` (Myazin's Sidebar): левая колонка: бренд, пространства, агенты,
-  футер, переключатель правой панели. Часть выбирает `view` в props блока. Основа:
-  Better Sidebar и штатный `workspace-chrome`.
+  футер, переключатель правой панели. Часть выбирает `view` в props блока. Отметка
+  «непрочитан» у простаивающего агента (`views/unread.js`, shared
+  `myazin-sidebar.unread`), идея из mark-agents-unread (stefanoginella/herdr-powertools),
+  код свой. Основа: Better Sidebar и штатный `workspace-chrome`.
 - `myazin-tabs` (Myazin's Tabs): полоса вкладок: автоимена, иконки программ,
   перетаскивание, кнопки Files и Changes, кнопки окна, подтверждение закрытия,
   список всех вкладок. Основа: штатный `tabs` и Better Tabs.

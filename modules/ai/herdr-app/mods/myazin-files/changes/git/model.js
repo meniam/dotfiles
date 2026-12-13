@@ -2,7 +2,7 @@
 // No Herdr APIs or filesystem access belong here, so parsing stays testable.
 
 // Scopes whose file comes from a commit, not from the status.
-export const COMMIT_SCOPES = ["commit", "committed", "patch"];
+export const COMMIT_SCOPES = ["commit", "committed", "patch", "history", "review"];
 
 /** Parse `git diff --numstat -z` without losing tabs inside filenames. */
 function parseNumstat(text) {
@@ -44,7 +44,7 @@ export function changedFiles(status, numstats) {
 
   return status
     .split("\0")
-    .filter(Boolean)
+    .filter((entry) => entry && !entry.startsWith("!! "))
     .map((entry) => {
       // Porcelain's X column describes the index; Y describes the working tree.
       const xy = entry.slice(0, 2);

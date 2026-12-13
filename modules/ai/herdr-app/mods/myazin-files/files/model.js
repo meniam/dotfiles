@@ -1,7 +1,9 @@
 // What the folder, Git and editors say, as plain data. No drawing and no side effects.
 export const PER_FOLDER = 500;
+// Bound cached listings and Git marks independently of the visible tree.
 export const TOTAL_ROWS = 5000;
 export const MAX_CHARS = 400000;
+export const LIVE_MAX_CHARS = 600000;
 
 // Editors found by app ID: a Nix or per-user install isn't in /Applications.
 // More can be added under `settings.editors` in mod.json.
@@ -401,19 +403,16 @@ export function statusOf(xy) {
   return { kind, mark };
 }
 
-// Paths in the order of folders and their names, as VS Code walks them to colour a folder.
-const byPath = ([a], [b]) => {
-  const x = a.split("/"), y = b.split("/");
-  for (let i = 0; i < Math.min(x.length, y.length); i++)
-    if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
-  return x.length - y.length;
-};
+// Sort by path components without splitting both paths on every comparison.
+// NUL sorts before every filename character and cannot occur in a Git path.
+const byPath = (a, b) => a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0;
 
 // `--ignored=matching` gives an ignored folder as one entry with a trailing slash, and
 // renames come as two entries, the new path and then the old one.
 export function parseStatus(stdout, top, submodules = []) {
   const found = [];
-  const entries = stdout.split("\0");
+  // At most two names per result, including the old name of a rename.
+  const entries = stdout.split("\0", TOTAL_ROWS * 2);
   for (let i = 0; i < entries.length && found.length < TOTAL_ROWS; i++) {
     const entry = entries[i];
     if (!entry) continue;
@@ -427,6 +426,7 @@ export function parseStatus(stdout, top, submodules = []) {
   }
   // VS Code marks every submodule, changed or not, and that mark wins.
   for (const path of submodules) found.push([markKey(`${top}/${path}`), { kind: "submodule", mark: "S", staged: false }]);
+  for (const pair of found) pair.push(pair[0].replace(/\//g, "\0"));
   return Object.fromEntries(found.sort(byPath));
 }
 

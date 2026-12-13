@@ -78,7 +78,7 @@ export const filterMethods = {
   // holding the keyboard on it. Its folders are read here, as a click on a chevron does: a
   // refresh skips a tree that is still loading.
   revealFolder(relative, cx) {
-    const { root, on, context } = this;
+    const { context } = this;
     const folders = foldersTo(relative, true);
     for (const folder of folders) this.folders.add(folder);
     this.scrollTo = relative;
@@ -86,12 +86,10 @@ export const filterMethods = {
     this.clearFilter(cx);
     this.cursor = relative;
     this.treeFocus.focus();
-    cx.spawn(async (cx) => {
+    this.spawnRead(cx, async (cx) => {
       try {
-        for (const folder of folders) {
-          if (!this.current(context)) return;
-          await this.loadFolder(folder, root, on, context);
-        }
+        const problem = await this.readFolders(folders, context, cx);
+        if (problem && this.current(context)) this.treeError = problem;
       } catch (e) {
         if (this.current(context)) this.treeError = e.message ?? String(e);
       }
@@ -139,9 +137,7 @@ export const filterMethods = {
     const { hits, more, rows, index } = this.matches();
     if (!index) return body.child(Loading("files-searching", "Searching"));
     if (!hits.length) return body.child(Message("No matches."));
-    this.openNow = this.openFiles();
-    body.children(rows.map((r) => this.row(r.relative, r.name, r.dir, r.depth, t, light, r)));
-    this.openNow = null;
+    body.child(this.rowList(rows, t, light, true));
     if (more) body.child(Message(`Showing the first ${MAX_MATCHES} matches.`));
     if (index.capped) body.child(Message(`This folder is large, so only part of it was searched (at most ${thousands(MAX_INDEXED)} files).`));
     return body;

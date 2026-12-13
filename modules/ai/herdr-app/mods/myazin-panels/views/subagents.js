@@ -1,6 +1,7 @@
 // A conversation's sub-agents: the popup the header's bot count opens (view "subagents",
 // props { source: { kind, log, id, dir } }), and one sub-agent's task and replies in a window
 // (view "subagent", props { jsonl, kind, title, type }). Claude Code and Codex have them.
+import { displayNames } from "../privacy.js";
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { props, theme, openOverlay, closeOverlay } from "herdr";
@@ -66,7 +67,7 @@ export class SubagentList {
             ? svg(ICON("spinner")).size(11).flex_none().text_color(t.working).spin(900)
             : svg(ICON("check")).size(11).flex_none().text_color(t.dim),
         )
-        .child(div().flex_1().min_w(0).truncate().child(x.description || x.type))
+        .child(div().flex_1().min_w(0).truncate().child(displayNames().name(x.description) || x.type))
         .child(div().flex_none().max_w(110).truncate().px(6).py(1).rounded(4).bg(t.raised).text_size(10).text_color(t.dim).child(x.type))
         .child(div().flex_none().w(30).text_right().text_size(11).text_color(t.dim).child(ago(Date.now() - x.at)));
     return v_flex()
@@ -126,7 +127,7 @@ export class SubagentPage {
           .border_b_1()
           .border_color(t.border)
           .child(svg(ICON("bot")).size(14).flex_none().text_color(t.dim))
-          .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12.8).text_color(t.foreground).child(p.title ?? "Sub-agent"))
+          .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12.8).text_color(t.foreground).child(displayNames().name(p.title) ?? "Sub-agent"))
           .child(div().flex_none().px(6).py(1).rounded(4).bg(t.raised).text_size(10).text_color(t.dim).child(p.type ?? ""))
           .child(
             div()

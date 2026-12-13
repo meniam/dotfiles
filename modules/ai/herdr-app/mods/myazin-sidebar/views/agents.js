@@ -1,6 +1,7 @@
 // Adapted from Herdr's shipped agents mod, with grouping by main space and by
 // name prefix. Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 
+import { displayNames } from "../privacy.js";
 import { appear, arm, armed } from "../motion.js";
 import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -16,27 +17,14 @@ import {
   setShared,
   setAgentOrder,
   window,
-  layout,
+  nextCommand,
+  openOverlay,
 } from "herdr";
-import { findNode } from "./find-node.js";
+import { narrow, resizeSidebar, toggleSidebar } from "./find-node.js";
 import { loadSettings } from "../settings.js";
 import { DEFAULT_SETTINGS } from "../defaults.js";
 import { TEXT, Icon, IconButton, GroupHeader, Menu, MenuOption, activeFill } from "./ui.js";
-
-// The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
-const narrow = () => (findNode(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
-
-// To the rail (on macOS wide enough for the traffic lights), or back to the width it had.
-function toggleSidebar() {
-  const width = findNode(layout(), "sidebar")?.size?.px;
-  if (!narrow()) setShared("sidebar.width", width);
-  // Mods edited before the rail went by width still read the flag.
-  setShared("sidebar.collapsed", !narrow());
-  run("layout.resize", {
-    id: "sidebar",
-    px: narrow() ? (shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44,
-  });
-}
+import { settleUnread, toggleUnread, withUnread } from "./unread.js";
 
 // Drops what an agent puts before its title: a status glyph or spinner and the
 // separator after it ("✦  Working", "⠋ - Thinking"), and Codex's blinking
@@ -163,8 +151,11 @@ function gatherGroups(list, groupOf, sortId) {
 }
 
 export class Agents {
-  init(_props, cx) {
+  // embedded: inside the lists view, whose spaces list reads the key commands and hands
+  // them on (command()); a copy has one reader of nextCommand().
+  init(_props, cx, { embedded = false } = {}) {
     this.sortOpen = false;
+    this.missing = {}; // marked unread agent -> since when it hasn't been listed
     this.sortFocus = cx.focus_handle();
     this.folded = new Set();
     // Each agent's last state and when it changed (ms), kept across restarts.
@@ -185,7 +176,7 @@ export class Agents {
     this.migratingPins = new Set();
     this.nameBy = DEFAULT_SETTINGS.agent_name;
     cx.timer.every(30000, (cx) => {
-      if (window()?.active) cx.notify();
+      if (Date.now() >= this.nextLabelChange && window()?.active) cx.notify();
     });
     // The spaces view reports problems with the settings; this one only needs the name.
     cx.spawn(async (cx) => {
@@ -193,6 +184,24 @@ export class Agents {
       this.nameBy = settings.agent_name;
       cx.notify();
     });
+    if (embedded) return;
+    cx.spawn(async (cx) => {
+      try {
+        for (;;) {
+          this.command(await nextCommand());
+          cx.notify();
+        }
+      } catch {
+        // No key commands here (a closed copy, or a test): the list works without them.
+      }
+    });
+  }
+
+  // Key commands: "unread" marks the agent being looked at unread, or read again.
+  command(c) {
+    if (c !== "unread") return;
+    const a = agents().find((x) => x.focused);
+    if (a) toggleUnread(a.address);
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -209,13 +218,18 @@ export class Agents {
     // Gone and old: the list alone is empty right after a start.
     const listed = new Set(list.map((a) => a.address));
     for (const [k, c] of Object.entries(this.changed))
-      if (!listed.has(k) && now - c.at > 30 * 86400000) delete this.changed[k];
-    localStorage.setItem("changed", JSON.stringify(this.changed));
+      if (!listed.has(k) && (!Number.isFinite(c?.at) || now - c.at > 30 * 86400000)) delete this.changed[k];
+    try {
+      localStorage.setItem("changed", JSON.stringify(this.changed));
+    } catch {
+      // Keep sorting from memory when storage is unavailable.
+    }
   }
 
   // Hands the pins this mod kept over to the core, which keeps them with the
   // terminal: every Herdr client shows them, and they end with the agent.
   migratePins(all) {
+    if (!this.pendingPins.length) return;
     const listed = new Map(all.filter((t) => t.state === "live").map((t) => [t.address, t]));
     const pending = this.pendingPins.filter((address) => {
       const terminal = listed.get(address);
@@ -300,15 +314,13 @@ export class Agents {
   }
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
-  tree(all, addr, lead = [], childrenByParent = null) {
-    const kids = childrenByParent
-      ? (childrenByParent.get(addr) ?? [])
-      : all.filter((k) => k.parent === addr && k.state === "live");
+  tree(childrenByParent, addr, lead = []) {
+    const kids = childrenByParent.get(addr) ?? [];
     return kids.flatMap((k, i) => {
       const last = i === kids.length - 1;
       return [
         { t: k, lines: [...lead, last ? "└" : "├"] },
-        ...this.tree(all, k.address, [...lead, last ? "" : "│"], childrenByParent),
+        ...this.tree(childrenByParent, k.address, [...lead, last ? "" : "│"]),
       ];
     });
   }
@@ -354,7 +366,7 @@ export class Agents {
           .flex_1()
           .truncate()
           .text_color(on ? t.foreground : t.muted)
-          .child(k.name || k.template || k.program?.name || k.address),
+          .child((this.names ?? displayNames()).tab(k.name || k.template || k.program?.name || k.address, k.program?.name)),
       )
       .child(this.status(t, { status: st }, compact));
   }
@@ -418,6 +430,8 @@ export class Agents {
       : view.groups.flatMap((group, index) => this.groupRows(group, index, view, t));
 
     return v_flex()
+      .id("myazin-sidebar-agents")
+      .on_size_change((size, cx) => resizeSidebar(this, size, cx))
       .size_full()
       .min_h(0)
       .bg(t.chrome)
@@ -443,23 +457,33 @@ export class Agents {
 
   // Everything one render needs: the agents in order, in their groups.
   readView() {
+    this.names = displayNames();
+    this.nextLabelChange = Infinity;
     const sort = sortOf();
     const all = terminals();
     const now = Date.now();
-    const unordered = agents();
+    const focus = focused();
+    const raw = agents();
+    // A marked idle agent reads as done from here on: its mark, its section, its place.
+    const unordered = withUnread(raw, settleUnread(raw, now, this.missing, focus));
     this.listed = new Map(unordered.map((a) => [a.address, a.status]));
     this.track(unordered, now);
     this.migratePins(all);
     // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
     // it, it gets no row of its own, unless it's pinned.
     const childrenByParent = this.liveChildrenMap(all);
-    const nested = new Set(
-      unordered.flatMap((a) => this.tree(all, a.address, [], childrenByParent).map((s) => s.t.address)),
-    );
+    const subtrees = new Map();
+    const nested = new Set();
+    for (const a of unordered) {
+      if (!childrenByParent.has(a.address)) continue;
+      const subs = this.tree(childrenByParent, a.address);
+      subtrees.set(a.address, subs);
+      for (const sub of subs) nested.add(sub.t.address);
+    }
     const shown = unordered.filter((a) => a.pinned || !nested.has(a.address));
 
     const byPriority = sort.id === "priority";
-    const urgency = this.urgencies(shown, all, childrenByParent);
+    const urgency = this.urgencies(shown, subtrees);
     const ordered = byPriority ? this.byUrgency(shown, urgency) : shown;
     const pinned = ordered.filter((a) => a.pinned);
     const unpinned = ordered.filter((a) => !a.pinned);
@@ -487,20 +511,18 @@ export class Agents {
     const groupOf = grouping(sort.id, label);
     const rest = groupOf ? gatherGroups(unpinned, groupOf, sort.id) : unpinned;
     const list = [...pinned, ...rest];
-    const focus = focused();
     return {
       sort,
       count: shown.length,
-      all,
       sp,
       allPanes,
       agents: unordered,
       panesByTab,
-      childrenByParent,
+      subtrees,
       model: shown,
       now,
       byPriority,
-      collapsed: narrow(),
+      collapsed: narrow(this),
       shown: focus?.agent,
       shownTab: focus?.tab,
       list,
@@ -510,9 +532,9 @@ export class Agents {
   }
 
   // An agent's urgency is its own or its most urgent sub-agent's.
-  urgencies(list, all, childrenByParent = null) {
+  urgencies(list, subtrees) {
     const kids = (a) =>
-      this.tree(all, a.address, [], childrenByParent).map((s) => RANK[kidStatus(s.t, this.listed)] ?? 0);
+      (subtrees.get(a.address) ?? []).map((s) => RANK[kidStatus(s.t, this.listed)] ?? 0);
     return new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...kids(a))]));
   }
 
@@ -610,7 +632,7 @@ export class Agents {
     const showTop = folded && !view.byPriority && top && top !== "idle";
     return GroupHeader({
       id: group.id,
-      label: group.label,
+      label: view.byPriority || group.id === "pinned" || group.id === "prefix-none" ? group.label : this.names.name(group.label),
       count: group.members.length,
       labelColor: t[group.status],
       folded,
@@ -622,7 +644,7 @@ export class Agents {
 
   agentWithSubs(a, i, view, t) {
     if (view.collapsed) return [this.railRow(a, i, t)];
-    const subs = this.tree(view.all, a.address, [], view.childrenByParent);
+    const subs = view.subtrees.get(a.address) ?? [];
     const row = this.agentRow(a, subs, view, t);
     if (this.folded.has(a.address)) return [row];
     const fresh = armed(`fold:${a.address}`) ? (el) => appear(el, `fold:${a.address}`) : (el) => el;
@@ -647,7 +669,7 @@ export class Agents {
       .justify_center()
       .rounded(7)
       .cursor_pointer()
-      .tooltip(a.title || a.program?.name || a.address)
+      .tooltip(this.names.tab(a.title || a.program?.name || a.address, a.program?.name))
       .hover((s) => s.bg(t.hover))
       .on_click(() => run("pane.focus", { pane: a.pane }))
       .child(div().relative().flex_none().child(pic ?? div().text_color(t.muted).child(String(i + 1)))
@@ -658,6 +680,11 @@ export class Agents {
     const pic = icon(a.program, 16, t.foreground);
     const hovered = this.hovered === a.address;
     const when = this.since(a);
+    if (!hovered && when) {
+      const age = view.now - when;
+      const unit = age < 3600000 ? 60000 : age < 86400000 ? 3600000 : 86400000;
+      this.nextLabelChange = Math.min(this.nextLabelChange, when + (Math.floor(age / unit) + 1) * unit);
+    }
     // An agent on another machine (`vps/t7`) says which.
     const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
     return h_flex()
@@ -677,10 +704,14 @@ export class Agents {
         cx.notify();
       })
       .on_click(() => run("pane.focus", { pane: a.pane }))
+      .on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation();
+        this.menu(a);
+      })
       .when(Boolean(pic), (el) => el.child(this.agentIcon(a, pic, subs)))
       .child(this.agentName(a, view, t))
       .when(Boolean(machine), (el) =>
-        el.child(div().text_size(TEXT.badge).text_color(t.dim).child(machine)),
+        el.child(div().text_size(TEXT.badge).text_color(t.dim).child(this.names.name(machine))),
       )
       .when(subs.length > 0, (el) => el.child(this.foldButton(a, subs, t)))
       .when(hovered, (el) => el.child(this.pinButton(a, t)))
@@ -693,7 +724,43 @@ export class Agents {
             .child(duration(view.now - when)),
         ),
       )
-      .child(this.status(t, a, view.byPriority && !a.pinned));
+      .child(this.unreadMark(a, this.status(t, a, view.byPriority && !a.pinned), t));
+  }
+
+  // Right click: the agent's menu, drawn by myazin-menu as every Myazin menu (its "agent"
+  // tab: the unread mark, the pin, Close). A popup is as tall as its items; height is the most.
+  menu(a) {
+    openOverlay({
+      mod: "myazin-menu",
+      kind: "popup",
+      width: 246,
+      height: 140,
+      frame: "none",
+      props: { tab: "agent", frame: true, target: { address: a.address } },
+    });
+  }
+
+  // The ring of an idle agent marks it unread; the check of a marked one, read again.
+  unreadMark(a, mark, t) {
+    if (!a.unread && a.status !== "idle") return mark;
+    return div()
+      .id(`unread-${a.address}`)
+      .flex_none()
+      .size(18)
+      .mx(-2)
+      .flex()
+      .items_center()
+      .justify_center()
+      .rounded(4)
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .tooltip(a.unread ? "Mark as read" : "Mark as unread")
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        toggleUnread(a.address);
+        cx.notify();
+      })
+      .child(mark);
   }
 
   // A tab with no agent, under its space in the lists view: its program and its name.
@@ -703,7 +770,7 @@ export class Agents {
       : panes().filter((p) => p.tab === tab.id);
     const l = lead(tab, tabPanes);
     // The tab's title, as Herdr's tab bar shows it.
-    const name = tab.name;
+    const name = this.names.tab(tab.name, l?.program?.name);
     const prog = l?.program?.name;
     // A mod's pane runs no program, but any of them may publish its own icon in
     // shared("pane-heads"), as a file tab does, else the mod may publish one, as a tab bar reads them.
@@ -772,7 +839,7 @@ export class Agents {
   agentName(a, view, t) {
     const label = view.label(a);
     const namesSpace = !view.nested;
-    const name = this.rowName(a, label);
+    const name = this.names.tab(this.rowName(a, label), a.program?.name);
     const prog = a.program?.name;
     const idle = a.status === "idle" && !a.focused;
     return h_flex()
@@ -790,7 +857,7 @@ export class Agents {
       )
       // The space, quietly after the name.
       .when(namesSpace && Boolean(a.space_name), (el) =>
-        el.child(div().flex_1().min_w(0).truncate().text_size(TEXT.caption).text_color(t.dim).child(a.space_name)),
+        el.child(div().flex_1().min_w(0).truncate().text_size(TEXT.caption).text_color(t.dim).child(this.names.name(a.space_name))),
       )
       // Under its space, the program instead.
       .when(view.nested && Boolean(prog) && prog !== name, (el) => el.child(this.programName(prog, t)));

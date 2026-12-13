@@ -1,9 +1,8 @@
 // Folders and machine looks, shared by the spaces list and its popups (views/popups.js).
 // Idea from falcon-sidebar (HugoFMiranda/herdr-falconherd), code our own.
 //   Folders live in shared "myazin-sidebar.folders", which Herdr keeps across restarts:
-//   { [machine key]: { list: [{ id, name, color, folded, start, rules }], of: { spaceId: folderId | "" } } }.
-//   The machine key is "" for this computer. `of` says where a space was put ("" is out of any
-//   folder); a space not in `of` goes to the folder whose rules reach deepest into where it works.
+//   Each machine has a flat list, explicit space assignments (of), and project defaults
+//   (projects). An empty string explicitly keeps a space outside folders, overriding rules.
 //   Machine colors live in shared "myazin-sidebar.machine-colors": { [machine key]: color }.
 //   Popups only ask (shared "myazin-sidebar.ask"); the list does the work, since a popup's work
 //   ends when it closes.
@@ -56,22 +55,46 @@ export function setMachineColor(machine, color) {
   setShared(MACHINE_COLORS_KEY, next);
 }
 
-const EMPTY = Object.freeze({ list: [], of: {} });
+const EMPTY = Object.freeze({ list: [], of: {}, projects: {}, recorded: {} });
 export function foldersOf(machine, all = shared(FOLDERS) ?? {}) {
   const d = all[keyOf(machine)];
-  return d && Array.isArray(d.list) ? { list: d.list, of: d.of && typeof d.of === "object" ? d.of : {} } : EMPTY;
+  if (!Array.isArray(d?.list)) return EMPTY;
+  return { ...d, of: d.of && typeof d.of === "object" ? d.of : {}, projects: d.projects ?? {}, recorded: d.recorded ?? {} };
 }
 
 export function changeFolders(machine, fn) {
-  const next = fn(foldersOf(machine));
-  setShared(FOLDERS, { ...(shared(FOLDERS) ?? {}), [keyOf(machine)]: { list: next.list, of: next.of } });
+  const all = shared(FOLDERS) ?? {};
+  const data = foldersOf(machine, all);
+  const next = fn(data);
+  if (next !== data) setShared(FOLDERS, { ...all, [keyOf(machine)]: next });
 }
 
 export const newFolderId = () => `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
-// Put a space in a folder ("" takes it out, rules included).
-export const putInFolder = (machine, spaceId, folderId) =>
-  changeFolders(machine, (d) => ({ ...d, of: { ...d.of, [spaceId]: folderId ?? "" } }));
+// A Git common directory identifies the project across worktrees. A pending
+// Git read must not create a second, path-only assignment for the same project.
+export function projectKey(info, path) {
+  if (info?.repo) return info.repo;
+  return info === null && path ? "dir:" + path.replace(/\/+$/, "") : null;
+}
+
+export function assignFolder(data, id, folder, project) {
+  const next = { ...data, of: { ...data.of, [id]: folder }, recorded: { ...data.recorded } };
+  if (project) {
+    next.projects = { ...data.projects, [project]: folder };
+    next.recorded[id] = folder;
+  } else delete next.recorded[id];
+  return next;
+}
+
+export const putInFolder = (machine, id, folder, project) =>
+  changeFolders(machine, (data) => assignFolder(data, id, folder ?? "", project));
+
+export function withoutFolder(data, id) {
+  const keep = (map) => Object.fromEntries(Object.entries(map).filter(([, value]) => value !== id));
+  return { list: data.list.filter((f) => f.id !== id), of: keep(data.of),
+    projects: keep(data.projects), recorded: keep(data.recorded) };
+}
 
 // How deep a folder's rules reach into a path (0: not at all). Rules are comma-separated: a
 // folder name ("my-project") matches anywhere in the path, a path ("~/code/client-*") from its
@@ -101,9 +124,9 @@ export function ruleReach(rules, path) {
 
 // A space's folder id, or null: where it was put, else the folder whose rules reach deepest
 // into where it works (the first on a tie).
-export function folderFor(spaceId, place, data) {
-  if (spaceId in data.of) {
-    const id = data.of[spaceId];
+export function folderFor(spaceId, place, data, project) {
+  const id = data.of[spaceId] ?? (project ? data.projects?.[project] : undefined);
+  if (id !== undefined) {
     return data.list.some((f) => f.id === id) ? id : null;
   }
   let best = null;
@@ -121,4 +144,25 @@ export function folderFor(spaceId, place, data) {
 // "~/x" with this computer's home, for space.new's folder.
 export function expandHome(path, home) {
   return path?.startsWith("~") ? `${home}${path.slice(1)}` : path;
+}
+
+// A drop moves the source to the target's slot in the same flat list.
+export function reorderFolder(machine, source, target) {
+  changeFolders(machine, (data) => {
+    const list = [...data.list];
+    const from = list.findIndex((f) => f.id === source);
+    const to = list.findIndex((f) => f.id === target);
+    if (from < 0 || to < 0 || from === to) return data;
+    list.splice(to, 0, ...list.splice(from, 1));
+    return { ...data, list };
+  });
+}
+
+export function foldAll(folded) {
+  const all = shared(FOLDERS) ?? {};
+  const next = { ...all };
+  for (const [key, data] of Object.entries(all)) {
+    if (Array.isArray(data?.list)) next[key] = { ...data, list: data.list.map((f) => ({ ...f, folded })) };
+  }
+  setShared(FOLDERS, next);
 }

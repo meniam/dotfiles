@@ -2,6 +2,7 @@
 // or "away" (the settled ones, behind "N away"). Click or Enter shows a tab, which also brings a
 // settled one back; ↑ ↓ move, Esc closes.
 
+import { displayNames } from "../privacy.js";
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, panes, run, props, closeOverlay, theme } from "herdr";
@@ -37,6 +38,7 @@ export class TabList {
   render() {
     const t = theme();
     const away = props().list === "away";
+    const names = displayNames();
     const rows = this.rows();
     const byTab = panesByTab(panes());
     const sources = iconSources();
@@ -50,7 +52,7 @@ export class TabList {
         .bg(i === cursor ? activeFill(t) : t.popover).hover((s) => s.bg(activeFill(t)))
         .on_click(() => this.pick(tab))
         .when(Boolean(icon), (el) => el.child(icon))
-        .child(div().flex_1().min_w(0).truncate().text_color(tab.settled && !away ? t.muted : t.foreground).child(tab.name))
+        .child(div().flex_1().min_w(0).truncate().text_color(tab.settled && !away ? t.muted : t.foreground).child(names.tab(tab.name, byTab.get(tab.id)?.[0]?.program?.name)))
         .when(Boolean(mark), (el) => el.child(mark))
         .when(Boolean(when), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(when)));
     };

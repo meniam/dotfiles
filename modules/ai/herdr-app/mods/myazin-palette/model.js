@@ -78,12 +78,14 @@ function fuzzyLower(ql, t, length) {
 // Ranks items by `q` against their title (highlighted) or, a little lower, their other words.
 function rank(items, q) {
   if (!q) return items;
+  const ql = squeeze(q);
   return items
     .map((r) => {
-      const title = fuzzy(q, r.title);
-      const more = fuzzy(q, `${r.title} ${r.words ?? ""}`);
-      const best = title ?? (more && { score: more.score - 4, hits: [] });
-      return best && { ...r, score: best.score, hits: best.hits };
+      const title = fuzzyLower(ql, r.title.toLowerCase(), r.title.length);
+      if (title) return { ...r, ...title };
+      const text = `${r.title} ${r.words ?? ""}`;
+      const more = fuzzyLower(ql, text.toLowerCase(), text.length);
+      return more && { ...r, score: more.score - 4, hits: [] };
     })
     .filter(Boolean)
     .sort((a, b) => b.score - a.score);
@@ -94,20 +96,55 @@ const programs = (mine) => mine.map((a) => a.program?.name ?? "agent").join(" ·
 
 const where = (space) => [space.name, machineOf(space)].filter(Boolean).join(" · ");
 
+// Index live children once per search. Count each root separately, even for nested agents.
+export function teamCounter(terminals) {
+  const children = new Map();
+  for (const t of terminals) {
+    if (t.state !== "live" || t.parent == null) continue;
+    if (!children.has(t.parent)) children.set(t.parent, []);
+    children.get(t.parent).push(t.address);
+  }
+  return (mine) => {
+    let count = 0;
+    for (const agent of mine) {
+      if (!children.has(agent.address)) continue;
+      const seen = new Set([agent.address]);
+      const pending = [agent.address];
+      while (pending.length) {
+        const next = children.get(pending.pop());
+        if (!next) continue;
+        for (const address of next) {
+          if (seen.has(address)) continue;
+          seen.add(address);
+          pending.push(address);
+          count++;
+        }
+      }
+    }
+    return count;
+  };
+}
+
 // Every open tab in one list: the ones that need you first, then in space and tab order. Each
 // says what runs in it (or, when its agent waits, what it asks) and, on the right, its space.
 export function tabRows({ spaces, agents, teamOf = () => 0, asks = {}, last = null }, q) {
+  const byTab = new Map();
+  for (const agent of agents) {
+    if (!byTab.has(agent.tab)) byTab.set(agent.tab, []);
+    byTab.get(agent.tab).push(agent);
+  }
   const tabs = spaces.flatMap((space) =>
     space.tabs.map((tab) => {
-      const mine = agents.filter((a) => a.tab === tab.id);
+      const mine = byTab.get(tab.id) ?? [];
+      const names = programs(mine);
       const asking = mine.find((a) => a.status === "blocked" && asks[a.address]);
       const team = teamOf(mine);
       return {
         kind: "tab",
         id: tab.id,
         title: tab.name,
-        words: [space.name, machineOf(space), programs(mine)].filter(Boolean).join(" "),
-        sub: asking ? asks[asking.address] : programs(mine) + (team ? `  +${team}` : ""),
+        words: [space.name, machineOf(space), names].filter(Boolean).join(" "),
+        sub: asking ? asks[asking.address] : names + (team ? `  +${team}` : ""),
         ask: Boolean(asking),
         detail: where(space),
         status: tab.status,
@@ -288,22 +325,29 @@ function rankedFileRows(paths, q, most) {
 
 // The last file search, so a large repository is ranked once per keystroke, not once per
 // call: render, the first pick and the hints all ask for the same rows.
-let fileMemo = { files: null, items: [], ql: null, matched: [], ranked: [] };
+const fileMemos = new WeakMap();
 
 // Files from `git ls-files`, relative to the space's folder. A query that extends the last
 // one searches only what the last one matched: letters added in order can't match more.
 export function fileRows(files, q, most = FILES_SHOWN) {
-  if (fileMemo.files !== files) {
+  return fileMatches(files, q).slice(0, most);
+}
+
+// Keep the full array private so mixed search can count it without copying every match.
+function fileMatches(files, q) {
+  let fileMemo = fileMemos.get(files);
+  if (!fileMemo) {
     const items = files.map((path) => {
       const slash = path.lastIndexOf("/");
       const title = path.slice(slash + 1);
       const full = `${title} ${path}`;
       return { kind: "file", id: path, title, words: path, detail: slash > 0 ? path.slice(0, slash) : "", path, lower: [title.toLowerCase(), full.toLowerCase(), title.length, full.length] };
     });
-    fileMemo = { files, items, ql: null, matched: [], ranked: [] };
+    fileMemo = { items, ql: null, matched: [], ranked: [] };
+    fileMemos.set(files, fileMemo);
   }
   const ql = squeeze(q);
-  if (!ql) return fileMemo.items.slice(0, most);
+  if (!ql) return fileMemo.items;
   if (ql !== fileMemo.ql) {
     const pool = fileMemo.ql && ql.startsWith(fileMemo.ql) ? fileMemo.matched : fileMemo.items;
     const matched = [];
@@ -318,21 +362,27 @@ export function fileRows(files, q, most = FILES_SHOWN) {
       ranked.push({ ...r, score: hit ? hit.score : more.score - 4, hits: hit ? hit.hits : [] });
     }
     ranked.sort((a, b) => b.score - a.score);
-    fileMemo = { ...fileMemo, ql, matched, ranked };
+    Object.assign(fileMemo, { ql, matched, ranked });
   }
-  return fileMemo.ranked.slice(0, most);
+  return fileMemo.ranked;
 }
 
 // Lines agents printed that hold `q` (not fuzzy: terminal text is too noisy for it), newest
 // first. `output`: { address: text } read with `hc read`.
 // Each agent's text cut into clean lines once, not on every keystroke: { address: { text, lines, lower } }.
-const outputLines = new Map();
-function linesOf(address, text) {
-  const known = outputLines.get(address);
+const outputLines = new WeakMap();
+function linesOf(output, address) {
+  let cache = outputLines.get(output);
+  if (!cache) {
+    cache = new Map();
+    outputLines.set(output, cache);
+  }
+  const text = typeof output[address] === "string" ? output[address] : "";
+  const known = cache.get(address);
   if (known?.text === text) return known;
   const lines = text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split("\n").map((l) => l.replace(/^[\s│┃|⎿└├>❯●○◆*]+/, "").trimEnd());
   const made = { text, lines, lower: lines.map((l) => l.toLowerCase()) };
-  outputLines.set(address, made);
+  cache.set(address, made);
   return made;
 }
 
@@ -342,7 +392,7 @@ export function outputRows({ agents = [], output = {} }, q) {
   const out = [];
   for (const a of agents) {
     const seen = new Set(); // Redrawn screens leave the same line in history many times.
-    const { lines, lower } = linesOf(a.address, output[a.address] ?? "");
+    const { lines, lower } = linesOf(output, a.address);
     // Each agent gives at most as many as are shown, its newest: one chatty agent can't push
     // out the others' fresher lines.
     for (let i = lines.length - 1, mine = 0; i >= 0 && mine < FILES_SHOWN; i--) {
@@ -410,7 +460,7 @@ export function search(data, text) {
     some("commands", commandRows(data.commands, data.recent ?? [], q)),
     !data.files ? section("files", [], 0, "reading…")
       : data.filesRanked ? section("files", rankedFileRows(data.files, q, EACH), data.filesTotal)
-      : some("files", fileRows(data.files, q, Infinity)),
+      : some("files", fileMatches(data.files, q)),
   ];
   const best = (rows) => Math.max(-Infinity, ...rows.map((r) => (typeof r.score === "number" ? r.score : -Infinity)));
   return parts

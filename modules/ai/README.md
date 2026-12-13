@@ -41,12 +41,13 @@ module payload, so an edit on either side is an edit in this repository.
 | `AGENTS.local.md` | The owner's notes on the setup, read by agents together with Herdr's `AGENTS.md`. |
 | `mods/AGENTS.md` | Rules for working on mods and a summary of each `myazin-*` mod. |
 | `mods/myazin-alerts/` | Agent alerts: sound, in-window alert, system notification, Dock badge; also the layout's toast mod. |
-| `mods/myazin-files/` | File tree and viewer with VS Code style Git colors; opens file paths Cmd-clicked in a terminal. Its `changes/` part adds Changes, Commits and PRs tabs beside Files in the same panel: staging, commit and amend, history, pull requests and a diff tab. |
+| `mods/myazin-files/` | File tree and viewer with VS Code style Git colors; opens file paths Cmd-clicked in a terminal. [Markdown image previews](config/.config/herdr-app/README.md#editing-in-files) need Python 3. Its `changes/` part adds Changes, Commits and PRs tabs beside Files in the same panel: hunk staging, commit and amend, file history, pull requests, [branch review and image diffs](config/.config/herdr-app/README.md#git-in-files). |
 | `mods/myazin-icons/` | Material Icon Theme file icons for the other mods; `build.py` rebuilds them from VS Code. |
 | `mods/myazin-menu/` | Context menus for panes, tabs, and spaces, with space colors. |
 | `mods/myazin-panels/` | Pane header with agent details (conversation, context meter, fork, side chat, sub-agents, copy mode) and the `zoom` view for the Files or Changes panel. For an exact Pi session, link `integrations/pi.ts` into `~/.pi/agent/extensions/`. |
 | `mods/myazin-palette/` | Search popup on `cmd-p` for tabs, agents, commands, files, spaces, agent output, pull requests, and issues. |
 | `mods/myazin-sentry/` | Sentry popup on `cmd-shift-s`: unresolved, new and assigned issues, an issue's exception, stack and tags, status changes, and an agent started on an issue. Connects through the expert-sentry skill's profile. |
+| `mods/myazin-usage/` | Agent usage on `cmd-shift-u` and in the sidebar: limits of Claude, Codex and z.ai with forecasts, the DeepSeek balance, tokens and API-price costs of Claude Code, Codex, Pi and Qwen Code by project, model, machine and session. Needs Node.js (26). |
 | `mods/myazin-settings/` | One dialog for every mod's settings, on `cmd-alt-,`. |
 | `mods/myazin-sidebar/` | Left column: brand line, spaces, agents, footer, right panel toggle. |
 | `mods/myazin-tabs/` | Tab bar with auto names, program icons, drag to reorder, Files and Changes buttons, window controls, close confirmation, and a list of all tabs. |
@@ -80,12 +81,26 @@ Not shipped; on this Mac they stay in the repository folder, ignored by Git:
   licenses forbid publishing them (see `sounds/README.md`). The Android, KDE,
   Kenney, Lamb, and Material sounds are included.
 
-`mods/myazin-alerts/mod.json` refers to its sounds by absolute path under
-`/Users/eugene`; on another home directory pick them again in Myazin's
-Settings.
+`mods/myazin-alerts/mod.json` uses absolute sound paths. If your home
+directory differs, select the sounds again in Myazin's Settings.
 
 The bindings use `cmd`, so they target macOS. The module does not install the
 Herdr app itself; on macOS it is available as the `herdr-app` Homebrew cask.
+
+`config/.config/herdr-app/app-icon/` holds the owner's app icon: `ram.png`
+(1024 px) and `ram.py`, the script that drew it. On macOS `setup.sh` puts
+`ram.png` on `Herdr.app` (`~/Applications` or `/Applications`) as a custom
+Finder icon with `herdr-app/build/set-app-icon.sh`, and the Myazin alerts
+notifier built by `helper/build.sh` uses the same picture. A Herdr update
+replaces the app bundle and the icon with it; run the script again after
+updating:
+
+```bash
+modules/ai/herdr-app/build/set-app-icon.sh
+```
+
+The script does nothing when the icon is already there, the app is missing, or
+the picture is missing.
 
 ## Installation behavior
 

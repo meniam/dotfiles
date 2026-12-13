@@ -1,6 +1,11 @@
 {
   "$schema": "./mod.schema.json",
-  "version": "1.6.3",
+  "version": "1.7.0",
   "place": "none",
+  "palette": [
+    { "title": "Collapse all folders", "command": "myazin-sidebar.fold-all", "group": "Spaces", "words": "fold" },
+    { "title": "Expand all folders", "command": "myazin-sidebar.unfold-all", "group": "Spaces", "words": "unfold" },
+    { "title": "Mark Agent Unread / Read", "command": "myazin-sidebar.unread", "group": "Agents", "words": "unread read mark later" }
+  ],
   "title": "Myazin's Sidebar"
 }

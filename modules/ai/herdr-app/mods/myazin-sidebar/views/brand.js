@@ -3,24 +3,9 @@
 // by way of myazin-chrome. Give its block window_drag, so the window moves by it.
 import { div, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { theme, run, window, shared, setShared, layout } from "herdr";
-import { findNode } from "./find-node.js";
+import { theme, run, window } from "herdr";
+import { narrow, resizeSidebar, toggleSidebar } from "./find-node.js";
 import { Icon } from "./ui.js";
-
-// The rail goes by the sidebar's width, not a flag: dragging its edge narrows it too.
-const narrow = () => (findNode(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
-
-// To the rail (on macOS wide enough for the traffic lights), or back to the width it had.
-function toggleSidebar() {
-  const width = findNode(layout(), "sidebar")?.size?.px;
-  if (!narrow()) setShared("sidebar.width", width);
-  // Mods written before the rail went by width still read the flag.
-  setShared("sidebar.collapsed", !narrow());
-  run("layout.resize", {
-    id: "sidebar",
-    px: narrow() ? (shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44,
-  });
-}
 
 export class Brand {
   init() {}
@@ -45,10 +30,11 @@ export class Brand {
 
   render() {
     const t = theme();
-    const collapsed = narrow();
+    const collapsed = narrow(this);
     const macos = window()?.platform === "macos";
     return h_flex()
       .id("myazin-sidebar-brand")
+      .on_size_change((size, cx) => resizeSidebar(this, size, cx))
       .size_full()
       .bg(t.chrome)
       .pl(collapsed ? 6 : 14)

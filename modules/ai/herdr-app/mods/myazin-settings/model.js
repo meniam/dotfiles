@@ -18,18 +18,24 @@ const SIZE = /^\s*\d+(?:\.\d+)?\s*(B|KB|MB)\s*$/i;
 // "cmd-p", "cmd-alt-shift-]", "ctrl--": keys.json's spelling, without spaces.
 const KEY = /^\S+$/;
 
+// JSON keys can shadow inherited properties, including the __proto__ setter.
+const owns = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+function put(obj, key, value) {
+  Object.defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true });
+}
+
 // { "a.b": 1 } from { a: { b: 1 } }. Lists are values, not branches.
 export function flatten(obj, prefix = "", out = {}) {
   for (const [key, value] of Object.entries(isObject(obj) ? obj : {})) {
     const name = prefix ? `${prefix}.${key}` : key;
     if (isObject(value) && Object.keys(value).length) flatten(value, name, out);
-    else out[name] = value;
+    else put(out, name, value);
   }
   return out;
 }
 
 export function getPath(obj, dotted) {
-  return dotted.split(".").reduce((at, key) => (isObject(at) ? at[key] : undefined), obj);
+  return dotted.split(".").reduce((at, key) => (isObject(at) && owns(at, key) ? at[key] : undefined), obj);
 }
 
 // Sets a.b.c, making the objects on the way.
@@ -37,10 +43,10 @@ export function setPath(obj, dotted, value) {
   const keys = dotted.split(".");
   let at = obj;
   for (const key of keys.slice(0, -1)) {
-    if (!isObject(at[key])) at[key] = {};
+    if (!owns(at, key) || !isObject(at[key])) put(at, key, {});
     at = at[key];
   }
-  at[keys.at(-1)] = value;
+  put(at, keys.at(-1), value);
   return obj;
 }
 
@@ -49,6 +55,7 @@ export function deletePath(obj, dotted) {
   const keys = dotted.split(".");
   const trail = [obj];
   for (const key of keys.slice(0, -1)) {
+    if (!owns(trail.at(-1), key)) return obj;
     const next = trail.at(-1)[key];
     if (!isObject(next)) return obj;
     trail.push(next);
@@ -159,7 +166,7 @@ export function problemWith(field, value) {
     return null;
   }
   if (type === "choice")
-    return field.choices && !(value in field.choices)
+    return field.choices && !owns(field.choices, value)
       ? `Should be one of: ${Object.keys(field.choices).join(", ")}.`
       : null;
   if (type === "duration")
@@ -226,6 +233,7 @@ function sortKeys(value) {
 // Whether a value is its field's default. JSON text is the default when it means the same,
 // however it's laid out and whatever order its keys come in.
 export function isDefault(field, value) {
+  if (value === field.default) return true;
   if (field.type === "json" && typeof value === "string" && typeof field.default === "string") {
     try {
       return equal(sortKeys(JSON.parse(value)), sortKeys(JSON.parse(field.default)));
@@ -245,10 +253,17 @@ export function isChanged(field, value) {
 // The manifest's text with one setting changed. Undefined, or the default, removes it,
 // and an empty settings block goes too.
 export function editManifest(raw, field, value) {
+  return editSettings(raw, [[field, value]]);
+}
+
+// Reset all applies edits in order, parsing and formatting the file only once.
+export function editSettings(raw, edits) {
   const manifest = JSON.parse(raw);
   if (!isObject(manifest.settings)) manifest.settings = {};
-  if (value === undefined || isDefault(field, value)) deletePath(manifest.settings, field.key);
-  else setPath(manifest.settings, field.key, value);
+  for (const [field, value] of edits) {
+    if (value === undefined || isDefault(field, value)) deletePath(manifest.settings, field.key);
+    else setPath(manifest.settings, field.key, value);
+  }
   if (!Object.keys(manifest.settings).length) delete manifest.settings;
   return `${JSON.stringify(manifest, null, 2)}\n`;
 }
@@ -317,15 +332,18 @@ export function rebind(keys, displaced, action, key) {
   const global = isObject(keys.global) ? { ...keys.global } : {};
   for (const old of Object.keys(global).filter((k) => equal(global[k], action))) {
     delete global[old];
-    if (old in displaced) {
-      global[old] = displaced[old];
+    if (owns(displaced, old)) {
+      put(global, old, displaced[old]);
       delete displaced[old];
     }
   }
   let took = null;
   if (key) {
-    if (key in global && !equal(global[key], action)) took = displaced[key] = global[key];
-    global[key] = action;
+    if (owns(global, key) && !equal(global[key], action)) {
+      took = global[key];
+      put(displaced, key, took);
+    }
+    put(global, key, action);
   }
   keys.global = global;
   return { keys, displaced, took };

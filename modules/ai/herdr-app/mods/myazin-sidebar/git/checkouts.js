@@ -56,14 +56,13 @@ async function both(a, b) {
 // Branch, ahead/behind and repository, or null if this isn't a repository.
 // Throws when Git couldn't be asked, so the caller keeps what it knew.
 // Ref-only reads: they don't scan the worktree and don't wake the index watch.
-// Two processes, side by side: rev-parse names the top, the shared .git folder and the
-// branch at once, and rev-list counts against the upstream (it fails harmlessly without
-// one, or outside a repository). A repository with no commit yet costs one more.
-export async function readCheckout(cwd, on) {
+// Run rev-list alongside rev-parse only for rows that show counts. Missing counts
+// mean we skipped the read. A branch without an upstream has zero counts.
+export async function readCheckout(cwd, on, withCounts) {
   const git = (args) => exec("git", args, { cwd, on, timeout: GIT_TIMEOUT_MS });
   const [head, counts] = await both(
     git(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--symbolic-full-name", "HEAD"]),
-    git(["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]),
+    withCounts ? git(["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]) : null,
   );
   const [root = "", repo = "", ref = ""] = head.stdout.split("\n");
   let name = ref;
@@ -76,17 +75,16 @@ export async function readCheckout(cwd, on) {
     name = symbolic.code === 0 ? symbolic.stdout.trim() : "HEAD";
   }
   const info = {
+    root,
     name: repo.endsWith("/.git") ? basename(repo.slice(0, -5)) : basename(repo).replace(/\.git$/, ""),
     // A detached HEAD reads as HEAD itself.
     branch: name.startsWith("refs/heads/") ? name.slice("refs/heads/".length) : "(detached)",
-    ahead: 0,
-    behind: 0,
     repo: JSON.stringify([on, repo]),
     // The repo's own .git folder names it; a worktree's top differs from it.
     linked: repo !== `${root}/.git`,
   };
-  if (counts.code === 0) {
-    const [ahead, behind] = counts.stdout.trim().split(/\s+/).map(Number);
+  if (counts) {
+    const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [];
     info.ahead = ahead || 0;
     info.behind = behind || 0;
   }

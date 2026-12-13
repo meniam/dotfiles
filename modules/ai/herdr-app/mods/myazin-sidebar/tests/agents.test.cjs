@@ -22,6 +22,7 @@ function harness(view) {
         return (...args) => {
           if (key === "id") target.id = args[0];
           if (key === "on_click") target.handlers.click = args[0];
+          if (key === "on_mouse_down") target.handlers[args[0]] = args[1];
           return proxy;
         };
       },
@@ -45,7 +46,8 @@ function harness(view) {
     agents: () => live.agents,
     terminals: () => live.terminals,
     panes: () => [],
-    focused: () => null,
+    focused: () => live.focused ?? null,
+    machines: () => live.machines ?? [],
     spaces: () => live.spaces,
     run: (name, args) => commands.push({ name, args }),
     theme: () => colors,
@@ -89,7 +91,7 @@ function read(file) {
 
 function load(h, file, name) {
   if (!h.kitLoaded) {
-    vm.runInContext(read("settings.js") + read("motion.js") + read("defaults.js") + read("views/find-node.js") + read("views/ui.js"), h.context);
+    vm.runInContext(read("privacy.js") + read("settings.js") + read("motion.js") + read("defaults.js") + read("views/find-node.js") + read("views/ui.js") + read("views/unread.js"), h.context);
     h.kitLoaded = true;
   }
   const source = read(file);
@@ -347,7 +349,8 @@ test("agent_name: title names a row by the terminal's live title, falling back t
   const pending = [];
   mod.init({}, { ...cx, spawn: (fn) => pending.push(fn(cx)) });
   assert.equal(mod.rowName({ tab_name: "2", title: "✳ Fix login redirect" }, "2"), "2", "the tab until the settings are read");
-  await Promise.all(pending);
+  // The first task reads the settings; the second waits for key commands for good.
+  await pending[0];
   assert.equal(mod.rowName({ tab_name: "2", title: "✳ Fix login redirect" }, "2"), "Fix login redirect");
   assert.equal(mod.rowName({ tab_name: "Work", title: "" }, "Work"), "Work", "no title: the tab");
   assert.equal(mod.rowName({ tab_name: "", title: "⠂ " }, "label"), "label", "a title that's only a spinner counts as none");
@@ -467,6 +470,81 @@ test("render reads host state once and reuses pre-indexed lookups across rows", 
     };
   }
   const tree = mod.render(cx);
-  assert.deepEqual(counts, { spaces: 1, panes: 1, terminals: 1, agents: 1, focused: 1, shared: 1 });
+  assert.deepEqual(counts, { spaces: 1, panes: 1, terminals: 1, agents: 1, focused: 1, shared: 3 });
   assert.ok(find(tree, "sub-sub0"));
+});
+
+test("agent timestamps survive corrupt history and unavailable storage in memory", () => {
+  const h = harness("agents");
+  h.stored.changed = '{"gone":null}';
+  const mod = load(h, "views/agents.js", "Agents");
+  mod.init({}, cx);
+  h.context.localStorage.setItem = () => { throw Error("quota"); };
+  mod.track([{ address: "live", status: "working" }], 42);
+  assert.equal(mod.changed.live.at, 42);
+  assert.equal(mod.changed.gone, undefined);
+});
+
+test("the ring marks an idle agent unread: it moves under Done until it's opened again", () => {
+  const { h, mod } = agents("priority");
+  let tree = mod.render(cx);
+  find(tree, "unread-t4").handlers.click({}, cx);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.live.shared["myazin-sidebar.unread"])), { t4: { left: false } });
+  tree = mod.render(cx);
+  const list = rows(tree);
+  assert.ok(list.indexOf("sec-3") < list.indexOf("ag-t4") && list.indexOf("ag-t4") < list.indexOf("sec-1"), "t4 sits under Done");
+  assert.match(strings(find(tree, "sec-3")), /Done/);
+  // Looking at it right after the mark keeps it: only a visit after being elsewhere reads it.
+  h.live.agents.find((a) => a.address === "t4").focused = true;
+  h.live.focused = { pane: "p-t4" };
+  mod.render(cx);
+  assert.ok(h.live.shared["myazin-sidebar.unread"].t4, "still marked while it was never left");
+  h.live.agents.find((a) => a.address === "t4").focused = false;
+  h.live.focused = { pane: "p-t2" };
+  mod.render(cx);
+  assert.equal(h.live.shared["myazin-sidebar.unread"].t4.left, true);
+  h.live.agents.find((a) => a.address === "t4").focused = true;
+  h.live.focused = { pane: "p-t4" };
+  tree = mod.render(cx);
+  assert.equal(h.live.shared["myazin-sidebar.unread"].t4, undefined, "the visit back reads it");
+  assert.ok(rows(tree).indexOf("ag-t4") > rows(tree).indexOf("sec-1"), "back under Idle");
+});
+
+test("an unread mark goes when the agent works, and can't be put on a busy one", () => {
+  const { h, mod } = agents("priority");
+  find(mod.render(cx), "unread-t2").handlers.click({}, cx);
+  h.live.agents.find((a) => a.address === "t2").status = "working";
+  mod.render(cx);
+  assert.equal(h.live.shared["myazin-sidebar.unread"].t2, undefined);
+  assert.equal(find(mod.render(cx), "unread-t1"), undefined, "a blocked agent has no ring");
+});
+
+test("the unread command marks the agent in view, and again reads it", () => {
+  const { h, mod } = agents("priority");
+  h.live.agents.find((a) => a.address === "t3").focused = true;
+  mod.command("unread");
+  assert.ok(h.live.shared["myazin-sidebar.unread"].t3);
+  mod.command("unread");
+  assert.equal(h.live.shared["myazin-sidebar.unread"].t3, undefined);
+});
+
+test("a missing agent keeps its mark while its machine reconnects", () => {
+  const { h, mod } = agents("priority");
+  h.live.shared["myazin-sidebar.unread"] = { "vps/t9": { left: true } };
+  mod.render(cx);
+  assert.ok(h.live.shared["myazin-sidebar.unread"]["vps/t9"], "no readable layout, no clock");
+  h.live.machines = [{ name: "vps", layout: "ready" }];
+  mod.render(cx);
+  mod.missing["vps/t9"] -= 10000;
+  mod.render(cx);
+  assert.equal(h.live.shared["myazin-sidebar.unread"]["vps/t9"], undefined);
+});
+
+test("right click opens the agent's menu in myazin-menu, as every Myazin menu", () => {
+  const { h, mod } = agents("priority");
+  find(mod.render(cx), "ag-t4").handlers.right({}, cx);
+  const spec = h.overlays.at(-1);
+  assert.equal(spec.mod, "myazin-menu");
+  assert.equal(spec.props.tab, "agent");
+  assert.equal(spec.props.target.address, "t4");
 });

@@ -1,3 +1,4 @@
+import { guard, checkout, historyKey } from "./snapshot.js";
 // The mod's Git state: following the repository, changing the index, history,
 // commit and amend. The reads themselves are in git-reads.js.
 import { spaces, panes, focused, watchFolder, shared, setShared, checking, notify, layout, window as appWindow } from "herdr";
@@ -11,6 +12,7 @@ import { markViewed, checkViewed } from "./viewed.js";
 import { COMMIT_SCOPES } from "./model.js";
 import { readRepoPRs } from "./github.js";
 import {
+  panelStatus,
   readStatus,
   readBranchAndRepo,
   readCommitted,
@@ -87,7 +89,16 @@ export const gitMethods = {
 
   // The side panel reads Git only while someone can see it: hidden in the layout, or the
   // window minimized or covered, a refresh is only noted, and follow() runs it on return.
+  frozen() {
+    return this.mode === "diff" && ["commit", "patch", "review", "history"].includes(this.scope);
+  },
+
   hidden() {
+    if (appWindow()?.active === false || appWindow()?.visible === false) return true;
+    if (this.mode === "diff") {
+      const tab = this.diffTab();
+      return Boolean(tab && !spaces().some(s => s.active && s.tabs.some(t => t.active && t.id === tab)));
+    }
     if (this.mode !== "sidebar") return false;
     // Inside Myazin Files' panel, Git reads on while its Files tab shows: the Changes and
     // Commits tabs above the tree show its counts. Hidden only with the panel or the window.
@@ -96,8 +107,11 @@ export const gitMethods = {
     return !panelShown(layout(), "myazin-files", "changes") || appWindow()?.visible === false;
   },
 
-  refresh(cx) {
-    if (checking() || this.loading || this.busy) return;
+  refresh(cx, automatic = false) {
+    if (checking() || this.disposed) return;
+    if (this.loading || this.busy) { this.stale = true; return; }
+    if (automatic && this.frozen() && this.context === this.contextKey()) return;
+    if (automatic && Date.now() < this.nextScan) { this.stale = true; return; }
     if (this.hidden()) {
       this.stale = true;
       return;
@@ -107,8 +121,10 @@ export const gitMethods = {
     const context = this.contextKey();
     if (context !== this.context) this.startNewContext(context);
     if (!cwd) return;
+    if (this.mode === "diff" && !this.path) this.syncSelection(cx);
 
     this.loading = true;
+    this.lastScan = Date.now();
     cx.notify();
     cx.spawn(async (cx) => {
       try {
@@ -116,10 +132,11 @@ export const gitMethods = {
       } catch (error) {
         if (this.isCurrent(context)) this.error = error.message;
       } finally {
+        this.nextScan = this.lastScan + Math.min(30000, 4 * (Date.now() - this.lastScan));
         this.loading = false;
         cx.notify();
         // The diff tab moved to another file while its status was read: read for that one.
-        if (this.awaitStatus) this.refresh(cx);
+        if (this.awaitStatus && !this.error && this.context === context) this.refresh(cx);
       }
     });
   },
@@ -127,9 +144,18 @@ export const gitMethods = {
   // Forget everything about the last repository, including diffs still loading.
   startNewContext(context) {
     this.context = context;
+    this.dropPicture();
+    this.snapshot = this.tool = this.rawDiff = this.patchDoc = this.noteAnchor = null;
+    this.historyStamp = this.loadedStamp = null;
+    this.nextScan = 0;
+    this.scope = null;
+    this.commitRef = this.commitFile = null;
+    this.pairedRows = [];
+    this.awaitStatus = false;
     this.root = null;
     this.files = [];
     this.committed = null;
+    this.repo = this.branch = null;
     this.sync = null;
     this.stashes = [];
     this.viewed = new Set();
@@ -146,6 +172,7 @@ export const gitMethods = {
     this.note = null;
     this.stopWatching();
     this.resetCommits();
+    this.resetSearch();
     if (this.input) {
       this.message = "";
       this.input.set_value("");
@@ -158,21 +185,32 @@ export const gitMethods = {
   },
 
   async readRepository(cwd, on, context, cx) {
-    const top = await this.git(["rev-parse", "--show-toplevel"], cwd, on);
+    const scan = this.hostFiles ? await panelStatus(this, "changes", cwd, on) : null;
+    const at = scan ? scan.at : await checkout(args => this.git(args, cwd, on));
     if (!this.isCurrent(context)) return;
-    if (top.code !== 0) {
-      this.root = null;
+    if (!at) {
+      this.root = this.snapshot = this.tool = null;
       this.files = [];
       this.error = "Not a Git repository";
+      this.stopWatching();
       return;
     }
-
-    const root = top.stdout.trim();
+    const { root } = at;
     const git = (args) => this.git(args, root, on);
+    if (this.frozen()) {
+      this.root = root;
+      this.on = on;
+      this.stopWatching();
+      this.awaitStatus = this.diffLoading = false;
+      this.error = null;
+      this.loadDiff(cx);
+      return;
+    }
     // A diff tab reads the status of its own file only (statusFor); the side panel reads all.
     const only = this.mode !== "sidebar" && this.path && !COMMIT_SCOPES.includes(this.scope) ? this.path : null;
-    const status = await readStatus(git, only ? [only] : null);
+    const status = await readStatus(git, only ? [only] : null, scan?.status);
     if (!this.isCurrent(context)) return;
+    this.snapshot = { ...at, on, meta: status.meta };
     this.storeStatus(root, on, status);
     this.statusFor = only;
     // The tab moved to another file while this was read: it isn't that file's status. Keep
@@ -186,7 +224,7 @@ export const gitMethods = {
       this.awaitStatus = false;
       this.diffLoading = false;
     }
-    this.watch(root, cx);
+    this.watch(root, cx, at.common);
 
     if (this.mode === "sidebar") {
       await this.readSidebarState(git, context, cx);
@@ -210,10 +248,15 @@ export const gitMethods = {
   },
 
   async readSidebarState(git, context, cx) {
-    const committed = await readCommitted(git, this.committed, this.settings.limits.files);
-    const { branch, repo } = await readBranchAndRepo(git);
-    const sync = await readSync(git);
-    const stashes = await readStashes(git);
+    const meta = this.snapshot.meta;
+    const [committed, { branch, repo }, sync, stashes, refs] = await Promise.all([
+      readCommitted(git, this.committed, this.settings.limits.files, meta),
+      readBranchAndRepo(git, meta),
+      readSync(git, this.hasHead, meta),
+      readStashes(git),
+      git(["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes"]),
+    ]);
+    if (!this.isCurrent(context)) return;
     const listed = new Set();
     for (const f of this.files) {
       if (f.staged) listed.add(`staged:${f.path}`);
@@ -228,7 +271,8 @@ export const gitMethods = {
     this.committed = committed;
     this.branch = branch;
     this.repo = repo;
-    if (this.tab === "commit") this.loadCommits(cx);
+    this.historyStamp = historyKey(meta, committed, sync, refs.stdout);
+    if (this.tab === "commit" && (!this.hostFiles || this.hostFiles.part === "git")) this.loadCommits(cx);
     // With each refresh while the tab shows; otherwise every PRS_MS, so the tab
     // appears when a pull request is opened.
     if (
@@ -240,31 +284,51 @@ export const gitMethods = {
   },
 
   // Remote repositories rely on the poll: watchFolder is local only.
-  watch(root, cx) {
-    if (checking() || this.on || this.watchState?.root === root) return;
-    const state = { root, request: watchFolder(root) };
+  watch(root, cx, common) {
+    if (checking() || this.on || this.frozen() || this.watchState?.root === root) return;
+    this.stopWatching();
+    const state = { root, requests: new Map() };
     this.watchState = state;
     this.watched = root;
-    cx.spawn(async (cx) => {
+    const dirs = [root];
+    if (common && !common.startsWith(root + "/")) dirs.push(common);
+    for (const dir of dirs) cx.spawn(async (cx) => {
       try {
         while (this.watchState === state) {
-          await state.request;
-          if (this.watchState !== state) return;
-          this.refresh(cx);
-          if (this.watchState !== state) return;
-          state.request = watchFolder(root);
+          const request = watchFolder(dir);
+          state.requests.set(dir, request);
+          const paths = await request;
+          if (this.watchState !== state || !paths.length) break;
+          if (state.scheduled) continue;
+          state.scheduled = true;
+          cx.timer.after(Math.max(200, this.hostFiles?.context?.watchDelay ?? 0), (cx) => {
+            state.scheduled = false;
+            if (this.watchState === state) this.refresh(cx, true);
+          });
         }
       } catch {
-        if (this.watchState === state) this.stopWatching();
+        // Poll if the host cannot watch the checkout or its shared refs.
+      } finally {
+        if (this.watchState === state) this.watched = null;
       }
     });
   },
 
   stopWatching() {
     const state = this.watchState;
-    this.watchState = null;
-    this.watched = null;
-    state?.request?.cancel?.();
+    this.watchState = this.watched = null;
+    if (state) for (const request of state.requests.values()) request.cancel?.();
+  },
+
+  shell(script, args = [], root = this.root, on = this.on) {
+    return run("sh", ["-c", script, "myazin-files", ...args], { cwd: root, on });
+  },
+
+  async verify(expected, options = {}) {
+    const { context, root, on } = this;
+    if (this.disposed || !expected || expected.root !== root || (expected.on ?? null) !== (on ?? null) || !this.isCurrent(context)) throw Error("Refresh the checkout first.");
+    await guard(args => this.git(args, root, on), (script, args) => this.shell(script, args, root, on), expected, options);
+    if (this.disposed || !this.isCurrent(context) || this.context !== context) throw Error("The checkout changed.");
   },
 
   // ── Stage and unstage ─────────────────────────────────────────────────────
@@ -305,28 +369,10 @@ export const gitMethods = {
 
   indexAction(action, path, cx) {
     if (!this.root || this.busy || this.contextKey() !== this.context) return;
+    if (path && !this.allFiles?.some(f => f.path === path || f.path.startsWith(path + "/")))
+      return this.failWrite("Stage", Error("This path is no longer in the list. Refresh first."));
     const commands = path ? [this.indexArgs(action, path)] : this.bulkIndexCommands(action);
-    const root = this.root;
-    const on = this.on;
-    this.busy = true;
-    this.note = null;
-    cx.notify();
-    cx.spawn(async (cx) => {
-      try {
-        for (const args of commands) {
-          const result = await this.git(args, root, on, WRITE_TIMEOUT);
-          if (result.code !== 0) throw Error((result.stderr || result.stdout).trim());
-        }
-        this.reload = Date.now();
-        setShared("myazin-git.reload", { root, on: on ?? null, at: this.reload });
-      } catch (error) {
-        this.failWrite(action === "stage" ? "Stage" : "Unstage", error);
-      } finally {
-        this.busy = false;
-        this.refresh(cx);
-        cx.notify();
-      }
-    });
+    this.runWrite(action === "stage" ? "Stage" : "Unstage", commands, cx, { index: true });
   },
 
   // A write failed: the whole message goes above the commit field (shown on every tab),
@@ -341,7 +387,7 @@ export const gitMethods = {
 
   // Runs commands that change the repository, one after another, then reads it again.
   // `label` names the action in the failure note.
-  runWrite(label, commands, cx, { done } = {}) {
+  runWrite(label, commands, cx, { done, expected = this.snapshot, index = false, refs, check } = {}) {
     if (!this.root || this.busy || this.contextKey() !== this.context) return;
     const { root, on, context } = this;
     this.busy = true;
@@ -350,8 +396,11 @@ export const gitMethods = {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
+        await this.verify(expected, { index, refs });
+        if (check) await check();
+        if (!this.isCurrent(context)) throw Error("The checkout changed.");
         for (const args of commands) {
-          const result = await this.git(args, root, on, WRITE_TIMEOUT);
+          const result = typeof args === "function" ? await args() : await this.git(args, root, on, WRITE_TIMEOUT);
           if (result.code !== 0) throw Error((result.stderr || result.stdout).trim());
         }
         this.reload = Date.now();
@@ -360,6 +409,7 @@ export const gitMethods = {
       } catch (error) {
         if (this.isCurrent(context)) this.failWrite(label, error);
       } finally {
+        this.scan = null;
         this.busy = false;
         this.operation = null;
         this.refresh(cx);
@@ -426,12 +476,12 @@ export const gitMethods = {
     const message = this.message?.trim();
     const args = ["stash", "push", ...(staged ? ["--staged"] : ["--include-untracked"])];
     if (message) args.push("-m", message);
-    this.runWrite("Stash", [args], cx, { done: staged ? "Stashed staged changes" : "Stashed changes" });
+    this.runWrite("Stash", [args], cx, { index: true, done: staged ? "Stashed staged changes" : "Stashed changes" });
   },
 
   // Pop keeps the stash when applying it conflicts, so nothing is lost.
-  stashPop(ref, cx) {
-    this.runWrite("Pop", [["stash", "pop", ref]], cx, { done: `Applied ${ref}` });
+  stashPop({ ref, hash }, cx) {
+    this.runWrite("Pop", [["stash", "pop", ref]], cx, { index: true, refs: [[ref, hash]], done: `Applied ${ref}` });
   },
 
   // ── History ───────────────────────────────────────────────────────────────
@@ -453,32 +503,35 @@ export const gitMethods = {
 
   // `more` appends the next page; otherwise this reloads the pages already shown.
   loadCommits(cx, more = false) {
-    if (this.commitsLoading || !this.root) return;
+    if (this.commitsLoading || !this.root || this.disposed) return;
+    const stamp = this.historyStamp;
+    if (!more && stamp && this.loadedStamp === stamp && !this.commitsError) return;
     if (!this.hasHead) {
+      this.commits = [];
       this.commitsDone = true;
       return;
     }
-    const context = this.context;
+    const { context, root, on } = this;
     const token = ++this.commitsToken;
-    const isStale = () => token !== this.commitsToken || !this.isCurrent(context);
+    const isStale = () => token !== this.commitsToken || stamp !== this.historyStamp || !this.isCurrent(context);
     const pageSize = this.settings.limits.commits_per_page;
     const count = more ? pageSize : Math.max(pageSize, this.commits.length);
     const skip = more ? this.commits.length : 0;
-    const git = (args) => this.git(args);
+    const git = (args) => this.git(args, root, on);
 
     this.commitsLoading = true;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const page = await readLog(git, count, skip);
+        const page = await readLog(git, count, skip, this.snapshot?.meta?.head ? [this.snapshot.meta.head] : []);
         if (isStale()) return;
         if (!more) {
-          const behind = await readBehind(git, this.committed);
-          const remoteHead = await readRemoteHead(git, this.committed);
+          const [behind, remoteHead] = await Promise.all([readBehind(git, this.committed), readRemoteHead(git, this.committed)]);
           if (isStale()) return;
           this.behind = behind;
           this.remoteHead = remoteHead;
         }
+        this.loadedStamp = stamp;
         this.commits = more ? [...this.commits, ...page] : page;
         this.commitsDone = page.length < count;
         this.commitsError = null;
@@ -487,6 +540,7 @@ export const gitMethods = {
       } finally {
         if (token === this.commitsToken) {
           this.commitsLoading = false;
+          if (stamp !== this.historyStamp && this.tab === "commit") this.loadCommits(cx);
           cx.notify();
         }
       }
@@ -576,7 +630,7 @@ export const gitMethods = {
     const draft = this.message;
     const amend = this.commitMode === "amend";
     const expected = this.amendHead;
-    const shownBranch = this.branch;
+    const snapshot = this.snapshot;
     this.busy = true;
     this.operation = amend ? "amend" : "commit";
     this.commitMenuOpen = false;
@@ -584,13 +638,7 @@ export const gitMethods = {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        // A commit lands on whatever branch is checked out when it runs. Another terminal
-        // may have switched since the panel showed this one (git-graph checks the same).
-        const branch = await this.git(["symbolic-ref", "-q", "--short", "HEAD"], root, on);
-        if (![0, 1].includes(branch.code)) throw Error("Cannot verify the current branch. Refresh and retry.");
-        const current = branch.code === 0 ? branch.stdout.trim() : "HEAD";
-        if (shownBranch && current !== shownBranch)
-          throw Error(`The branch changed to ${current}. Check the changes and commit again.`);
+        await this.verify(snapshot, { index: true });
         if (amend) {
           // Another tool may have moved HEAD since Amend was chosen.
           const head = await this.git(["rev-parse", "--verify", "HEAD"], root, on);
@@ -617,6 +665,7 @@ export const gitMethods = {
       } catch (error) {
         if (this.isCurrent(context)) this.failWrite(amend ? "Amend" : "Commit", error);
       } finally {
+        this.scan = null;
         this.busy = false;
         this.operation = null;
         this.refresh(cx);

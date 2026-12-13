@@ -86,7 +86,7 @@ export const contextMenuMethods = {
   // sidebar.js renderMore). The panel's copy, which has the repository, does the work
   // (askGit, actions/fileops.js followGitAsk).
   changesMenuItems(target) {
-    const ask = (action) => () => askGit(target.top, action, null);
+    const ask = (action) => () => askGit(target.top, action, null, target.on);
     const option = (id, icon, label, checked, action) => ({ id, icon, label, checked, run: ask(action) });
     return [
       [
@@ -174,12 +174,19 @@ export const contextMenuMethods = {
         ] : []),
       ], { title: "Edit" }));
     }
+    if (target.top && !target.dir && target.relative && !target.relative.startsWith("/")) {
+      const ask = action => () => askGit(target.top, action, target.relative, target.on);
+      groups.push([
+        { id: "history", icon: "commit", label: "File history", run: ask("history") },
+        ...(target.changed && !target.missing ? [{ id: "discard", icon: "archive", label: "Discard changes…", run: ask("discard") }] : []),
+      ]);
+    }
     // Git: Stage or Unstage (a row of Changes says which, a changed file in the tree is
     // staged unless it's staged already), and the diff of a file.
     if (target.changed && target.top && shared("myazin-files.has-changes")) {
       const stage = target.git ? target.git.stage : target.dir ? null : target.staged ? "unstage" : "stage";
       groups.push(Object.assign([
-        ...(stage ? [{ id: "stage", icon: stage === "stage" ? "plus" : "minus", label: stage === "stage" ? "Stage" : "Unstage", run: () => askGit(target.top, stage, target.relative) }] : []),
+        ...(stage ? [{ id: "stage", icon: stage === "stage" ? "plus" : "minus", label: stage === "stage" ? "Stage" : "Unstage", run: () => askGit(target.top, stage, target.relative, target.on) }] : []),
         ...(!target.dir ? [{ id: "diff", icon: "diff", label: "Show diff", run: (cx) => this.showDiff(target, cx) }] : []),
       ], { title: "Git" }));
     }

@@ -1,0 +1,29 @@
+// Renders one PDF page to PNG with macOS PDFKit, for files/pdf.py. PDFKit draws the page
+// only: it runs no document JavaScript and follows no links.
+// argv: the PDF, the page (from 1), the PNG to write, the width in pixels, the pixel cap.
+// Prints {"pages", "width", "height"} as JSON; a page of 0 only counts the pages.
+ObjC.import("PDFKit");
+ObjC.import("AppKit");
+
+function run(argv) {
+  const doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(argv[0]));
+  if (!doc || doc.isNil()) throw new Error("unreadable");
+  if (doc.isLocked) throw new Error("locked");
+  const pages = Number(doc.pageCount);
+  const number = Number(argv[1]);
+  if (number === 0) return JSON.stringify({ pages, width: 0, height: 0 });
+  if (!(number >= 1 && number <= pages)) throw new Error("no such page");
+  const page = doc.pageAtIndex(number - 1);
+  const box = page.boundsForBox($.kPDFDisplayBoxCropBox);
+  const turned = Math.abs(Number(page.rotation)) % 180 === 90;
+  const w = turned ? box.size.height : box.size.width;
+  const h = turned ? box.size.width : box.size.height;
+  if (!(w > 0 && h > 0 && Number.isFinite(w + h))) throw new Error("empty page");
+  const maxSide = Math.floor(Math.sqrt(Number(argv[4])));
+  const scale = Math.min(Number(argv[3]) / w, maxSide / Math.max(w, h));
+  const image = page.thumbnailOfSizeForBox($.NSMakeSize(Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale))), $.kPDFDisplayBoxCropBox);
+  const rep = $.NSBitmapImageRep.imageRepWithData(image.TIFFRepresentation);
+  const png = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $());
+  if (!png.writeToFileAtomically(argv[2], false)) throw new Error("not written");
+  return JSON.stringify({ pages, width: Number(rep.pixelsWide), height: Number(rep.pixelsHigh) });
+}

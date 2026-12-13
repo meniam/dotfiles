@@ -126,20 +126,28 @@
           },
           "default": "different"
         },
+        "containers": {
+          "title": "Docker Compose and DDEV",
+          "description": "Show local stack status and start or stop projects from the sidebar. Check every 30 seconds while the window is active.",
+          "type": "boolean",
+          "default": true
+        },
         "row_agents": {
           "title": "Agents on the space row",
-          "description": "At the right of a space: a spinner while any of its agents works and a red count of those that need you. Everything adds a dot for agents that finished while you weren't looking.",
+          "description": "Count agents on the avatar by priority, or show indicators on the right. Indicators include a spinner while any of its agents works and a red count of those that need you. Everything adds a dot for agents that finished while you weren't looking.",
           "enum": [
+            "badge",
             "attention",
             "all",
             "off"
           ],
           "x-labels": {
+            "badge": "Count on avatar",
             "attention": "Working and needs you",
             "all": "Everything",
             "off": "Nothing"
           },
-          "default": "attention"
+          "default": "badge"
         },
         "filter": {
           "title": "Filter field",

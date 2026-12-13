@@ -34,7 +34,7 @@ The `myazin` layout, from `layouts/myazin.json`:
 | Brand, spaces, agents, footer | `myazin-sidebar`, one block per `view` prop |
 | Tab bar | `myazin-tabs` |
 | Pane header | `myazin-panels` |
-| Right panel, a stack of two | `myazin-files` and Herdr's `changes` |
+| Right panel | `myazin-files` with Files, Changes, Commits and PRs |
 | Status line | Herdr's `workspace-status` |
 | Toasts and the alert bubble | `myazin-alerts`, a floating block at the bottom right |
 
@@ -64,15 +64,205 @@ records the source, what changed since, and how to update.
 | Mod | What it does |
 | --- | --- |
 | `myazin-alerts` | Watches agent statuses and alerts by sound, an in-window bubble, a system notification and a Dock badge. Draws every toast. Notifications go through `bin/MyazinAlerts.app`, built by `helper/build.sh`. |
-| `myazin-files` | File tree and viewer with VS Code style Git colors. Opens paths Cmd-clicked in a terminal. |
+| `myazin-files` | File tree, editor, Git history and [branch review](#git-in-files). Cmd-click a path in a terminal to open it. |
 | `myazin-icons` | Material Icon Theme file icons for the other mods. No layout block. `build.py` rebuilds the icons from VS Code. |
 | `myazin-menu` | Context menus for panes, tabs and spaces; picks a space's color. |
 | `myazin-panels` | The pane header: program icon, name, folder, branch, agent status and buttons. For an agent it adds the conversation name, a context meter, sub-agents, fork, side chat, brief and copy mode. Its `zoom` view widens the Files or Changes panel. |
 | `myazin-palette` | Search popup for tabs, agents, commands, files, spaces, agent output, pull requests and issues. |
 | `myazin-sentry` | Sentry popup: unresolved, new and assigned issues, an issue's exception, stack and tags; resolve, archive or take it; one key starts an agent on it in its project's folder. The server, organization and token come from a profile in `~/.config/expert-sentry/config.json`. |
+| `myazin-usage` | [Agent usage](#agent-usage): a dashboard and a sidebar widget with limits, forecasts, balances, tokens and costs. |
 | `myazin-settings` | One dialog for the settings of every mod. Writes the values into each mod's `mod.json`. |
 | `myazin-sidebar` | The left column: brand line, spaces, agents, footer, right panel toggle. |
 | `myazin-tabs` | Tab bar with auto names, program icons, drag to reorder, Files and Changes buttons and window buttons. Also the close confirmation and a list of all tabs. |
+
+### Spaces
+
+Drag the folder icon over another folder or one of its spaces on the same
+machine. Release the mouse when the line marks the position you want.
+Right-click **Spaces** or the empty area below the list to collapse or expand
+all folders. Both commands also appear in the command palette.
+
+Right-click a space and choose **Move to…** to pick a folder, create one or
+leave the space outside folders. Dragging a space does the same. The sidebar
+remembers the choice on that machine by Git repository or, outside Git, by
+directory. A saved choice takes precedence over folder rules. Nested worktrees
+follow the main checkout. **Open in…** opens the local checkout root or
+the current directory in an editor or file manager.
+
+The avatar counts agents. Its color follows the highest priority among them,
+from blocked to done to working. A muted count means all are idle. Change
+**Agents on the space row** in Myazin's Settings to restore the side indicators.
+
+#### Unread agents
+
+Click the ring at the end of an idle agent's row to mark the agent unread. It
+moves under **Done** with a check mark until you return to it from another pane
+or it starts working again. Click the check to clear the mark.
+
+Right-click an agent's row for its menu: **Mark as unread** or **Mark as read**,
+**Pin to the top** or **Unpin**, and **Close** for an idle or finished agent.
+Close shuts the pane and ends its terminal. `cmd-alt-u` marks or clears the focused
+agent. The mark shows only in the agents list; tabs and space rows still show
+the agent as idle.
+
+#### Local containers
+
+Click a whale for Docker Compose or a globe for DDEV to start or stop the
+project. Hover to check the action first. Green means running, yellow means
+partly running or unhealthy, gray means stopped or new, and red means the
+status check failed. Right-click a space and choose **Containers…** for
+individual actions, a status refresh and links to running DDEV services.
+
+The sidebar looks for `.ddev/config.yaml` at the project root and standard
+Compose filenames there and in `.devcontainer`, `docker`, `deploy` and `infra`.
+It checks local projects every 30 seconds in the active window. Turn off
+**Docker Compose and DDEV** in Myazin's Settings to disable the checks.
+Start only trusted projects. Starting a new Compose project runs
+`docker compose up -d`. Stopping a project keeps its volumes.
+
+### Editing in Files
+
+Click a file once to preview it. Double-click to keep it open. Each
+Herdr viewer tab holds up to 40 file tabs across two sides. Right-click
+a file tab to **Pin**, **Unpin**, or **Reveal in Files**. Drag tabs to
+reorder them or move a file to the other side.
+
+Choose **Split right** or **Split down** in the tab strip. If only one
+file is open, click another file in the tree to fill the empty side.
+Closing a side moves its tabs to the remaining side.
+
+| In the editor | Action |
+| --- | --- |
+| `Cmd+\` / `Cmd+Shift+\` | Split right / down |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous file on this side |
+| `Ctrl+1` / `Ctrl+2` | Focus the first / second side |
+| `Cmd+W` | Close the current file |
+
+When a file has unsaved edits, choose **Save**, **Discard** or **Cancel**.
+Closing the outer Herdr tab or quitting the app gives Files a short time
+to keep drafts without prompting. Save important changes first. When
+Herdr restores the viewer, Files restores its tabs, pins and split.
+
+Click **Edit** to change a text file. **Cmd+S** saves it. Files keeps
+unsaved text in a separate draft and checks it against the disk version
+when you reopen the file. If you type during a save, the newer text
+stays unsaved until the next save.
+
+In a terminal, Cmd-click `src/app.ts:42:7` to open line 42, column 7.
+Use Ctrl-click on Linux. Paths in an SSH terminal refer to that machine.
+
+For SSH files, Files keeps drafts on this computer, separate for each
+machine and path. Saving needs `hc` here and a POSIX shell, `mktemp`,
+`stat` and a SHA-256 tool on the remote machine. Files checks both the
+upload and the original before replacing the file. If someone changed
+the original, review the conflict before you overwrite it.
+
+With the cursor in editable code, use these shortcuts. For Markdown, turn
+off **Live** to edit the source.
+
+| Shortcut | Action |
+| --- | --- |
+| `Alt+click` | Add or remove a cursor |
+| `Cmd+Alt+↑` / `Cmd+Alt+↓` | Add a cursor above or below |
+| `Alt+Shift+drag` | Select a rectangle |
+| `Cmd+D` | Select the current word, then add the next match |
+| `Esc` | Keep only the main selection |
+| `Cmd+/` | Toggle comments in the current language |
+| `Ctrl+Shift+[` / `Ctrl+Shift+]` | Fold or unfold a block |
+| `Alt+Z` | Toggle soft wrap |
+
+Click a chevron beside a line number to fold or unfold that block.
+The status bar shows the cursor position, selection, indentation, size
+as saved, encoding and line endings. **Wrap** changes how long lines
+appear without inserting line breaks.
+
+With **Changed lines** on, the gutter compares your draft with Git HEAD.
+Green marks additions, blue marks edits and red marks deletions.
+Large rewrites may appear as a single range.
+
+While editing Markdown, click **Side preview** to read the rendered
+draft beside the source. These shortcuts work in Live and source mode.
+
+| Shortcut | Action |
+| --- | --- |
+| `Cmd+B` / `Cmd+I` | Bold / italic |
+| `Cmd+E` / `Cmd+Shift+X` | Inline code / strikethrough |
+| `Cmd+K` | Insert a link |
+| `Cmd+Shift+8` / `Cmd+Shift+7` / `Cmd+Shift+9` | Bullets / numbers / tasks |
+
+Markdown previews use Python 3 on macOS and Linux. Files checks up to
+32 distinct raster images per document, each up to 8 MiB and 40 megapixels.
+Local images must resolve inside the Git working tree or, outside Git,
+inside the document's folder. Open SVG files separately.
+
+Web images are off by default. In **Myazin's Settings → Files → Markdown
+image hosts**, add only the exact hostnames you trust. Opening a document
+can then send requests to those hosts. Files accepts HTTPS on port 443
+and rejects redirects and private network addresses.
+
+### File previews
+
+Choose **Source** to read the code in a CSV, SVG or HTML file. While
+editing, use **Side preview** to see how unsaved changes look.
+
+- **CSV, TSV and PSV.** Files draws the visible rows and nearby columns.
+  Choose a delimiter if **Auto** splits the fields incorrectly. Turn off
+  **Header row** if the first row contains data. Drag a column edge to
+  resize it or double-click the edge to fit the contents.
+- **Images and SVG.** Use **Fit** or **1:1**, pinch or hold Cmd or Ctrl
+  while scrolling to zoom, and drag to pan. SVG previews omit scripts,
+  animations and external resources.
+- **HTML.** The preview shows the page as formatted text without scripts,
+  styles or network requests. **Open in browser** opens the saved local
+  file. The browser can run its scripts and load external resources.
+- **PDF.** Use the arrows or Page Up and Page Down to turn pages. Home
+  and End go to the first and last pages. Files keeps up to four rendered
+  pages. Rendering needs Python 3 and uses PDFKit on macOS or Poppler
+  (`pdfinfo` and `pdftoppm`) on Linux.
+
+Herdr reads up to 1 MiB of text. Local PDFs can be up to 200 MiB.
+For SSH images and PDFs, Files caches a local copy up to 5 MiB and
+checks the remote file before downloading it again. The remote machine
+needs `stat`, `head` and `base64`.
+
+### Git in Files
+
+Open **Changes** or **Commits**. The **⋯** menu contains **Refs and branch
+review**, **GitHub Actions** and **Draft commit message**.
+
+- **Stage a hunk.** Open a modified file in Changes. Select a hunk by its
+  header or use the arrows. Choose **Stage hunk** or **Unstage hunk**.
+  Turn off **Full file** first. For binary files, new files, deletions,
+  mode changes and truncated patches, use the file's **+** or **−**.
+  **+ lines** reveals up to 80 earlier lines per click.
+- **Recover a file.** Right-click a changed regular file and choose
+  **Discard changes**. Confirm to stash that file and restore it from
+  HEAD. Find the entry under Stashes. To recover staged and unstaged
+  changes separately, use `git stash apply --index` with the matching
+  stash reference in the terminal.
+- **Read history.** Right-click a file and choose **File history**.
+  Select a commit to see the diff. The list follows renames and loads
+  100 commits at a time.
+- **Compare branches.** In Refs, select the branch to review, click
+  **Review** and choose the base. Open a file and click an added or
+  removed line to leave a local note. **Notes** lets you copy the review.
+  **Mark reviewed** saves the tip. **Since last review** shows subsequent
+  changes. If the common ancestor changes or the saved tip leaves the
+  branch, Files shows the whole branch again.
+- **Compare images.** Open a local PNG, JPEG, GIF or WebP diff. When both
+  versions exist, choose **Slider** and drag the divider. Each image can
+  be up to 8 MiB.
+- **Inspect CI.** GitHub Actions uses the signed-in `gh` CLI. Select a
+  workflow on HEAD or the selected commit to read failed steps.
+- **Draft a commit.** Stage changes and review the diff for secrets.
+  **Send to Codex** or **Send to Claude** sends that preview to the
+  selected local CLI. The limit is 24,000 characters. **Use message**
+  fills the commit field. Committing takes a separate click.
+
+Use a recent Git with `rev-parse --path-format=absolute` and a POSIX shell.
+Files rechecks the checkout, branch and HEAD before writes. Refresh after
+another process changes the index or moves a reference. Finish merges,
+rebases and conflicts in the terminal.
 
 ### Search prefixes
 
@@ -99,6 +289,37 @@ warns at 80%.
 For an exact Pi session in the header, link
 `myazin-panels/integrations/pi.ts` into `~/.pi/agent/extensions/`.
 
+### Agent usage
+
+The widget above the sidebar footer shows one row per limit or balance and the
+limit expected to run out first. It is off by default: turn on Settings > Look >
+Usage widget, an option of the `myazin` layout. Click the widget, or press
+`cmd-shift-u`, for the dashboard: limits with an even-pace mark and a forecast, tokens and costs for
+24 hours, 7 days, 30 days or all time, the projects (click one to filter), the
+models, the biggest sessions, the machines and the year. Keys: `1` to `4` pick
+the range, `r` reads again, `h` hides names.
+
+`collect.mjs` reads the files the agents keep, on this computer and on every
+connected machine, with the `node` on that machine's PATH (Node 26 expected):
+
+| Agent | Read from | Limits |
+| --- | --- | --- |
+| Claude Code | `~/.claude/projects` | five-hour and weekly, from `~/.cache/herdr-app/myazin-usage/claude-quota.json`, written by `~/.claude/statusline.sh` |
+| Codex | `~/.codex/sessions` | the account's windows, from the same files |
+| Pi | `~/.pi/agent/sessions` (DeepSeek, z.ai GLM, Kimi and others) | none in the files |
+| Qwen Code | `~/.qwen/usage` | none |
+
+With the online checks on, this computer also asks DeepSeek for the balance
+(`DEEPSEEK_API_KEY`) and z.ai for the coding plan's quota (`ZAI_API_KEY`). A key
+missing from Herdr's environment is read from an interactive `$SHELL -ic`.
+z.ai does not document that endpoint. Costs are API prices, the price of the same
+tokens without a subscription: Pi reports its own, Claude Code and Codex use
+Pi's price table and the `prices` setting.
+
+The collector keeps how far it read every file in `~/.cache/herdr-app/myazin-usage`,
+so a later run reads only what was appended. The daily totals of every machine
+are kept in `data/myazin-usage-history.json` and outlive the agents' transcripts.
+
 ## Keys
 
 The bindings that differ from a plain terminal app. The full list is in
@@ -110,15 +331,24 @@ The bindings that differ from a plain terminal app. The full list is in
 | --- | --- |
 | `cmd-1` … `cmd-9` | Tab 1 to 9 |
 | `ctrl-1` … `ctrl-9` | Space 1 to 9 |
-| `cmd-left` / `cmd-right` | Previous / next tab |
+| `cmd-left` / `cmd-right`, `cmd-shift-left` / `cmd-shift-right` | Previous / next tab |
 | `cmd-'` | Last used tab |
-| `cmd-ctrl-up` / `cmd-ctrl-down` | Previous / next space |
+| `ctrl-tab` / `ctrl-shift-tab` | Next / previous tab; with Myazin's Tabs **Ctrl+Tab by recent use** on, the tab used before this one, and quick presses go further back |
+| `cmd-shift-up` / `cmd-shift-down` | Previous / next space |
+| `cmd-ctrl-up` / `cmd-ctrl-down` | Focus the pane above / below |
 | `cmd-[` / `cmd-]` | Previous / next agent |
-| `cmd-shift-<arrow>` | Focus the pane in that direction |
 | `cmd-p` | Search |
 | `cmd-shift-p` | Herdr's command palette |
 | `cmd-shift-a` | List of all tabs |
 | `cmd-shift-s` | Sentry issues |
+| `cmd-shift-u` | Agent usage |
+| `cmd-shift-h` | Hide Names / Show Names |
+
+For screen sharing, press `cmd-shift-h` to replace names in the sidebar, tabs,
+pane headers and palette. Alerts omit message previews. Press it again to
+restore names. Restarting Herdr or reloading Myazin's Tabs also restores them.
+Terminal output, editor content, the right panel, native dialogs, input fields
+and copied text still show real data.
 
 ### Tabs, panes, spaces
 
@@ -129,7 +359,7 @@ The bindings that differ from a plain terminal app. The full list is in
 | `cmd-d` / `cmd-shift-d` | Split right / down |
 | `cmd-w` | Close the pane |
 | `cmd-shift-w` | Close the tab, with confirmation |
-| `cmd-ctrl-left` / `cmd-ctrl-right` | Move the tab left / right |
+| `cmd-ctrl-shift-left` / `cmd-ctrl-shift-right` | Move the tab left / right |
 | `cmd-alt-shift-<arrow>` | Swap the pane with its neighbor |
 | `cmd-shift-enter` | Zoom the pane |
 | `cmd-f2` / `cmd-shift-f2` | Rename the tab / space |
@@ -139,10 +369,10 @@ The bindings that differ from a plain terminal app. The full list is in
 | Key | Action |
 | --- | --- |
 | `cmd-b` | Toggle the sidebar |
-| `cmd-alt-left` / `cmd-alt-right` | Hide / show the sidebar |
-| `cmd-alt-up` / `cmd-alt-down` | Previous / next space in the sidebar list |
+| `cmd-ctrl-left` / `cmd-ctrl-right` | Hide / show the sidebar |
 | `cmd-shift-e` | Focus the Files panel |
-| `cmd-shift-9` | Toggle the Files panel |
+| `cmd-ctrl-shift-f` | Search the Files panel tab on show: files, changes (by path) or commits (message, author, hash) |
+| `cmd-shift-f` / `cmd-shift-9` | Toggle the Files panel |
 | `cmd-shift-0` | Toggle the Scheduler panel (herdr-scheduler) |
 
 ### Agents
@@ -156,6 +386,13 @@ These act on the focused pane's header.
 | `cmd-alt-m` | Ask the side chat for a brief |
 | `cmd-alt-a` | Show sub-agents |
 | `cmd-alt-c` | Copy mode |
+
+These act on the agents list.
+
+| Key | Action |
+| --- | --- |
+| `cmd-alt-1` … `cmd-alt-9` | Go to the agent at that place in the list |
+| `cmd-alt-u` | Mark the focused agent unread, or read |
 
 ### Settings
 

@@ -8,6 +8,7 @@
 // Toast: the layout's "toast" mod, so it draws every notification in the window. It hides the
 // agent alerts Herdr posts itself, since the watcher posts its own, and draws the rest as the
 // shipped toast does.
+import { displayNames } from "./privacy.js";
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, focused, hc, notify, playSound, props, run, setBadge, terminals, theme, window } from "herdr";
@@ -51,7 +52,8 @@ const DOT = { error: "blocked", warning: "blocked", success: "done", info: "acce
 // computer's and the system's Sounds folders; afplay plays aiff, wav, mp3, m4a and caf.
 const SOUND_SCRIPT = `
 case "$1" in
-  /*|~*) file=$(eval echo "$1") ;;
+  /*) file="$1" ;;
+  "~/"*) file="$HOME/\${1#??}" ;;
   *) file=
      for dir in "$HOME/Library/Sounds" /Library/Sounds /System/Library/Sounds; do
        for ext in aiff aif wav mp3 m4a caf; do
@@ -117,6 +119,16 @@ export function eventOf(agent, before) {
   return null;
 }
 
+// Do not send screen excerpts to the system notification service while sharing.
+function privateAlert(agent, event, names) {
+  return alert({
+    ...agent,
+    space_name: names.name(agent.space_name),
+    tab_name: names.tab(agent.tab_name, agent.program?.name),
+    title: "Agent",
+  }, event, "");
+}
+
 class Watcher {
   constructor(cx) {
     this.settings = DEFAULT_SETTINGS;
@@ -125,20 +137,22 @@ class Watcher {
     const current = agents();
     this.seen = new Map(current.map((a) => [a.address, a.status]));
     this.helper = `${appHome()}/mods/myazin-alerts/bin/MyazinAlerts.app`;
-    this.updateBadge(current, this.subAgents());
+    this.updateBadge(current);
     cx.spawn(async (cx) => {
       const { settings, problems } = await loadSettings("myazin-alerts", DEFAULT_SETTINGS);
       this.settings = settings;
       for (const problem of problems) console.warn(`myazin-alerts mod.json settings: ${problem}`);
       this.badge = undefined;
-      this.updateBadge(agents(), this.subAgents());
+      this.updateBadge(agents());
       cx.notify();
     });
     cx.timer.every(CHECK_MS, () => this.check());
   }
 
   subAgents() {
-    return new Set(terminals().filter((t) => t?.parent).map((t) => t.address));
+    const children = new Set();
+    for (const t of terminals()) if (t?.parent) children.add(t.address);
+    return children;
   }
 
   // Alerts for each agent whose status changed since the last look, including a new agent's
@@ -146,29 +160,39 @@ class Watcher {
   // since its parent speaks for it.
   check() {
     const current = agents();
-    const subAgents = this.subAgents();
-    this.updateBadge(current, subAgents);
+    // Only a blocked badge or a pending alert needs the terminal snapshot.
+    let subAgents = this.updateBadge(current);
     const live = new Set();
     for (const a of current) {
       live.add(a.address);
       const before = this.seen.get(a.address);
+      if (before === a.status) continue;
       this.seen.set(a.address, a.status);
-      if (subAgents.has(a.address)) continue;
       const event = eventOf(a, before);
-      if (event) this.announce(a, event);
+      if (!event) continue;
+      subAgents ??= this.subAgents();
+      if (!subAgents.has(a.address)) this.announce(a, event);
     }
     for (const address of this.seen.keys()) if (!live.has(address)) this.seen.delete(address);
   }
 
-  updateBadge(current, subAgents) {
+  updateBadge(current) {
     if (this.platform !== "macos") return;
-    const blocked = this.settings.badge
-      ? current.filter((a) => a.status === "blocked" && !subAgents.has(a.address)).length
-      : 0;
+    let subAgents;
+    let blocked = 0;
+    if (this.settings.badge) {
+      for (const a of current) {
+        if (a.status !== "blocked") continue;
+        subAgents ??= this.subAgents();
+        if (!subAgents.has(a.address)) blocked++;
+      }
+    }
     const badge = blocked ? String(blocked) : null;
-    if (badge === this.badge) return;
-    this.badge = badge;
-    setBadge(badge);
+    if (badge !== this.badge) {
+      this.badge = badge;
+      setBadge(badge);
+    }
+    return subAgents;
   }
 
   async announce(agent, event) {
@@ -178,8 +202,9 @@ class Watcher {
     const outside = s.outside[event] && (s.outside.whenActive || !window()?.active)
       && (this.platform === "macos" || this.platform === "linux");
     if (!inside && !outside) return;
-    const screen = outside || s.inside.message ? await this.screen(agent.address) : "";
-    const said = alert(agent, event, screen);
+    const screen = !displayNames().hidden && (outside || s.inside.message) ? await this.screen(agent.address) : "";
+    const names = displayNames();
+    const said = names.hidden ? privateAlert(agent, event, names) : alert(agent, event, screen);
     if (inside) this.inside(agent, event, said);
     if (outside) await this.outside(agent, said);
   }
@@ -267,12 +292,23 @@ class MyazinAlerts extends View {
     if (herdrAgentAlert(p)) return div();
     const t = theme();
     const ours = isOurs(p);
-    const [first, ...rest] = String(p.body ?? "").split("\n");
+    const names = displayNames();
+    // An open toast may predate the toggle. Rebuild it without its original text.
+    let titleText = p.title;
+    let bodyText = p.body;
+    if (names.hidden) {
+      const agent = ours && agents().find((a) => a.address === p.action?.args?.terminal);
+      const safe = agent && privateAlert(agent, p.level === "warning" ? "blocked" : "done", names);
+      titleText = safe?.title ?? ({ error: "Error", warning: "Warning", success: "Success" }[p.level] ?? "Notification");
+      bodyText = safe?.where ?? "";
+    }
+    const [first, ...rest] = String(bodyText ?? "").split("\n");
     const login = /^([a-z0-9][a-z0-9_.-]{0,31}) needs login; run hc machine login \1$/.exec(p.body ?? "");
     const command = login ? `hc machine login ${login[1]}` : null;
+    const shownCommand = login ? `hc machine login ${names.name(login[1])}` : null;
     const text = (value) => (p.fitHeight ? div().child(value) : div().truncate().child(value));
     const muted = (value) => text(value).text_size(12).text_color(t.muted);
-    const title = text(login ? `${login[1]} needs a login: run` : p.title ?? "").font_semibold().text_size(13).line_height(`${TITLE_LINE}px`).text_color(t.foreground);
+    const title = text(login ? `${names.name(login[1])} needs a login: run` : titleText ?? "").font_semibold().text_size(13).line_height(`${TITLE_LINE}px`).text_color(t.foreground);
     // Ours: the title, where (space · tab), a gap, then what the agent asked or said.
     // Ours runs to three lines: its emoji sits on the title's line, and the two are centered
     // in the toast together.
@@ -285,7 +321,7 @@ class MyazinAlerts extends View {
           .when(Boolean(first), (el) => el.child(muted(first)))
           .when(rest.length > 0, (el) => el.child(text(rest.join(" ")).mt(6).text_size(12).text_color(t.foreground))))
       : null;
-    const body = p.fitHeight ? p.body : first;
+    const body = p.fitHeight ? bodyText : first;
     return h_flex()
       .id("toast")
       .when(p.fitHeight, (el) => el.w_full().min_h(70).flex_none().py(12))
@@ -311,7 +347,7 @@ class MyazinAlerts extends View {
           .child(title)
           .when(!login && Boolean(body), (el) => el.child(muted(body)))
           .when(Boolean(login), (el) => el.child(h_flex().gap(8).items_center()
-            .child(div().flex_1().min_w(0).truncate().tooltip(command).text_size(12).text_color(t.muted).child(command))
+            .child(div().flex_1().min_w(0).truncate().tooltip(shownCommand).text_size(12).text_color(t.muted).child(shownCommand))
             .child(div().id("toast-login-copy").flex_none().px(6).py(3).rounded(4).bg(t.raised)
               .text_size(12).text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
               .on_click((_e, ecx) => { ecx.stop_propagation(); ecx.write_to_clipboard(command); this.copied = true; ecx.notify(); })

@@ -139,6 +139,36 @@
               "type": "boolean",
               "default": true
             },
+            "recent_switch": {
+              "title": "Ctrl+Tab by recent use",
+              "description": "Ctrl+Tab goes to the tab you used before this one, and a second press goes back to where you were. Press again within the Ctrl+Tab delay to go further back; the tab you stop on becomes the most recent. Off: Ctrl+Tab and Ctrl+Shift+Tab select the next and previous tab.",
+              "type": "boolean",
+              "default": false
+            },
+            "recent_scope": {
+              "title": "Ctrl+Tab recent tabs from",
+              "description": "Which tabs Ctrl+Tab by recent use steps through. This space: only the tabs of the space shown. All spaces: tabs of every space, switching the space too.",
+              "enum": [
+                "space",
+                "all"
+              ],
+              "x-labels": {
+                "space": "This space",
+                "all": "All spaces"
+              },
+              "default": "space"
+            },
+            "recent_delay": {
+              "title": "Ctrl+Tab delay",
+              "description": "Ctrl+Tab by recent use: a press within this time of the last goes one tab further back; a longer pause ends the switch, and the tab you stopped on becomes the most recent.",
+              "type": [
+                "string",
+                "integer"
+              ],
+              "format": "duration",
+              "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m|h)\\s*$",
+              "default": "800ms"
+            },
             "double_click_rename": {
               "title": "Double-click renames",
               "description": "Double-click a tab to rename it.",

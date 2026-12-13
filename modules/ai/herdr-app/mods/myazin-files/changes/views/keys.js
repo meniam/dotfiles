@@ -5,6 +5,7 @@
 //   ↑ ↓ (j k), Page Up/Down, Home, End: move. → (l): open a group or folder, else step in.
 //   ← (h): close it, else step out. Enter: a file's diff, a group or folder opens or closes.
 //   Space: stage or unstage the row (a file, a folder, a whole group). Esc: hide the marker.
+//   /: the search row (views/search.js).
 
 const PAGE = 10;
 
@@ -108,10 +109,15 @@ export const changesKeyMethods = {
         if (!item) return;
         const action = STAGE[item.scope];
         if (!action) return;
+        // A filtered group shows only some of its files, and Stage all would take every one.
+        if (item.kind === "group" && this.changeWords().length) return;
         // A group's header stages or unstages all of it, as its button does.
         this.indexAction(action, item.kind === "group" ? null : pathOf(item), cx);
         break;
       }
+      case "/":
+        if (!this.openSearch(cx)) return;
+        break;
       case "escape":
         if (!this.changeCursor) return;
         this.changeCursor = null;

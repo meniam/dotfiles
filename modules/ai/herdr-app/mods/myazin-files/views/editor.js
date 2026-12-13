@@ -8,29 +8,39 @@
 // tab closes, and come back the next time the file is edited.
 import { div } from "gpui-kit";
 import { InputState, h_flex, v_flex } from "gpui-base";
-import { appHome, readTextFile, settings, theme, writeTextFile } from "herdr";
+import { appHome, exec, readTextFile, settings, theme, writeTextFile } from "herdr";
+import { compareLines, headLines, markAt } from "../editor/marks.js";
+import { drafts } from "../editor/drafts.js";
 import { mkdir, readFile, unlink, writeFile } from "fs/promises";
+import { RemoteConflict, remoteHash, remoteWrite, sha256 } from "../files/remote.js";
 import { EditorCore } from "../editor/core.js";
+import { applyFormat } from "../editor/format.js";
 import { colAtVisual, expandTabs, visualCol } from "../editor/doc.js";
-import { Syntax, languageOf, languageTraits, parserFor } from "../editor/language.js";
+import { LineMap, countChars, docBytes, docEol, formatBytes, hiddenRuns, lineIndents } from "../editor/display.js";
+import { Syntax, commentStyle, foldRange, languageOf, languageTraits, parserFor } from "../editor/language.js";
 import { syntaxColors } from "../syntax.js";
-import { GUTTER_COLORS, TEXT, TextButton, TextField, activeFill, codeFont, codeSize, fieldBorder } from "./ui.js";
-import { isMarkdown } from "../files/model.js";
-import { LIVE_MAX_CHARS, LIVE_TOP } from "./live.js";
+import { GUTTER_COLORS, Icon, RADIUS, TEXT, TextButton, TextField, activeFill, codeFont, codeSize, fieldBorder } from "./ui.js";
+import { LIVE_TOP } from "./live.js";
 
 const TAB_SIZE = 4;
 const PAD = 6;
 const BAR = 3;
 const SCROLLBAR = 10;
-const MAX_EDIT_CHARS = 1000000;
 const PARSE_SCREEN_MS = 30;
 const PARSE_STEP_MS = 10;
 const PARSE_PAUSE_MS = 12;
 // How long typing has to stop before a heavy text is parsed again.
 const TYPING_PAUSE_MS = 400;
-const DRAFT_MS = 3000;
-const MESSAGE_MS = 2500;
+const DRAFT_MS = 1000;
+const STATUS = 22;
+// The fold chevrons' column in the gutter, in code font sizes.
+const FOLD_COL = 1;
+const FOLD_PAD = 0.4;
+// More selections than this are drawn, but only the main cursor's line is highlighted.
+const LINE_MARKS = 5000;
 const DRAFTS = () => `${appHome()}/data/myazin-files-drafts`;
+// Where a save to another machine stages its text (files/remote.js), private to this user.
+const REMOTE_STAGE = () => `${appHome()}/data/myazin-files-remote`;
 
 const rowHeight = () => Math.round(codeSize() * 1.6);
 
@@ -39,6 +49,12 @@ const rowHeight = () => Math.round(codeSize() * 1.6);
 const zoom = () => settings().zoom || 1;
 const unzoom = (p) => ({ x: p.x / zoom(), y: p.y / zoom() });
 
+// What a draft is kept under: the path, and for a file on another machine its machine too,
+// so the same path on two machines never shares a draft. A local key stays the bare path,
+// as drafts were named before.
+export const draftKey = (file) => (typeof file === "string" ? file : file?.on ? `${file.on}\n${file.path}` : file?.path ?? "");
+const sameDraft = (draft, file) => draft?.path === file.path && (draft.on ?? null) === (file.on ?? null);
+
 // A short stable name for a path, for its draft's file.
 const draftName = (path) => {
   let hash = 2166136261;
@@ -46,13 +62,58 @@ const draftName = (path) => {
   return `${(hash >>> 0).toString(16)}.json`;
 };
 
-// The keystroke without Shift, the modifiers in a fixed order: `cmd-left`, `alt-backspace`.
-const chord = (event) => {
+// The keystroke without Shift, the modifiers in a fixed order (ctrl, cmd, alt), as the keys
+// below are spelled: `cmd-left`, `alt-backspace`, `cmd-alt-f`, `cmd-alt-up`.
+export const chord = (event) => {
   const m = event.modifiers ?? {};
-  return `${m.control ? "ctrl-" : ""}${m.alt ? "alt-" : ""}${m.platform ? "cmd-" : ""}${event.key}`;
+  return `${m.control ? "ctrl-" : ""}${m.platform ? "cmd-" : ""}${m.alt ? "alt-" : ""}${event.key}`;
 };
 
 const READ_KEYS = new Set(["cmd-a", "cmd-c", "cmd-f", "cmd-g", "escape"]);
+
+// Chords Herdr's own keymap takes everywhere (cmd-d splits the pane, cmd-/ opens help) come
+// to the editor as actions instead, bound in a key context only editable code mode declares
+// (editorView): a deeper context wins over a global binding, so elsewhere they keep their
+// meaning. Fold and unfold have chords of their own, as cmd-alt-[ and ] switch spaces.
+const CODE_CONTEXT = "MyazinCode";
+// Editable Markdown, in code mode and live: a context on a box around the editor, so code
+// mode's own context stays as it is inside it.
+const MARKDOWN_CONTEXT = "MyazinMarkdown";
+const ACTIONS = {
+  next: "myazin_files_editor_add_next_occurrence",
+  comment: "myazin_files_editor_toggle_comment",
+  fold: "myazin_files_editor_fold",
+  unfold: "myazin_files_editor_unfold",
+};
+// Markdown formatting (editor/format.js). Cmd-B, Cmd-Shift-9 and others are Herdr's own
+// elsewhere; only editable Markdown declares this context.
+const FORMAT_KEYS = {
+  bold: "cmd-b",
+  italic: "cmd-i",
+  code: "cmd-e",
+  strike: "cmd-shift-x",
+  link: "cmd-k",
+  bullet: "cmd-shift-8",
+  numbered: "cmd-shift-7",
+  task: "cmd-shift-9",
+};
+const formatAction = (name) => `myazin_files_markdown_${name}`;
+let keysBound = false;
+function bindEditorKeys(cx) {
+  if (keysBound) return;
+  keysBound = true;
+  try {
+    cx.bind_keys([
+      { keystroke: "cmd-d", action: ACTIONS.next, context: CODE_CONTEXT },
+      { keystroke: "cmd-/", action: ACTIONS.comment, context: CODE_CONTEXT },
+      { keystroke: "ctrl-shift-[", action: ACTIONS.fold, context: CODE_CONTEXT },
+      { keystroke: "ctrl-shift-]", action: ACTIONS.unfold, context: CODE_CONTEXT },
+      ...Object.entries(FORMAT_KEYS).map(([name, keystroke]) => ({ keystroke, action: formatAction(name), context: MARKDOWN_CONTEXT })),
+    ]);
+  } catch (e) {
+    console.warn(`myazin-files editor: keys not bound: ${e?.message ?? e}`);
+  }
+}
 
 const MOVES = {
   left: "left",
@@ -77,8 +138,7 @@ const MOVES = {
 
 export const editorMethods = {
   // Made once per viewer: the keyboard handle and the find bar's two fields.
-  initEditor(cx) {
-    this.edFocus = cx.focus_handle();
+  initEditor() {
     this.edQuery = null;
     this.edReplace = null;
     this.edCharW = codeSize() * 0.6;
@@ -86,6 +146,9 @@ export const editorMethods = {
     this.edScrollTop = 0;
     this.edScrollX = 0;
     this.edFind = { open: false, replace: false, caseSensitive: false, regex: false, wholeWord: false, index: -1 };
+    // Soft wrap in code mode, for this viewer's files.
+    this.edWrap = false;
+    this.edMap = null;
   },
 
   // The find bar's fields, made on first use: an input state can't be made while drawing.
@@ -112,41 +175,9 @@ export const editorMethods = {
     this.edReplace.on("submit", (_e, cx) => this.replaceOne(cx));
   },
 
-  // Edit can't open a file on another machine (Herdr writes only here), a picture, or one cut
-  // short for the viewer. Markdown's preview, which only reads, opens either.
-  canEdit() {
-    const file = this.file;
-    return Boolean(file && !file.on && this.text !== undefined && !this.problem && (!this.ed || this.edReadOnly) && this.editable !== false);
-  },
-
-  // `readOnly`: markdown's preview, the live mode with no cursor and no edits.
-  startEditing(cx, { readOnly = false } = {}) {
-    const file = this.file;
-    if (this.ed && this.edReadOnly && !readOnly) return this.editFromReading(cx);
-    if (!file || (file.on && !readOnly) || this.ed || this.edStarting) return;
-    this.edStarting = true;
-    cx.spawn(async (cx) => {
-      let raw;
-      try {
-        raw = await readTextFile(file.path, { on: file.on });
-      } catch {
-        raw = null;
-      }
-      this.edStarting = false;
-      if (this.file !== file || this.ed) return;
-      if (raw === null || raw.includes("\0") || raw.length > MAX_EDIT_CHARS) {
-        this.editable = false;
-        this.flash(raw === null ? "This file can't be read." : "This file can't be edited here: it's binary or too large.", cx);
-        return;
-      }
-      this.openEditor(file, raw, cx, readOnly);
-      if (!readOnly) await this.offerDraft(file, raw, cx);
-    });
-  },
-
   // The preview becomes the editor in place: same text, same scroll.
   editFromReading(cx) {
-    if (!this.ed || !this.edReadOnly || this.file?.on) return;
+    if (!this.ed || !this.edReadOnly) return;
     this.edReadOnly = false;
     this.edLive = null;
     this.setViewer(this.viewerId, { editing: true, preview: false });
@@ -159,6 +190,7 @@ export const editorMethods = {
   // Out of the preview, for Code or Rich.
   closeReading() {
     if (!this.ed || !this.edReadOnly) return;
+    this.edMarks = null;
     this.ed = null;
     this.edSyntax = null;
     this.edReadOnly = false;
@@ -166,24 +198,30 @@ export const editorMethods = {
   },
 
   openEditor(file, raw, cx, readOnly = false) {
+    bindEditorKeys(cx);
     const language = languageOf(file.path);
     this.edReadOnly = readOnly;
     const traits = languageTraits(language);
     this.edLanguage = language;
     this.edLive = null;
     this.edGoal = null;
+    this.edMarks = null;
     this.ed = new EditorCore(raw, { tabSize: TAB_SIZE, ...traits });
     this.edSyntax = new Syntax(parserFor(language));
     this.edSyntax.edit([], this.ed.doc.input());
     this.edBase = raw;
     this.edConflict = null;
     this.edDraft = null;
-    this.edDraftId = 0;
+    this.edDraftVersion = null;
+    this.edSaveAgain = false;
+    this.edSaving = null;
     this.edScrollTop = 0;
     this.edScrollX = 0;
-    // A terminal link's line, or the line the viewer was marking.
+    // A terminal link's line and column, or the line the viewer was marking.
     const line = this.jumpLine ?? this.markedLine;
-    if (line) this.ed.setSelection(this.ed.doc.lineStart(line - 1));
+    const column = (this.jumpLine ? this.jumpColumn : this.markedColumn) ?? 1;
+    if (line) this.ed.setSelection(this.ed.doc.posOf(line - 1, column - 1));
+    this.jumpColumn = null;
     // An edited file keeps its tab: a click in the tree opens another one beside it.
     if (!readOnly) {
       this.setViewer(this.viewerId, { editing: true, preview: false });
@@ -202,43 +240,34 @@ export const editorMethods = {
 
   // Done: back to the viewer. Only with nothing unsaved; the header offers Save and Revert.
   stopEditing(cx) {
-    if (!this.ed || this.ed.dirty) return;
+    if (!this.ed || this.ed.dirty || this.edSaving) return;
     // Markdown goes back to its preview, which is this editor with the edits turned off.
     if (this.edLanguage === "markdown" && this.markdownView() === "preview") {
       this.edReadOnly = true;
       this.edLive = null;
       this.edFind.open = false;
       this.setViewer(this.viewerId, { editing: false });
-      this.dropDraft(this.file?.path);
+      this.dropDraft(this.file);
       cx.notify();
       return;
     }
+    this.edMarks = null;
     this.ed = null;
     this.edSyntax = null;
     this.edConflict = null;
     this.edFind.open = false;
     this.setViewer(this.viewerId, { editing: false });
-    this.dropDraft(this.file?.path);
+    this.dropDraft(this.file);
     this.readFile(cx);
     cx.notify();
   },
 
-  // The tab was editing before the mod reloaded or the window reopened: edit again.
-  // A markdown file in Preview opens read-only the same way.
-  resumeEditing(cx) {
-    const asked = this.viewerEntry()?.editing ?? this.viewerEditing;
-    if (this.ed || this.edStarting || this.editable === false) return;
-    if (this.text === undefined || this.problem || !this.file) return;
-    if (asked && !this.file.on) this.startEditing(cx);
-    else if (isMarkdown(this.file.path) && this.markdownView() === "preview" && this.text.length <= LIVE_MAX_CHARS) this.startEditing(cx, { readOnly: true });
-  },
-
   // The tab is switching to another file: unsaved edits are kept as a draft.
   leaveEditor() {
-    this.editable = undefined;
     const ed = this.ed;
     if (!ed) return;
     if (ed.dirty) this.writeDraft(ed, this.file, this.edBase).catch((e) => console.warn(`myazin-files: draft not kept: ${e?.message ?? e}`));
+    this.edMarks = null;
     this.ed = null;
     this.edSyntax = null;
     this.edConflict = null;
@@ -249,11 +278,12 @@ export const editorMethods = {
   },
 
   revert(cx) {
-    if (!this.ed) return;
+    if (!this.ed || this.edSaving) return;
+    this.edMarks = null;
     this.ed.reset(this.edBase);
     this.edSyntax.edit(this.ed.takeChanges(), this.ed.doc.input());
     this.edConflict = null;
-    this.dropDraft(this.file.path);
+    this.dropDraft(this.file);
     this.parseLater(cx);
     cx.notify();
   },
@@ -263,7 +293,7 @@ export const editorMethods = {
   save(cx, { overwrite = false } = {}) {
     const ed = this.ed;
     const file = this.file;
-    if (!ed) return;
+    if (!ed || !file) return;
     // A save asked for while one is writing runs after it: two task ticks in the preview
     // in a row both reach the disk.
     if (this.edSaving) {
@@ -272,28 +302,48 @@ export const editorMethods = {
     }
     const text = ed.text();
     const id = ed.stateId();
-    this.edSaving = true;
+    // A new keystroke must not merge into the undo step being saved.
+    ed.sealed = true;
+    const base = this.edBase;
+    this.edSaving = ed;
     cx.spawn(async (cx) => {
       try {
-        let expected = this.edBase;
-        if (overwrite) expected = await readTextFile(file.path);
-        await writeTextFile(file.path, text, expected);
-        if (this.ed !== ed) return;
+        if (file.on) {
+          // Another machine: a conditional write there, checked by hash (files/remote.js).
+          // "Save mine over it" is conditional too, on the version the conflict showed.
+          // A conflict seen by the viewer's reread has the text, not the hash: that text's hash
+          // is what it showed. Only with neither is the current hash asked for.
+          const conflict = this.edConflict;
+          const expected = !overwrite ? sha256(base)
+            : conflict?.hash ?? (typeof conflict?.disk === "string" ? sha256(conflict.disk) : await remoteHash(exec, file.on, file.path));
+          await remoteWrite({ exec, writeFile, unlink, stageDir: REMOTE_STAGE() }, { on: file.on, path: file.path, text, expected });
+        } else {
+          let expected = base;
+          if (overwrite) expected = await readTextFile(file.path);
+          await writeTextFile(file.path, text, expected);
+        }
+        if (this.ed !== ed || this.closed) return;
         this.edBase = text;
         this.edConflict = null;
         if (ed.stateId() === id) ed.markSaved();
         else ed.savedId = id;
-        this.dropDraft(file.path);
+        if (ed.dirty) this.keepDraft(cx, true);
+        else this.dropDraft(file);
         this.flash("Saved", cx);
-        this.readHunks(cx);
+        this.readHunks(cx, text);
+        this.scheduleMarks(cx);
       } catch (e) {
         if (this.ed !== ed) return;
-        // Rejected because the file isn't what was loaded: someone else changed it.
-        const disk = await readTextFile(file.path).catch(() => null);
-        if (disk !== null && disk !== this.edBase) this.edConflict = { disk };
+        // Rejected because the file isn't what was loaded: someone else changed it. A file on
+        // another machine is read from there, never from a path of the same name here.
+        const disk = await readTextFile(file.path, { on: file.on ?? null }).catch(() => null);
+        if (this.ed !== ed || this.closed) return;
+        if (e instanceof RemoteConflict) this.edConflict = { disk: disk ?? this.edBase, hash: e.hash };
+        else if (disk !== null && disk !== this.edBase && !file.on) this.edConflict = { disk };
         else this.flash(`Couldn't save: ${e?.message ?? e}`, cx, true);
       } finally {
-        this.edSaving = false;
+        if (this.edSaving !== ed || this.closed) return;
+        this.edSaving = null;
         const again = this.edSaveAgain;
         this.edSaveAgain = false;
         if (again && this.ed === ed && ed.dirty && !this.edConflict) this.save(cx);
@@ -323,11 +373,12 @@ export const editorMethods = {
   takeDisk(cx) {
     const disk = this.edConflict?.disk;
     if (!this.ed || disk === undefined) return;
+    this.edMarks = null;
     this.edBase = disk;
     this.ed.reset(disk);
     this.edSyntax.edit(this.ed.takeChanges(), this.ed.doc.input());
     this.edConflict = null;
-    this.dropDraft(this.file.path);
+    this.dropDraft(this.file);
     this.parseLater(cx);
     cx.notify();
   },
@@ -336,39 +387,75 @@ export const editorMethods = {
 
   async writeDraft(ed = this.ed, file = this.file, base = this.edBase) {
     if (!ed || !file || !ed.dirty) return;
-    await mkdir(DRAFTS(), { recursive: true }).catch(() => {});
-    await writeFile(
-      `${DRAFTS()}/${draftName(file.path)}`,
-      JSON.stringify({ path: file.path, base, text: ed.text(), at: Date.now() }),
-    );
+    const path = file.path, on = file.on ?? null, version = ed.version;
+    const name = `${DRAFTS()}/${draftName(draftKey(file))}`;
+    const content = JSON.stringify({ path, ...(on ? { on } : {}), base, text: ed.text(), at: Date.now() });
+    await drafts.run(name, async () => {
+      await mkdir(DRAFTS(), { recursive: true });
+      const previous = await readFile(name, "utf8").catch(() => null);
+      if (previous && !sameDraft(JSON.parse(previous), file)) throw Error("Draft path mismatch.");
+      // writeTextFile rejects text over 1 MiB. A UTF-16 code unit needs
+      // at most three UTF-8 bytes. Larger drafts use a same-directory rename.
+      if (Math.max(content.length, previous?.length ?? 0) <= 349525) {
+        await writeTextFile(name, content, previous);
+      } else {
+        const temp = name + "." + Date.now() + "-" + Math.random().toString(36).slice(2) + ".part";
+        try {
+          await writeFile(temp, content);
+          const result = await exec("mv", ["-f", temp, name], { timeout: 5000 });
+          if (result.code !== 0) throw Error("Could not publish the draft.");
+        } finally {
+          await unlink(temp).catch(() => {});
+        }
+      }
+    });
+    if (this.ed === ed && ed.version === version && this.edBase === base) this.edDraftVersion = version;
   },
 
-  keepDraft(cx) {
+  keepDraft(cx, force = false) {
     const ed = this.ed;
-    if (!ed || !ed.dirty || ed.stateId() === this.edDraftId) return;
-    this.edDraftId = ed.stateId();
-    cx.spawn(async () => {
-      await this.writeDraft().catch((e) => console.warn(`myazin-files: draft not kept: ${e?.message ?? e}`));
+    if (!ed || !ed.dirty || this.edDraft) return;
+    if (!force && (ed.version === this.edDraftVersion || this.drafting === ed)) return;
+    this.drafting = ed;
+    const pending = this.writeDraft();
+    cx.spawn(async (cx) => {
+      try {
+        await pending;
+      } catch (e) {
+        if (this.ed === ed && !this.closed) this.flash("Could not keep draft. Save the file.", cx, true);
+        console.warn(`myazin-files: draft not kept: ${e?.message ?? e}`);
+      } finally {
+        if (this.drafting === ed) this.drafting = null;
+      }
     });
   },
 
-  dropDraft(path) {
-    if (!path) return;
-    unlink(`${DRAFTS()}/${draftName(path)}`).catch(() => {});
+  // `file`: the file, or a local path.
+  dropDraft(file) {
+    const target = typeof file === "string" ? { path: file, on: null } : file;
+    if (!target?.path) return;
+    this.edDraftVersion = null;
+    const name = `${DRAFTS()}/${draftName(draftKey(target))}`;
+    return drafts.run(name, async () => {
+      const current = await readFile(name, "utf8").catch(() => null);
+      if (current && sameDraft(JSON.parse(current), target)) await unlink(name);
+    }).catch(e => console.warn(`myazin-files: draft not removed: ${e?.message ?? e}`));
   },
 
   // A draft left for this file comes back as one undoable step. One made against a different
   // version of the file waits for a choice in the header.
   async offerDraft(file, raw, cx) {
+    const ed = this.ed;
+    const name = `${DRAFTS()}/${draftName(draftKey(file))}`;
     let draft = null;
     try {
-      draft = JSON.parse(await readFile(`${DRAFTS()}/${draftName(file.path)}`, "utf8"));
+      draft = JSON.parse(await drafts.run(name, () => readFile(name, "utf8")));
     } catch {
       return;
     }
-    if (!draft || draft.path !== file.path || typeof draft.text !== "string" || !this.ed || this.file !== file) return;
-    if (draft.text === raw) return this.dropDraft(file.path);
-    if (draft.base === raw) this.restoreDraft(draft, cx);
+    if (!draft || !sameDraft(draft, file) || typeof draft.text !== "string" || !ed || this.ed !== ed || this.file !== file) return;
+    if (draft.text === raw) return this.dropDraft(file);
+    if (draft.base === raw && !ed.dirty && this.edBase === raw) this.restoreDraft(draft, cx);
     else {
       this.edDraft = draft;
       cx.notify();
@@ -381,6 +468,7 @@ export const editorMethods = {
     this.edSyntax.edit(this.ed.takeChanges(), this.ed.doc.input());
     this.edDraft = null;
     this.parseLater(cx);
+    this.scheduleMarks(cx);
     this.flash("Restored unsaved edits", cx);
   },
 
@@ -418,27 +506,115 @@ export const editorMethods = {
     cx.timer.after(PARSE_PAUSE_MS, step);
   },
 
-  // ---- messages ----
-
-  flash(text, cx, error = false) {
-    const at = Date.now();
-    this.edMessage = { text, error, at };
-    cx.notify();
-    cx.timer.after(MESSAGE_MS, (cx) => {
-      if (this.edMessage?.at === at) {
-        this.edMessage = null;
-        cx.notify();
-      }
-    });
-  },
-
   // ---- geometry ----
 
   gutterWidth() {
     // Live markdown has no line numbers: the bar for changes and a margin.
     if (this.liveOn()) return BAR + 12;
     const digits = String(this.ed?.doc.lineCount ?? 1).length;
-    return BAR + Math.max(3, digits + 1) * this.edCharW + codeSize();
+    return BAR + Math.max(3, digits + 1) * this.edCharW + codeSize() * (1 + FOLD_COL);
+  },
+
+  // Editable code mode: where cmd-d, cmd-/ and the fold chords mean the editor's commands.
+  codeMode() {
+    return Boolean(this.ed) && !this.edReadOnly && !this.liveOn();
+  },
+
+  // How many screen columns a wrapped row holds.
+  wrapCols() {
+    return Math.max(8, Math.floor((this.textWidth() - PAD * 2) / this.edCharW));
+  },
+
+  // Rows from lines once soft wrap or folds are on (editor/display.js), else null: a row is
+  // a line. Kept until the text, the width or the folds change.
+  lineMap() {
+    const ed = this.ed;
+    if (!ed) return null;
+    if (this.liveOn()) {
+      // Live markdown lays out its own rows; code mode's folds don't carry over.
+      ed.display = null;
+      if (ed.folds.length) ed.folds = [];
+      return null;
+    }
+    const cols = this.edWrap && this.edSize.width ? this.wrapCols() : 0;
+    if (!cols && !ed.folds.length) {
+      ed.display = null;
+      return null;
+    }
+    const key = `${ed.version}:${cols}:${ed.folds.map((f) => `${f.from}-${f.to}`).join(",")}`;
+    if (this.edMap?.key !== key || this.edMap.ed !== ed || this.edMap.doc !== ed.doc) {
+      const map = new LineMap(ed.doc, { cols, tabSize: TAB_SIZE, hidden: hiddenRuns(ed.doc, ed.folds) });
+      this.edMap = { key, ed, doc: ed.doc, map };
+    }
+    // Up and Down go by rows only when lines wrap; folds alone the core steps over itself.
+    ed.display = cols ? this.edMap.map : null;
+    return this.edMap.map;
+  },
+
+  // The block a header line folds, by Lezer's tree (indentation without a parser), kept
+  // per text and tree.
+  foldInfo(line) {
+    const ed = this.ed;
+    const syntax = this.edSyntax;
+    const cache = this.edFoldCache;
+    if (!cache || cache.ed !== ed || cache.version !== ed.version || cache.tree !== syntax?.tree) this.edFoldCache = { ed, version: ed.version, tree: syntax?.tree, lines: new Map() };
+    const lines = this.edFoldCache.lines;
+    if (!lines.has(line)) lines.set(line, foldRange(syntax, ed.doc, line, TAB_SIZE));
+    return lines.get(line);
+  },
+
+  toggleFoldLine(line, cx) {
+    const ed = this.ed;
+    if (!ed || this.liveOn()) return;
+    if (ed.unfold(line)) return this.afterFold(cx);
+    const range = this.foldInfo(line);
+    if (range && ed.fold(range.header, range.last)) this.afterFold(cx);
+  },
+
+  // Fold or unfold the innermost block around the main cursor.
+  foldAtCursor(fold, cx) {
+    const ed = this.ed;
+    if (!ed || this.liveOn()) return;
+    const here = ed.doc.lineAt(ed.head);
+    if (!fold) {
+      if (ed.unfold(here)) this.afterFold(cx);
+      return;
+    }
+    for (let line = here, n = 0; line >= 0 && n < 2000; line--, n++) {
+      if (ed.foldAt(line)) continue;
+      const range = this.foldInfo(line);
+      if (range && range.last >= here && (line < here || range.header === here)) {
+        if (ed.fold(range.header, range.last)) this.afterFold(cx);
+        return;
+      }
+    }
+  },
+
+  afterFold(cx) {
+    this.lineMap();
+    this.revealCursor();
+    cx.notify();
+  },
+
+  // Alt-Z: soft wrap on or off, the text at the top of the screen staying there.
+  toggleWrap(cx) {
+    const ed = this.ed;
+    if (!ed || this.liveOn()) return;
+    const row = rowHeight();
+    const before = this.lineMap();
+    const topRow = Math.floor(this.edScrollTop / row);
+    const offset = this.edScrollTop - topRow * row;
+    let top;
+    if (before) {
+      const at = before.lineAt(topRow);
+      top = ed.doc.lineStart(at.line) + before.row(at.line, at.sub).from;
+    } else top = ed.doc.lineStart(Math.min(ed.doc.lineCount - 1, topRow));
+    this.edWrap = !this.edWrap;
+    this.edScrollX = 0;
+    const after = this.lineMap();
+    const rowNow = after ? after.rowOfPos(top) : ed.doc.lineAt(top);
+    this.scrollTo(rowNow * row + offset, 0);
+    cx.notify();
   },
 
   textWidth() {
@@ -450,6 +626,15 @@ export const editorMethods = {
     if (this.liveOn()) return this.livePosAt(point);
     const ed = this.ed;
     const row = rowHeight();
+    const map = this.lineMap();
+    if (map) {
+      if (point.y + this.edScrollTop < 0) return 0;
+      const r = Math.floor((point.y + this.edScrollTop) / row);
+      if (r >= map.total) return ed.doc.length;
+      const at = map.lineAt(r);
+      const x = (point.x - this.gutterWidth() - PAD + this.edScrollX) / this.edCharW;
+      return ed.doc.lineStart(at.line) + map.colAt(at.line, at.sub, x);
+    }
     const line = Math.max(0, Math.min(ed.doc.lineCount - 1, Math.floor((point.y + this.edScrollTop) / row)));
     if (point.y + this.edScrollTop < 0) return 0;
     if (Math.floor((point.y + this.edScrollTop) / row) >= ed.doc.lineCount) return ed.doc.length;
@@ -459,24 +644,18 @@ export const editorMethods = {
   },
 
   maxScrollTop() {
-    const content = this.liveOn() ? LIVE_TOP + this.liveLayout().height : (this.ed?.doc.lineCount ?? 0) * rowHeight();
+    const map = this.liveOn() ? null : this.lineMap();
+    const content = this.liveOn() ? LIVE_TOP + this.liveLayout().height : (map ? map.total : this.ed?.doc.lineCount ?? 0) * rowHeight();
     // The last line can scroll up to the middle, so it never has to be read at the bottom edge.
     return Math.max(0, content - this.edSize.height / 2);
   },
 
   widestLine() {
-    const ed = this.ed;
-    if (this.edWidestFor !== ed.version) {
-      this.edWidestFor = ed.version;
-      let most = 0;
-      for (const line of ed.doc.lines) if (line.length > most) most = line.length;
-      this.edWidest = most;
-    }
-    return this.edWidest;
+    return this.ed.doc.widestLine();
   },
 
   maxScrollX() {
-    if (this.liveOn()) return 0;
+    if (this.liveOn() || this.edWrap) return 0;
     return Math.max(0, (this.widestLine() + 8) * this.edCharW - this.textWidth());
   },
 
@@ -493,13 +672,16 @@ export const editorMethods = {
       return;
     }
     if (this.liveOn()) return this.liveRevealCursor(center);
+    ed.revealFolds();
     const row = rowHeight();
     const { line, col } = ed.doc.lineCol(ed.head);
-    const y = line * row;
+    const map = this.lineMap();
+    const y = (map ? map.rowOfPos(ed.head) : line) * row;
     let top = this.edScrollTop;
     if (center) top = y - this.edSize.height / 2;
     else if (y < top) top = y;
     else if (y + row > top + this.edSize.height) top = y + row - this.edSize.height;
+    if (this.edWrap) return this.scrollTo(top, 0);
     const x = visualCol(ed.doc.line(line), col, TAB_SIZE) * this.edCharW;
     let left = this.edScrollX;
     const width = this.textWidth() - PAD * 2;
@@ -521,6 +703,8 @@ export const editorMethods = {
     const rows = { up: -1, down: 1, pageup: -page, pagedown: page }[key];
     // The preview only moves, selects, copies and finds.
     if (this.edReadOnly && !rows && !MOVES[key] && !READ_KEYS.has(key)) return;
+    // Up and Down by wrapped rows need the current rows.
+    this.lineMap();
     if (rows && this.liveOn()) this.liveVertical(rows, shift);
     else if (MOVES[key]) ed.move(MOVES[key], { select: shift, page });
     else
@@ -594,8 +778,22 @@ export const editorMethods = {
           if (shift) ed.duplicateLines();
           else ed.moveLines(key === "alt-up" ? -1 : 1);
           break;
+        // A cursor more on the line above or below, the way VS Code adds one.
+        case "cmd-alt-up":
+        case "cmd-alt-down":
+          if (this.liveOn() || shift) handled = false;
+          else ed.addCursorVertical(key === "cmd-alt-up" ? -1 : 1);
+          break;
+        case "alt-z":
+          if (this.liveOn()) handled = false;
+          else {
+            this.toggleWrap(cx);
+            reveal = false;
+          }
+          break;
         case "escape":
           if (this.edFind.open) this.closeFind(cx);
+          else if (ed.multi) ed.singleSelection();
           else if (!ed.empty) ed.setSelection(ed.head);
           else handled = false;
           break;
@@ -612,13 +810,50 @@ export const editorMethods = {
     this.afterEdit(cx, reveal);
   },
 
+  // The actions editable code mode binds (bindEditorKeys). A find field inside the editor
+  // shares its key context; there they do nothing.
+  editorAction(name, cx) {
+    const ed = this.ed;
+    if (!ed || !this.codeMode() || !this.edFocus.is_focused()) return;
+    cx.stop_propagation();
+    if (name === "next") {
+      if (ed.addNextOccurrence({ caseSensitive: this.edFind.caseSensitive })) this.afterEdit(cx);
+      return;
+    }
+    if (name === "comment") {
+      const path = this.file?.path ?? "";
+      ed.toggleComment((line) => commentStyle(this.edSyntax, ed.doc, line, this.edLanguage, path));
+      return this.afterEdit(cx);
+    }
+    if (name === "fold") return this.foldAtCursor(true, cx);
+    if (name === "unfold") return this.foldAtCursor(false, cx);
+  },
+
+  // Editable Markdown, code mode or live: where the formatting keys work.
+  markdownEditing() {
+    return Boolean(this.ed) && !this.edReadOnly && this.edLanguage === "markdown";
+  },
+
+  // A formatting key (FORMAT_KEYS): one undoable step over every selection. Not from the
+  // find fields, which share the editor's box.
+  markdownFormat(name, cx) {
+    const ed = this.ed;
+    if (!this.markdownEditing() || !this.edFocus.is_focused()) return;
+    cx.stop_propagation();
+    if (applyFormat(ed, name)) this.afterEdit(cx);
+  },
+
   // After any command: colours follow the text, and the view follows the cursor.
   afterEdit(cx, reveal = true) {
     const ed = this.ed;
     if (!ed) return;
+    // A cursor that went into a folded block opens it.
+    ed.revealFolds();
     const changes = ed.takeChanges();
     if (changes.length) {
       this.edSyntax.edit(changes, ed.doc.input());
+      if (!ed.dirty && !this.edDraft) this.dropDraft(this.file);
+      this.scheduleMarks(cx);
       this.parseLater(cx);
     }
     if (reveal) this.revealCursor();
@@ -642,8 +877,8 @@ export const editorMethods = {
     const point = unzoom(event.local_position);
     const pos = this.posAt(point);
     // A task's box ticks on a click, in the preview and while editing.
-    // A file on another machine can't be saved, so its tasks don't tick.
-    const task = this.liveOn() && !this.file?.on && event.click_count === 1 && !event.modifiers?.shift ? this.liveTaskAt(point) : null;
+    // A task ticks and saves, on this machine or another (files/remote.js).
+    const task = this.liveOn() && event.click_count === 1 && !event.modifiers?.shift ? this.liveTaskAt(point) : null;
     if (task) return this.toggleTask(task, cx);
     const fold = this.liveOn() && event.click_count === 1 && !event.modifiers?.shift ? this.liveFoldAt(point) : -1;
     if (fold >= 0) return this.toggleFold(fold, cx);
@@ -651,6 +886,34 @@ export const editorMethods = {
     if (this.liveOn() && event.click_count === 1 && !event.modifiers?.shift && (this.edReadOnly || event.modifiers?.platform)) {
       const url = this.edSyntax?.linkAt(ed.doc, pos);
       if (url) return this.liveFollow(url, cx) || this.followLink(url, cx);
+    }
+    const m = event.modifiers ?? {};
+    if (!this.liveOn() && event.click_count === 1) {
+      // The fold column: a chevron folds or unfolds its block.
+      const gutter = this.gutterWidth();
+      const line = this.lineAtPoint(point);
+      if (point.x < gutter && point.x >= gutter - codeSize() * (FOLD_COL + FOLD_PAD) && line !== null) {
+        if (ed.foldAt(line) || this.foldInfo(line)) this.toggleFoldLine(line, cx);
+        return;
+      }
+      // The … after a folded header unfolds it.
+      if (line !== null && ed.foldAt(line) && pos === ed.doc.lineEnd(line) && !m.alt && !m.shift && this.pastLineEnd(point, line)) {
+        ed.unfold(line);
+        ed.setSelection(pos);
+        return this.afterFold(cx);
+      }
+      // Alt-Shift-drag selects a column; Alt-click adds or removes a cursor.
+      if (m.alt && m.shift && !this.edReadOnly) {
+        const v = this.columnAt(point);
+        this.edDrag = { mode: "column", line: ed.doc.lineAt(pos), v };
+        ed.setColumnSelection(this.edDrag.line, v, this.edDrag.line, v, (l) => ed.isHidden(l));
+        return cx.notify();
+      }
+      if (m.alt && !this.edReadOnly) {
+        ed.toggleCursor(pos);
+        this.edDrag = null;
+        return cx.notify();
+      }
     }
     if (event.click_count === 2) {
       ed.selectWord(pos);
@@ -674,7 +937,8 @@ export const editorMethods = {
     const point = unzoom(event.local_position);
     const pos = this.posAt(point);
     const drag = this.edDrag;
-    if (drag.mode === "char") ed.setSelection(ed.anchor, pos);
+    if (drag.mode === "column") ed.setColumnSelection(drag.line, drag.v, ed.doc.lineAt(pos), this.columnAt(point), (l) => ed.isHidden(l));
+    else if (drag.mode === "char") ed.setSelection(ed.anchor, pos);
     else {
       const unit = drag.mode === "word" ? ed.wordAt(pos) : lineRange(ed, pos);
       if (pos < drag.origin.from) ed.setSelection(drag.origin.to, unit.from);
@@ -686,6 +950,39 @@ export const editorMethods = {
     else if (point.y > this.edSize.height) this.scrollTo(this.edScrollTop + row, this.edScrollX);
     else this.revealCursor();
     cx.notify();
+  },
+
+  // The line on the screen row under a point, or null past the text.
+  lineAtPoint(point) {
+    const ed = this.ed;
+    const r = Math.floor((point.y + this.edScrollTop) / rowHeight());
+    if (r < 0) return null;
+    const map = this.lineMap();
+    if (map) return r < map.total ? map.lineAt(r).line : null;
+    return r < ed.doc.lineCount ? r : null;
+  },
+
+  // Whether a point is right of a line's text (on its last row).
+  pastLineEnd(point, line) {
+    const ed = this.ed;
+    const map = this.lineMap();
+    const text = ed.doc.line(line);
+    const x = (point.x - this.gutterWidth() - PAD + this.edScrollX) / this.edCharW;
+    if (!map) return x > visualCol(text, text.length, TAB_SIZE);
+    const end = map.xOf(line, text.length);
+    return x > end.x;
+  },
+
+  // The screen column under a point, for a column selection: past a line's end too. With
+  // wrap, the column within the line of the position under it.
+  columnAt(point) {
+    const ed = this.ed;
+    if (this.edWrap) {
+      const pos = this.posAt(point);
+      const { line, col } = ed.doc.lineCol(pos);
+      return visualCol(ed.doc.line(line), col, TAB_SIZE);
+    }
+    return Math.max(0, Math.round((point.x - this.gutterWidth() - PAD + this.edScrollX) / this.edCharW));
   },
 
   editorMouseUp() {
@@ -880,13 +1177,8 @@ export const editorMethods = {
 
   // ---- header ----
 
-  // Edit, or while editing: Save, Revert and Done. Shown in the file's header row.
-  editorActions() {
+  editingActions() {
     const ed = this.ed;
-    if (!ed || this.edReadOnly) {
-      if (!this.canEdit()) return [];
-      return [TextButton({ id: "viewer-edit", label: "Edit", onClick: (cx) => this.startEditing(cx) })];
-    }
     const t = theme();
     const out = [];
     if (this.edMessage)
@@ -901,6 +1193,15 @@ export const editorMethods = {
     // Markdown: live (markup hidden away from the cursor) or the plain source.
     if (this.edLanguage === "markdown")
       out.push(TextButton({ id: "ed-live", label: "Live", active: this.liveOn(), onClick: (cx) => this.toggleLive(cx) }));
+    // The rendered page, table or picture beside the text, following unsaved edits
+    // (views/viewer.js sideOn, views/previews.js).
+    if (this.sideCapable()) {
+      const side = this.sideOn();
+      out.push(TextButton({ id: "ed-side", label: "Side preview", active: side, onClick: (cx) => {
+        this.setViewer(this.viewerId, { side: !side });
+        cx.notify();
+      } }));
+    }
     if (ed.dirty) {
       out.push(TextButton({ id: "ed-revert", label: "Revert", onClick: (cx) => this.revert(cx) }));
       out.push(TextButton({ id: "ed-save", label: this.edSaving ? "Saving…" : "Save", active: true, onClick: (cx) => this.save(cx) }));
@@ -939,7 +1240,7 @@ export const editorMethods = {
           label: "Discard",
           onClick: (cx) => {
             this.edDraft = null;
-            this.dropDraft(this.file.path);
+            this.dropDraft(this.file);
             cx.notify();
           },
         }),
@@ -962,8 +1263,16 @@ export const editorMethods = {
     }
     const lineCount = ed.doc.lineCount;
     const live = this.liveOn();
-    const first = live ? 0 : Math.min(lineCount - 1, Math.floor(this.edScrollTop / row));
-    const last = live ? -1 : Math.min(lineCount - 1, first + Math.ceil((this.edSize.height || 800) / row));
+    // Code mode draws screen rows: a line, or with soft wrap and folds a part of one
+    // (editor/display.js).
+    const map = live ? null : this.lineMap();
+    const wrap = Boolean(map?.cols);
+    const rowCount = map ? map.total : lineCount;
+    const firstRow = live ? 0 : Math.max(0, Math.min(rowCount - 1, Math.floor(this.edScrollTop / row)));
+    const lastRow = live ? -1 : Math.min(rowCount - 1, firstRow + Math.ceil((this.edSize.height || 800) / row));
+    const startAt = map ? map.lineAt(firstRow) : { line: firstRow, sub: 0 };
+    const first = startAt.line;
+    const last = live ? -1 : map ? map.lineAt(lastRow).line : lastRow;
     // Colours: parse as far as the screen needs, briefly; the background parse does the rest.
     const syntax = this.edSyntax;
     const runsFor = (from, to, cols = null) => {
@@ -1005,14 +1314,55 @@ export const editorMethods = {
     const textW = this.textWidth();
     const vFirst = Math.max(0, Math.floor(this.edScrollX / charW) - 4);
     const vLast = vFirst + Math.ceil(textW / charW) + 8;
-    const runs = live ? [] : runsFor(first, last, { from: vFirst, to: vLast, tab: TAB_SIZE });
+    // The screen rows in order: { line, sub }, folded lines skipped.
+    const order = [];
+    if (!live) {
+      let at = startAt;
+      for (let r = firstRow; r <= lastRow && at.line < lineCount; r++) {
+        order.push(at);
+        if (map && at.sub + 1 < map.rowsOf(at.line)) at = { line: at.line, sub: at.sub + 1 };
+        else {
+          let next = at.line + 1;
+          while (map && next < lineCount && map.isHidden(next)) next++;
+          at = { line: next, sub: 0 };
+        }
+      }
+    }
+    // Colours by runs of lines in sight: lines folded away between them aren't coloured.
+    // With wrap, a long line is coloured across the screen columns its rows in sight span.
+    const runsAt = new Map();
+    if (!live && order.length) {
+      let window = { from: vFirst, to: vLast, tab: TAB_SIZE };
+      if (wrap) {
+        let lo = Infinity;
+        let hi = 0;
+        for (const at of order) {
+          const seg = map.row(at.line, at.sub);
+          lo = Math.min(lo, seg.vFrom);
+          hi = Math.max(hi, seg.vTo);
+        }
+        window = { from: lo, to: hi, tab: TAB_SIZE };
+      }
+      const spans = [];
+      for (const at of order) {
+        const span = spans[spans.length - 1];
+        if (span && at.line <= span[1] + 1) span[1] = at.line;
+        else spans.push([at.line, at.line]);
+      }
+      for (const [a, b] of spans) {
+        const runs = runsFor(a, b, window);
+        for (let i = a; i <= b; i++) runsAt.set(i, runs[i - a]);
+      }
+    }
+    // Every selection in text order; the lines with a cursor get the current line's tint.
+    const ranges = ed.multi ? ed.sortedRanges() : [{ from: ed.from, to: ed.to, anchor: ed.anchor, head: ed.head, primary: true }];
+    const cursorLines = new Set();
+    if (ranges.length <= LINE_MARKS) for (const r of ranges) if (r.from === r.to) cursorLines.add(ed.doc.lineAt(r.head));
     const headLine = ed.doc.lineAt(ed.head);
-    const selFrom = ed.from;
-    const selTo = ed.to;
     const selection = t.selection ?? t.selected;
-    // Where a range of a line sits, as a box in the row's text area.
-    // `screen` turns a line column into a screen column (lineScreen).
-    const box = (screen, fromCol, toCol, color, id, extra = 0) => {
+    // Where a range of a row sits, as a box in the row's text area. `screen` turns a line
+    // column into a screen column (lineScreen); `origin` places screen column 0.
+    const box = (screen, origin, fromCol, toCol, color, id, extra = 0) => {
       const x0 = screen(fromCol) * charW;
       const x1 = screen(toCol) * charW + extra;
       return div()
@@ -1020,60 +1370,124 @@ export const editorMethods = {
         .absolute()
         .top(0)
         .h_full()
-        .left(PAD + x0 - this.edScrollX)
+        .left(PAD + x0 + origin)
         .w(Math.max(1, x1 - x0))
         .bg(color);
     };
-    let matchAt = matches.length ? lowerBound(matches, ed.doc.lineStart(first)) : 0;
+    const unit = Math.max(1, ed.indentUnit === "\t" ? TAB_SIZE : ed.indentUnit.length);
+    const indents = new Map();
+    const indentOf = (line) => {
+      if (!indents.has(line)) indents.set(line, lineIndents(ed.doc, line, line, TAB_SIZE)[0]);
+      return indents.get(line);
+    };
+    // Each line's screen columns and tab-expanded text, once a frame: a wrapped line shows
+    // as many rows, and each walking a long line again was slow.
+    const shapes = new Map();
+    const shapeOf = (line, text) => {
+      let shape = shapes.get(line);
+      if (!shape) {
+        let shown = null;
+        shape = { screen: lineScreen(text), get shown() { return (shown ??= expandTabs(text, TAB_SIZE)); } };
+        shapes.set(line, shape);
+      }
+      return shape;
+    };
     const rows = [];
-    let rowsTop = first * row - this.edScrollTop;
+    let rowsTop = firstRow * row - this.edScrollTop;
     if (live) {
       // Live markdown wraps and hides markup, so its rows come from views/live.js.
       const out = this.liveRows({ t, ed, row, runsFor, colors, focused, matches, bracket, hunks, charW, gutter, selection, size });
       for (const r of out.rows) rows.push(r);
       rowsTop = out.top;
     }
-    for (let i = first; i <= last; i++) {
+    for (const { line: i, sub } of order) {
       const text = ed.doc.line(i);
       const start = ed.doc.lineStart(i);
       const end = start + text.length;
+      const seg = map ? map.row(i, sub) : { from: 0, to: text.length, vFrom: 0, vTo: Infinity, x: 0, last: true };
+      // Screen column 0 of the line, from the text area's left (before PAD).
+      const origin = (seg.x - seg.vFrom) * charW - this.edScrollX;
+      const rowFrom = start + seg.from;
+      const rowTo = start + seg.to;
+      const vA = wrap ? seg.vFrom : vFirst;
+      const vB = wrap ? seg.vTo : vLast;
       const layers = [];
-      const screen = lineScreen(text);
+      const shape = shapeOf(i, text);
+      const screen = shape.screen;
       // A box wholly left or right of the screen isn't drawn: a long line can hold thousands
       // of matches. A screen column is never less than its line column.
-      const offscreen = (a, b) => a > vLast || screen(b) < vFirst;
-      // The selection, past the line's end by a space when it runs on to the next line.
-      if (selFrom < selTo && selFrom <= end && selTo >= start && !(selTo === start && selFrom < start)) {
-        const a = Math.max(selFrom, start) - start;
-        const b = Math.min(selTo, end) - start;
-        layers.push(box(screen, a, b, selection, `ed-sel-${i}`, selTo > end ? charW * 0.6 : 0));
+      const offscreen = (a, b) => a > vB || screen(b) < vA;
+      const key = `${i}-${sub}`;
+      // Indent guides: a hairline at each indent step left of where the text starts.
+      const indent = indentOf(i);
+      const guideEnd = sub > 0 ? Math.min(indent, seg.x) : indent;
+      for (let k = 0; k * unit < guideEnd; k++) {
+        const x = PAD + k * unit * charW - (wrap ? 0 : this.edScrollX);
+        if (x < 0 || x > textW) continue;
+        layers.push(div().id(`ed-guide-${key}-${k}`).absolute().top(0).h_full().left(x).w(1).bg(t.border));
       }
-      while (matchAt < matches.length && matches[matchAt].from <= end) {
-        const m = matches[matchAt];
-        if (m.to >= start) {
-          const a = Math.max(m.from, start) - start;
-          const b = Math.min(m.to, end) - start;
-          const isCurrent = m.from === selFrom && m.to === selTo;
-          if (!offscreen(a, b)) layers.push(box(screen, a, b, isCurrent ? `${t.ansi3?.slice(0, 7)}66` : `${t.ansi3?.slice(0, 7)}33`, `ed-match-${i}-${matchAt}`));
-        }
-        if (m.to > end) break;
-        matchAt++;
+      // The selections, past the row's end by a space when they run on to the next line.
+      for (let k = lowerBoundTo(ranges, rowFrom); k < ranges.length && ranges[k].from <= rowTo; k++) {
+        const r = ranges[k];
+        if (r.from === r.to || (r.to === rowFrom && r.from < rowFrom && sub === 0)) continue;
+        const a = Math.max(r.from, rowFrom) - start;
+        const b = Math.min(r.to, rowTo) - start;
+        if (b < a || (b === a && !(seg.last && r.to > end))) continue;
+        if (!offscreen(a, b)) layers.push(box(screen, origin, a, b, selection, `ed-sel-${key}-${k}`, seg.last && r.to > end ? charW * 0.6 : 0));
       }
+      for (let k = matches.length ? lowerBound(matches, rowFrom) : 0; k < matches.length && matches[k].from <= rowTo; k++) {
+        const m = matches[k];
+        if (m.to < rowFrom) continue;
+        const a = Math.max(m.from, rowFrom) - start;
+        const b = Math.min(m.to, rowTo) - start;
+        const isCurrent = m.from === ed.from && m.to === ed.to;
+        if (!offscreen(a, b)) layers.push(box(screen, origin, a, b, isCurrent ? `${t.ansi3?.slice(0, 7)}66` : `${t.ansi3?.slice(0, 7)}33`, `ed-match-${key}-${k}`));
+      }
+      const inRow = (at) => at >= rowFrom && at < rowTo;
       if (bracket && bracket.to !== null)
         for (const at of [bracket.from, bracket.to])
-          if (at >= start && at < end) layers.push(box(screen, at - start, at - start + 1, t.hover ?? selection, `ed-bracket-${i}-${at}`));
-      if (bracket && bracket.to === null && bracket.from >= start && bracket.from < end)
-        layers.push(box(screen, bracket.from - start, bracket.from - start + 1, `${t.ansi1?.slice(0, 7)}44`, `ed-bracket-${i}-bad`));
-      const segments = visibleSegments(text, runs[i - first], vFirst, vLast);
-      const caret = i === headLine;
-      const mark = hunks[i];
+          if (inRow(at) && at < end) layers.push(box(screen, origin, at - start, at - start + 1, t.hover ?? selection, `ed-bracket-${key}-${at}`));
+      if (bracket && bracket.to === null && inRow(bracket.from) && bracket.from < end)
+        layers.push(box(screen, origin, bracket.from - start, bracket.from - start + 1, `${t.ansi1?.slice(0, 7)}44`, `ed-bracket-${key}-bad`));
+      const segments = visibleSegments(text, runsAt.get(i), vA, vB, shape);
+      // The cursors on this row: a position at a wrap goes to the row it starts.
+      const carets = [];
+      for (let k = lowerBoundTo(ranges, rowFrom); k < ranges.length && ranges[k].from <= rowTo; k++) {
+        const h = ranges[k].head;
+        if (h >= rowFrom && (h < rowTo || (seg.last && h === rowTo))) carets.push({ at: h - start, primary: ranges[k].primary });
+      }
+      const folded = sub === 0 && ed.foldAt(i);
+      // The fold column: a chevron where a block starts, pointing right while it's folded.
+      const foldable = sub === 0 && (folded || this.foldInfo(i));
+      if (folded && seg.last) {
+        // … after the header's text stands for the hidden lines; a click opens them.
+        const x = PAD + screen(text.length) * charW + origin + charW * 0.5;
+        layers.push(
+          div()
+            .id(`ed-folded-${i}`)
+            .cursor_pointer()
+            .absolute()
+            .top(row * 0.15)
+            .h(row * 0.7)
+            .left(x)
+            .px(4)
+            .flex()
+            .items_center()
+            .rounded(RADIUS.small)
+            .bg(t.hover ?? selection)
+            .text_color(t.dim)
+            .child("…"),
+        );
+      }
+      const mark = hunks(i);
+      const lineTint = cursorLines.has(i) && (ranges.length > LINE_MARKS ? i === headLine : true);
       rows.push(
         h_flex()
-          .id(`ed-row-${i}`)
+          .id(`ed-row-${key}`)
           .h(row)
           .w_full()
           .flex_none()
-          .when(caret && ed.empty, (el) => el.bg(t.hover ?? t.surface))
+          .when(lineTint, (el) => el.bg(t.hover ?? t.surface))
           .child(
             div()
               .w(BAR)
@@ -1083,16 +1497,29 @@ export const editorMethods = {
           )
           .child(
             div()
-              .w(gutter - BAR)
+              .w(gutter - BAR - size * (FOLD_COL + FOLD_PAD))
               .flex_none()
-              .pr(size * 0.8)
               .text_right()
-              .text_color(caret ? t.foreground : t.dim)
-              .child(String(i + 1)),
+              .text_color(i === headLine ? t.foreground : t.dim)
+              .child(sub === 0 ? String(i + 1) : ""),
           )
           .child(
             div()
-              .id(`ed-text-${i}`)
+              .id(`ed-fold-${key}`)
+              .w(size * (FOLD_COL + FOLD_PAD))
+              .pl(size * FOLD_PAD)
+              .h_full()
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .text_color(folded ? t.foreground : t.dim)
+              .when(!foldable, (el) => el.cursor_default())
+              .when(Boolean(foldable), (el) => el.cursor_pointer().child(Icon(folded ? "chevron-right" : "chevron-down", 12))),
+          )
+          .child(
+            div()
+              .id(`ed-text-${key}`)
               .relative()
               .flex_1()
               .h_full()
@@ -1105,7 +1532,7 @@ export const editorMethods = {
                   .top(0)
                   .h_full()
                   .items_center()
-                  .left(PAD + vFirst * charW - this.edScrollX)
+                  .left(PAD + vA * charW + origin)
                   .whitespace_nowrap()
                   .children(
                     segments.map((s) =>
@@ -1120,15 +1547,15 @@ export const editorMethods = {
                     ),
                   ),
               )
-              .when(caret, (el) =>
-                el.child(
+              .children(
+                carets.map((c, k) =>
                   div()
-                    .id("ed-caret")
+                    .id(`ed-caret-${key}-${k}`)
                     .absolute()
                     .top(row * 0.12)
                     .h(row * 0.76)
                     .w(2)
-                    .left(PAD + visualCol(text, ed.head - start, TAB_SIZE) * charW - this.edScrollX - 1)
+                    .left(PAD + screen(c.at) * charW + origin - 1)
                     .bg(focused ? t.foreground : t.dim),
                 ),
               ),
@@ -1137,13 +1564,21 @@ export const editorMethods = {
     }
     const { thumb, top: thumbTop } = this.thumbGeometry();
     const notice = this.editorNotice();
-    return v_flex()
+    const view = v_flex()
       .id("ed-root")
       .flex_1()
       .min_h(0)
       .min_w(0)
       .track_focus(this.edFocus)
-      .key_context("MyazinEditor")
+      // Editable code mode has a context of its own: cmd-d, cmd-/ and the fold chords are
+      // bound only there (bindEditorKeys).
+      .key_context(this.codeMode() ? CODE_CONTEXT : "MyazinEditor")
+      .on_action(ACTIONS.next, (_e, cx) => this.editorAction("next", cx))
+      .on_action(ACTIONS.comment, (_e, cx) => this.editorAction("comment", cx))
+      .on_action(ACTIONS.fold, (_e, cx) => this.editorAction("fold", cx))
+      .on_action(ACTIONS.unfold, (_e, cx) => this.editorAction("unfold", cx))
+      .when(this.markdownEditing(), (el) =>
+        Object.keys(FORMAT_KEYS).reduce((box, name) => box.on_action(formatAction(name), (_e, cx) => this.markdownFormat(name, cx)), el))
       .on_key_down((event, cx) => this.editorKey(event, cx))
       .on_modifiers_changed((event, cx) => this.trackCmd(event.modifiers, cx))
       .when(Boolean(notice), (el) => el.child(notice))
@@ -1211,21 +1646,149 @@ export const editorMethods = {
                 .on_mouse_down("left", (event, cx) => this.thumbDown(event, cx)),
             ),
           ),
-      );
+      )
+      .when(!this.edReadOnly, (el) => el.child(this.statusBar()));
+    if (!this.markdownEditing()) return view;
+    return v_flex().id("ed-markdown").flex_1().min_h(0).min_w(0).key_context(MARKDOWN_CONTEXT).child(view);
   },
 
-  // Git's marks for the editor's gutter, by zero-based line, from the viewer's hunks. They
-  // describe the file on disk, so they're only shown while the text matches it.
-  lineMarks() {
-    const marks = {};
-    if (!this.hunks?.length || this.ed?.dirty) return marks;
-    for (const hunk of this.hunks) {
-      const color = hunk.kind === "added" ? GUTTER_COLORS.added : hunk.kind === "changed" ? GUTTER_COLORS.modified : null;
-      if (!color) continue;
-      const count = Number.isFinite(hunk.count) ? hunk.count : (this.ed?.doc.lineCount ?? 0);
-      for (let i = 0; i < count; i++) marks[hunk.line + i] = color;
+  // ---- status bar ----
+
+  // What the status bar says, worked out again only when the text or a selection moved.
+  editorStatus() {
+    const ed = this.ed;
+    let sum = 0;
+    for (const r of ed.others) sum += r.anchor * 3 + r.head;
+    const key = `${ed.version}:${ed.anchor}:${ed.head}:${ed.others.length}:${sum}:${ed.folds.length}`;
+    if (this.edStatus?.key === key && this.edStatus.ed === ed) return this.edStatus;
+    const { line, col } = ed.doc.lineCol(ed.head);
+    const column = visualCol(ed.doc.line(line), col, TAB_SIZE) + 1;
+    let chars = 0;
+    let lines = 0;
+    const ranges = ed.multi ? ed.sortedRanges() : [{ from: ed.from, to: ed.to }];
+    for (const r of ranges) {
+      if (r.to === r.from) continue;
+      chars += countChars(ed.doc.slice(r.from, r.to));
+      lines += ed.doc.lineAt(r.to) - ed.doc.lineAt(r.from) + 1;
     }
-    return marks;
+    const parts = [`Ln ${line + 1}, Col ${column}`];
+    if (ranges.length > 1) parts.push(`${ranges.length} selections${chars ? ` (${chars} selected)` : ""}`);
+    else if (chars) parts.push(lines > 1 ? `${lines} lines, ${chars} selected` : `${chars} selected`);
+    if (ed.folds.length) parts.push(ed.folds.length === 1 ? "1 folded" : `${ed.folds.length} folded`);
+    if (this.edSizeCache?.version !== ed.version || this.edSizeCache.ed !== ed) this.edSizeCache = { ed, version: ed.version, bytes: docBytes(ed.doc) };
+    const bom = ed.doc.line(0).charCodeAt(0) === 0xfeff;
+    this.edStatus = {
+      key,
+      ed,
+      where: parts.join("   "),
+      size: formatBytes(this.edSizeCache.bytes),
+      encoding: bom ? "UTF-8 with BOM" : "UTF-8",
+      indent: ed.indentUnit === "\t" ? `Tab Size: ${TAB_SIZE}` : `Spaces: ${ed.indentUnit.length}`,
+      eol: docEol(ed.doc),
+    };
+    return this.edStatus;
+  },
+
+  // A line under the text: where the cursor is and what's selected, and the file's size,
+  // encoding, indentation and line ends. Wrap turns soft wrap on and off (Alt-Z).
+  statusBar() {
+    const t = theme();
+    const s = this.editorStatus();
+    const item = (id, text, tip = null) =>
+      div()
+        .id(id)
+        .flex_none()
+        .whitespace_nowrap()
+        .when(Boolean(tip), (el) => el.tooltip(tip))
+        .child(text);
+    return h_flex()
+      .id("ed-status")
+      .flex_none()
+      .h(STATUS)
+      .px(10)
+      .gap(14)
+      .items_center()
+      .overflow_hidden()
+      .border_t(1)
+      .border_color(t.border)
+      .bg(t.chrome ?? t.background)
+      .text_size(TEXT.caption)
+      .text_color(t.dim)
+      .child(item("ed-status-where", s.where))
+      .child(div().flex_1().min_w(0))
+      .when(!this.liveOn(), (el) =>
+        el.child(
+          div()
+            .id("ed-status-wrap")
+            .flex_none()
+            .px(5)
+            .h(18)
+            .flex()
+            .items_center()
+            .rounded(RADIUS.small)
+            .cursor_pointer()
+            .text_color(this.edWrap ? t.foreground : t.dim)
+            .when(this.edWrap, (el) => el.bg(activeFill(t)))
+            .hover((el) => el.bg(this.edWrap ? activeFill(t) : t.hover))
+            .tooltip("Soft wrap (Alt-Z)")
+            .on_click((_e, cx) => this.toggleWrap(cx))
+            .child("Wrap"),
+        ),
+      )
+      .child(item("ed-status-indent", s.indent, "Indentation"))
+      .child(item("ed-status-size", s.size, "Size on disk once saved"))
+      .child(item("ed-status-encoding", s.encoding, "Encoding"))
+      .child(item("ed-status-eol", s.eol, "Line endings"));
+  },
+
+  scheduleMarks(cx) {
+    const ed = this.ed, file = this.file;
+    if (!ed?.dirty || !this.gutterOn || file?.on) { this.edMarks = null; return; }
+    const state = this.edMarks ??= { hunks: this.hunks ?? [], delay: 160 };
+    if (state.pending) return;
+    state.pending = true;
+    const active = () => this.edMarks === state && this.ed === ed && this.file === file && !this.closed;
+    cx.timer.after(state.delay, (cx) => {
+      if (!active()) return;
+      cx.spawn(async (cx) => {
+        const version = ed.version, check = this.gutterCheck;
+        const current = () => active() && ed.version === version && check === this.gutterCheck;
+        try {
+          if (!state.checked || state.check !== check) {
+            const cwd = file.path.slice(0, file.path.lastIndexOf("/")) || "/";
+            const git = args => exec("git", ["--no-optional-locks", ...args], { cwd, timeout: 10000 });
+            state.head = await headLines(file, git, state.head);
+            state.checked = true;
+            state.check = check;
+          }
+          if (!current()) return;
+          const began = Date.now();
+          const hunks = state.head ? await compareLines(state.head.lines, ed.doc.lines, async () => {
+            await cx.sleep(0);
+            if (!current()) throw Error("Superseded");
+          }) : this.hunks?.[0]?.count === Infinity ? this.hunks : [];
+          if (!current()) return;
+          state.delay = Math.min(1200, Math.max(160, (Date.now() - began) * 6));
+          state.hunks = hunks;
+          cx.notify();
+        } catch {
+          // A stale task exits here. A missing Git command must not interrupt typing.
+        } finally {
+          state.pending = false;
+          if (active() && !current()) this.scheduleMarks(cx);
+        }
+      });
+    });
+  },
+
+  lineMarks() {
+    const hunks = (this.ed?.dirty ? this.edMarks?.hunks : this.hunks) ?? [];
+    const count = this.ed?.doc.lineCount ?? 0;
+    return (index) => {
+      const kind = markAt(hunks, index, count);
+      return kind === "added" ? GUTTER_COLORS.added : kind === "changed" ? GUTTER_COLORS.modified
+        : kind === "removed" ? GUTTER_COLORS.deleted : null;
+    };
   },
 };
 
@@ -1249,8 +1812,10 @@ function lineScreen(text) {
   };
 }
 
-function visibleSegments(text, runs, vFirst, vLast) {
-  const shown = expandTabs(text, TAB_SIZE);
+// `shape` ({ screen, shown }, a frame's per line) saves the walk and the expansion for each
+// of a wrapped line's rows.
+function visibleSegments(text, runs, vFirst, vLast, shape = null) {
+  const shown = shape ? shape.shown : expandTabs(text, TAB_SIZE);
   if (vFirst >= shown.length) return [];
   const kinds = [];
   let col = 0;
@@ -1262,6 +1827,7 @@ function visibleSegments(text, runs, vFirst, vLast) {
   let screen = 0;
   const toScreen = (c) => {
     if (!tabs) return c;
+    if (shape) return shape.screen(c);
     if (c < at) {
       at = 0;
       screen = 0;
@@ -1289,6 +1855,18 @@ function visibleSegments(text, runs, vFirst, vLast) {
     else out.push({ text: piece, kind: k.kind });
   }
   return out;
+}
+
+// The first range in text order whose end is at or past `pos`.
+function lowerBoundTo(ranges, pos) {
+  let lo = 0;
+  let hi = ranges.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (ranges[mid].to < pos) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 function lowerBound(matches, pos) {

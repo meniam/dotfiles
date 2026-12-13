@@ -9,9 +9,10 @@
 // Keys (keys.json): myazin-panels.fork / .side / .brief / .subagents / .copy act on the
 // focused pane's header. Was the mod myazin-pane-dim, cloned from Herdr's pane 0.1.16.
 
+import { displayNames } from "../privacy.js";
 import { div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, layout, settings as appSettings, nextCommand, openOverlay, notify } from "herdr";
+import { checking, panes, props, run, theme, home, layout, settings as appSettings, nextCommand, openOverlay, notify } from "herdr";
 import { loadSettings, duration } from "../settings.js";
 import { DEFAULT_SETTINGS } from "../defaults.js";
 import { sessionOf, contextOf, subagentsOf, hasSubagents, subagentSource, labelsOf, originOf, formatTokens, copyConversation, askBrief } from "./agent.js";
@@ -59,6 +60,7 @@ export class Header {
     this.subs = { total: 0, running: 0 };
     this.subsAt = 0;
     this.copiedUntil = 0;
+    if (checking()) return;
     cx.spawn(async (cx) => {
       const { settings } = await loadSettings("myazin-panels", DEFAULT_SETTINGS);
       this.settings = settings.header;
@@ -78,7 +80,8 @@ export class Header {
   }
 
   me() {
-    return panes().find((p) => p.pane === props()?.pane);
+    const pane = props()?.pane;
+    return panes().find((p) => p.pane === pane);
   }
 
   // The conversation and its readings; only what a setting shows is read.
@@ -155,7 +158,7 @@ export class Header {
       .child(svg(ICON(name)).size(14));
   }
 
-  sessionChip(t, s, pane) {
+  sessionChip(t, s, pane, names) {
     const copied = Date.now() < this.copiedUntil;
     return h_flex()
       .id(`ph-session-${pane}`)
@@ -172,7 +175,7 @@ export class Header {
       .cursor_pointer()
       .font_family("JetBrains Mono")
       .text_size(10)
-      .tooltip(`Copy the session id ${s.id}`)
+      .tooltip(names.hidden ? "Copy the session id" : `Copy the session id ${s.id}`)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
@@ -181,7 +184,7 @@ export class Header {
         cx.notify();
         cx.timer.after(1600, (cx) => cx.notify());
       })
-      .child(div().min_w(0).truncate().text_color(copied ? t.done : t.muted).child(copied ? "copied" : s.name ?? s.id.slice(0, 8)));
+      .child(div().min_w(0).truncate().text_color(copied ? t.done : t.muted).child(copied ? "copied" : names.name(s.name ?? s.id.slice(0, 8))));
   }
 
   meter(t, pane) {
@@ -207,8 +210,8 @@ export class Header {
     const s = this.settings, a = this.agent;
     const p = this.me();
     if (!p) return div();
+    const names = displayNames();
     const name = ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
-    const pic = icon(p.program, 14, t.dim);
     const st = p.status;
     const pane = p.pane;
     const frame = paneFrame(layout());
@@ -231,11 +234,12 @@ export class Header {
     if (frame?.header?.reveal === "hover" && !this.hovered) return track(div().id(`pane-head-${pane}`).size_full());
 
     const session = a.enabled ? this.session : null;
-    const labels = labelsOf(p.terminal);
-    const origin = s.show_origin ? originOf(labels) : null;
     const wide = this.width >= 520, roomy = this.width >= 640;
     // The buttons: "hover" under the pointer only, "show" always, "hide" never.
     const tools = s.buttons === "show" || (s.buttons === "hover" && this.hovered);
+    const pic = icon(p.program, 14, t.dim);
+    const labels = (wide && s.show_origin) || (tools && session && a.brief) ? labelsOf(p.terminal) : {};
+    const origin = wide && s.show_origin ? originOf(labels) : null;
     const agentTools = tools && session && (a.fork || a.side_chat || (a.brief && labels["herdr.sidechat.of"]));
     // An inactive pane: its header on the darker chrome and faded.
     const dimmed = s.dim_inactive && !p.focused;
@@ -253,8 +257,8 @@ export class Header {
       .text_size(12)
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(pic))
-      .child(div().flex_none().truncate().max_w(s.name_width).font_medium().text_color(t.foreground).child(name))
-      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(s.show_folder ? folder(p.cwd) : ""))
+      .child(div().flex_none().truncate().max_w(s.name_width).font_medium().text_color(t.foreground).child(names.tab(name, p.program?.name)))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(s.show_folder ? names.name(names.hidden ? folder(p.cwd).split("/").pop() : folder(p.cwd)) : ""))
       .when(s.show_branch && wide && Boolean(p.branch), (el) =>
         el.child(
           h_flex()
@@ -268,11 +272,11 @@ export class Header {
             .bg(t.raised)
             .text_color(t.muted)
             .child(svg(ICON("branch")).size(11).flex_none())
-            .child(div().truncate().font_family("JetBrains Mono").text_size(10).child(p.branch)),
+            .child(div().truncate().font_family("JetBrains Mono").text_size(10).child(names.branch(p.branch))),
         ),
       )
-      .when(wide && Boolean(origin), (el) => el.child(div().flex_none().max_w(220).truncate().text_size(11).text_color(t.dim).child(origin)))
-      .when(Boolean(session) && a.session_chip, (el) => el.child(this.sessionChip(t, session, pane)))
+      .when(wide && Boolean(origin), (el) => el.child(div().flex_none().max_w(220).truncate().text_size(11).text_color(t.dim).child(names.name(origin))))
+      .when(Boolean(session) && a.session_chip, (el) => el.child(this.sessionChip(t, session, pane, names)))
       .when(Boolean(session) && a.context_meter && roomy && this.context != null, (el) => el.child(this.meter(t, pane)))
       .when(Boolean(session) && a.subagents && hasSubagents(session) && this.subs.total > 0, (el) =>
         el.child(

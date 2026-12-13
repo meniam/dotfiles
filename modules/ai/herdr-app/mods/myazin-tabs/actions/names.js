@@ -1,4 +1,4 @@
-// From Better Tabs 3.3.0 (munza/herdr-mods), actions/names.js: only the shared key and the setting differ.
+// From Better Tabs 3.3.0 (munza/herdr-mods), actions/names.js.
 // Auto names: a tab follows what runs in it. An agent takes its terminal's title as Herdr gives
 // it, a shell its folder, another program its name. The names this mod set are kept in
 // `shared("myazin-tabs.names")`, so a name that differs from them is the person's own and is
@@ -70,33 +70,32 @@ function onlyFolder(title, cwd, folder) {
 // What a pane would call its tab, and how strongly. An agent's title is its topic, unless it's
 // empty or only its folder, and then the agent goes by its name. A mod's pane has no program,
 // so it names nothing.
-function paneName(pane, homePath) {
-  const program = pane.program;
-  if (!program) return null;
-  const folder = folderName(pane.cwd, homePath);
-  if (program.shell) return { name: folder, rank: 1 };
-  const name = cleanName(program.name);
-  if (!program.agent) return { name, rank: 2 };
-  const title = titleText(pane.title, pane);
-  const topic = title && !onlyFolder(title, pane.cwd, folder);
-  return { name: topic ? title : name, rank: 3 };
-}
-
-// The name a tab's panes give it, every name it could have had from them, so a tab named
-// before this mod knew it can be told from one the person named, and its agents' names and
-// keys in lower case, which Herdr's agent menu names a new tab after.
-function tabWants(tabPanes, homePath) {
+function tabWants(tabPanes, homePath, identify) {
   let best = null;
-  const known = new Set();
-  const agents = new Set();
+  // Only names we are still identifying need the alternative names and agent keys.
+  const known = identify ? new Set() : null;
+  const agents = identify ? new Set() : null;
   for (const pane of tabPanes) {
-    const named = paneName(pane, homePath);
-    if (!named) continue;
-    const names = [named.name, titleText(pane.title, pane), cleanName(pane.program.name)];
-    for (const name of [...names, folderName(pane.cwd, homePath)]) if (name) known.add(name);
-    if (pane.program.agent)
-      for (const name of [cleanName(pane.program.name), cleanName(pane.program.key)]) if (name) agents.add(name.toLowerCase());
-    if (named.name && named.rank > (best?.rank ?? 0)) best = named;
+    const program = pane.program;
+    if (!program) continue;
+    const folder = folderName(pane.cwd, homePath);
+    const name = cleanName(program.name);
+    const title = identify || program.agent ? titleText(pane.title, pane) : null;
+    const rank = program.shell ? 1 : program.agent ? 3 : 2;
+    const candidate = program.shell ? folder
+      : program.agent && title && !onlyFolder(title, pane.cwd, folder) ? title : name;
+    if (identify) {
+      if (folder) known.add(folder);
+      if (name) known.add(name);
+      if (title) known.add(title);
+      if (program.agent) {
+        const key = cleanName(program.key);
+        if (name) agents.add(name.toLowerCase());
+        if (key) agents.add(key.toLowerCase());
+      }
+    }
+    if (candidate && rank > (best?.rank ?? 0)) best = { name: candidate, rank };
+    if (!identify && best?.rank === 3) break;
   }
   return { name: best?.name ?? null, known, agents };
 }
@@ -119,7 +118,6 @@ export function planNames(allSpaces, allPanes, records, now, homePath = homeFold
   const renames = [];
   const next = {};
   for (const tab of tabs) {
-    const wants = tabWants(byTab.get(tab.id) ?? [], homePath);
     const current = tab.named ? cleanName(tab.name) : null;
     let record = records[tab.id];
     if (record?.gone !== undefined) record = withoutKeys(record, ["gone"]);
@@ -136,10 +134,16 @@ export function planNames(allSpaces, allPanes, records, now, homePath = homeFold
       else record = current === null ? undefined : { manual: true };
     }
     if (!tab.named) record = undefined;
-    else if (!record) {
+    if (record?.manual && record.adopted === undefined) {
+      next[tab.id] = record;
+      continue;
+    }
+    const identify = tab.named && (!record || record.adopted !== undefined);
+    const wants = tabWants(byTab.get(tab.id) ?? [], homePath, identify);
+    if (tab.named && !record) {
       if (wants.known.size) record = wants.known.has(current) ? { auto: current } : { manual: true, adopted: current };
-    } else if (record.auto !== undefined && current !== record.auto) record = { manual: true };
-    else if (record.adopted !== undefined && current !== record.adopted) record = { manual: true };
+    } else if (record?.auto !== undefined && current !== record.auto) record = { manual: true };
+    else if (record?.adopted !== undefined && current !== record.adopted) record = { manual: true };
     // A tab first seen with an agent's name, still showing it, follows that agent once it starts.
     // A name the person typed never carries adopted, so it stays.
     if (record?.adopted !== undefined && current && wants.agents.has(current.toLowerCase())) record = { auto: current };
@@ -155,7 +159,7 @@ export function planNames(allSpaces, allPanes, records, now, homePath = homeFold
   }
   const open = new Set(tabs.map((tab) => tab.id));
   for (const [id, record] of Object.entries(records)) {
-    if (open.has(id)) continue;
+    if (!record || open.has(id)) continue;
     const gone = record.gone ?? now;
     if (now - gone < FORGET_MS) next[id] = { ...record, gone };
   }
@@ -176,7 +180,7 @@ export const nameMethods = {
     // Until the installed settings are read, naming may not be "auto".
     if (checking() || !this.settingsReady || this.settings.tabs.naming !== "auto") return;
     const saved = shared(NAMES_KEY) ?? {};
-    if (!this.namesDirty && !Object.values(saved).some((r) => r.pending !== undefined)) return;
+    if (!this.namesDirty && !Object.values(saved).some((r) => r?.pending !== undefined)) return;
     this.namesDirty = false;
     const { renames, records } = planNames(spaces(), panes(), saved, now);
     for (const { id, name } of renames) {

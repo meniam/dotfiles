@@ -71,4 +71,10 @@ else
   [ -x "$bin_dir/pi" ] || die "Pi is missing from $bin_dir after installation."
 fi
 
+# The owner's Herdr icon goes on the app when it is installed. A failure here
+# must not fail the module.
+if [ "$OS" = "mac" ]; then
+  "$MODULE_DIR/herdr-app/build/set-app-icon.sh" || warn "The Herdr app icon was not set."
+fi
+
 success "Claude Code, Codex, and Pi are installed."

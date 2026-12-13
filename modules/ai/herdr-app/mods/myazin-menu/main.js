@@ -1,9 +1,10 @@
 // Context menus (Herdr's items), from Herdr's menu 0.1.18. Opened as a popup with
-// props { tab: "pane" | "tab" | "space" | "global", target }. A space's menu also offers
+// props { tab: "pane" | "tab" | "space" | "agent" | "global", target }. A space's menu also offers
 // its color: a row of dots that writes shared "space.colors", which every list reads.
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args];
 // a command "worktree" opens the worktree dialog instead.
 
+import { displayNames } from "./privacy.js";
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 // The fill of an active, selected or highlighted item: lavender, Catppuccin's (Mocha on a
@@ -15,7 +16,22 @@ function activeFill(t) {
   return 0.299 * r + 0.587 * g + 0.114 * b > 128 ? "#7287fd33" : "#b4befe2e";
 }
 
-import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, shared, setShared, window } from "herdr";
+import { checking, run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, agents, exec, shared, setShared, window } from "herdr";
+
+// An agent's unread mark, as myazin-sidebar keeps it (views/unread.js there): shared
+// { address: { left } }; the agents list draws a marked idle agent as done.
+const UNREAD = "myazin-sidebar.unread";
+const unreadMarks = () => {
+  const m = shared(UNREAD);
+  return m && typeof m === "object" && !Array.isArray(m) ? m : {};
+};
+function toggleUnread(address) {
+  const marks = { ...unreadMarks() };
+  if (marks[address]) delete marks[address];
+  else if (agents().find((a) => a.address === address)?.status === "idle") marks[address] = { left: false };
+  else return;
+  setShared(UNREAD, marks);
+}
 
 // The space colors as stored in "space.colors", eight hues by three shades: a column keeps its
 // hue, the middle line is lighter, the last deeper. The first six of the top line are Herdr's
@@ -43,26 +59,38 @@ function place(s) {
   return panes().find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
 }
 
-// A space's checkout: "main" (a repo's own), "linked" (a worktree), or null.
+// Keep the worktree root separate from the shared Git directory.
 async function checkout(folder, on) {
+  const args = ["rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir"];
+  const result = await exec("git", args, { cwd: folder, on });
+  if (result.code !== 0) return null;
+  const paths = result.stdout.replace(/\r?\n$/, "").split(/\r?\n/);
+  if (paths.length === 2 && paths.every(Boolean))
+    return { root: paths[0], linked: paths[1] !== `${paths[0]}/.git` };
+  // A path can contain newlines. Query it separately to avoid guessing the boundary.
+  if (paths.length < 3 || paths[1] === "--path-format=absolute") return null;
   const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: folder, on });
   const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: folder, on });
   if (top.code !== 0 || common.code !== 0) return null;
-  return common.stdout.trim() === `${top.stdout.trim()}/.git` ? "main" : "linked";
+  const root = top.stdout.replace(/\r?\n$/, "");
+  return { root, linked: common.stdout.replace(/\r?\n$/, "") !== `${root}/.git` };
 }
 
 // "Open in <editor>" and "Open in Finder" for the shown space's folder, as Myazin Files'
 // folder menu has them: its found editors, app icons and file manager are shared state
 // ("myazin-files.*", actions/outside.js). Rows are ["Open in X", "open-in", { program, args,
 // icon, what }]; this computer only, so none for a space on another machine.
-function openItems() {
-  const space = spaces().find((sp) => sp.active);
+function openItems(space = spaces().find((sp) => sp.active), root = null) {
   const platform = window()?.platform;
-  const folder = space && !space.machine && place(space);
+  const folder = space && !space.machine && (root || place(space));
   if (!folder || (platform !== "macos" && platform !== "linux")) return [];
   const icons = shared("myazin-files.app-icons") ?? {};
-  const rows = (shared("myazin-files.editors") ?? [])
-    .filter((e) => !e.markdown)
+  const editors = shared("myazin-files.editors");
+  const rows = (Array.isArray(editors) ? editors : [])
+    .filter((e) => {
+      const app = platform === "macos" ? e?.bundle : e?.exe;
+      return !e?.markdown && typeof app === "string" && app.trim() && typeof e.name === "string" && e.name.trim();
+    })
     .map((e) => {
       const cmd = platform === "macos" ? { program: "open", args: ["-b", e.bundle, folder] } : { program: e.exe, args: [folder] };
       return [`Open in ${e.name}`, "open-in", { ...cmd, icon: icons[e.bundle], what: e.name }];
@@ -77,7 +105,34 @@ function openItems() {
   return rows;
 }
 
-function items(p, git) {
+const FOLDERS = "myazin-sidebar.folders";
+const back = ["Back", "page", { page: null }];
+
+function folderItems(space, current) {
+  const names = displayNames();
+  const list = shared(FOLDERS)?.[space.machine ?? ""]?.list ?? [];
+  return [
+    back,
+    ...list.map((f) => [names.name(f.name), "move-folder", { id: f.id, checked: current === f.id }]),
+    ["Out of folder", "move-folder", { id: "", checked: !current }],
+    ["New folder…", "new-folder"],
+  ];
+}
+
+function moveSpace(space, id, project) {
+  const all = shared(FOLDERS) ?? {};
+  const key = space.machine ?? "";
+  const data = all[key] ?? { list: [], of: {} };
+  if (id && !data.list.some((f) => f.id === id)) return;
+  const next = { ...data, of: { ...data.of, [space.id]: id }, recorded: { ...data.recorded } };
+  if (project) {
+    next.projects = { ...data.projects, [project]: id };
+    next.recorded[space.id] = id;
+  } else delete next.recorded[space.id];
+  setShared(FOLDERS, { ...all, [key]: next });
+}
+
+function items(p, git, page) {
   p = p ?? {};
   const tg = p.target ?? {};
   switch (p.tab) {
@@ -107,7 +162,7 @@ function items(p, git) {
                 : ["Send right-clicks to pane", "terminal.right_click", { terminal: term.address, to: "program" }],
             ]
           : []),
-        ...(parent ? [[`Send back to ${parent.name || parent.address}`, "terminal.park", { terminal: term.address }]] : []),
+        ...(parent ? [[`Send back to ${displayNames().name(parent.name || parent.address)}`, "terminal.park", { terminal: term.address }]] : []),
         ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
       ];
     }
@@ -129,13 +184,36 @@ function items(p, git) {
         ["Filter files", "myazin-tabs.open:files:search"],
         ["Hide side panel", "layout.hide", { id: "panel" }],
       ];
-    case "space":
+    // An agent's row in myazin-sidebar: its unread mark, its pin, and Close while it isn't
+    // working or waiting for you (closing ends the terminal).
+    case "agent": {
+      const a = agents().find((x) => x.address === tg.address);
+      if (!a) return [];
+      const marked = Boolean(unreadMarks()[a.address]);
+      return [
+        ...(marked || a.status === "idle"
+          ? [[marked ? "Mark as read" : "Mark as unread", "myazin-sidebar.unread", { address: a.address, marked }]]
+          : []),
+        [a.pinned ? "Unpin" : "Pin to the top", "terminal.pin", { terminal: a.address, pinned: !a.pinned }],
+        ...(a.pane && (a.status === "idle" || a.status === "done") ? [["Close", "pane.close", { pane: a.pane }]] : []),
+      ];
+    }
+    case "space": {
+      const space = spaces().find((w) => w.id === tg.id);
+      if (!space) return [];
+      if (page === "folders") return folderItems(space, tg.folder);
+      if (page === "apps") return [back, ...openItems(space, git?.root)];
+      if (page === "stacks") return [back, ...tg.stacks.map((s) => [s.label, "stack", { token: s.token }])];
       return [
         ["Rename", "space.rename", { id: tg.id }],
+        ...(!tg.tree ? [["Move to…", "page", { page: "folders" }]] : []),
+        ...(!space.machine && (git?.root || space.folder) ? [["Open in…", "page", { page: "apps" }]] : []),
+        ...(tg.stacks?.length ? [["Containers…", "page", { page: "stacks" }]] : []),
         ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
-        ...(git === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
+        ...(git?.linked ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
         ["Close", "space.close", { id: tg.id }],
       ];
+    }
     default:
       return [
         ["New space", "space.new", {}],
@@ -152,19 +230,27 @@ const PANEL_ICONS = { "files": "files", "files:changes": "git-compare", "files:c
 
 function menuIcon(command, args) {
   if (command.startsWith("myazin-tabs.open:")) return `mods/workspace-chrome/${PANEL_ICONS[command.slice(17)] ?? "files"}.svg`;
+  if (command === "page" && !args.page) return "mods/workspace-chrome/chevron-left.svg";
+  if (command === "page" && args.page === "apps") return "mods/workspace-chrome/monitor.svg";
+  if (command === "stack" || args?.page === "stacks") return "mods/workspace-chrome/server.svg";
+  if (command === "new-folder") return "mods/workspace-chrome/folder-plus.svg";
+  if (command === "move-folder" || command === "page") return "mods/workspace-chrome/folder.svg";
   if (command === "open-in") return "mods/myazin-files/icons/code.svg";
   if (command === "layout.hide") return "mods/workspace-chrome/panel-right.svg";
+  if (command === "myazin-sidebar.unread") return `mods/myazin-sidebar/icons/${args.marked ? "check" : "circle-dot"}.svg`;
+  if (command === "terminal.pin") return `mods/myazin-sidebar/icons/${args.pinned ? "pin" : "pin-off"}.svg`;
   const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
 // The key bound to a command, for the hint on the right.
-function shortcut(name, args) {
+function shortcut(bindings, name, args) {
   // `pane.split:right` binds pane.split with { direction: "right" }.
   const value = args && Object.values(args)[0];
   // The panel menu's "open:" rows show the key of the matching "focus:" binding.
   const bound = name.replace(".open:", ".focus:");
-  const k = keys().find((b) => b.section === "global" && (b.action === bound || b.action === `${bound}:${value}`));
+  const specific = `${bound}:${value}`;
+  const k = bindings.find((b) => b.section === "global" && (b.action === bound || b.action === specific));
   return k ? k.keys : "";
 }
 
@@ -173,16 +259,19 @@ const FADE = { duration: 120, easing: "ease-out" };
 export default class Menu extends View {
   init(_props, cx) {
     this.at = 0;
-    this.git = null;
     this.handle = cx.focus_handle();
     this.handle.focus();
+    if (checking()) return;
     this.fadeIn(cx);
     const p = props();
     const space = p?.tab === "space" && spaces().find((s) => s.id === p.target?.id);
-    const folder = space && place(space);
+    this.git = p?.target?.checkout ?? null;
+    const folder = space && !this.git && place(space);
     if (folder)
       cx.spawn(async (cx) => {
-        this.git = await checkout(folder, space.machine).catch(() => null);
+        const git = await checkout(folder, space.machine).catch(() => null);
+        if (!git) return;
+        this.git = git;
         cx.notify();
       });
   }
@@ -238,42 +327,66 @@ export default class Menu extends View {
       );
   }
 
-  choose(i, cx) {
-    const it = items(props(), this.git)[i];
+  // Dispatch the visible row even if a probe or shared state changes before the next render.
+  choose(it, cx) {
     if (!it) return;
+    if (it[1] === "page") {
+      this.page = it[2].page;
+      this.at = this.page ? 1 : 0;
+      cx.notify();
+      return;
+    }
+    const target = props()?.target;
     closeOverlay(props()?.overlay);
-    if (it[1] === "open-in") exec(it[2].program, it[2].args, {}).catch(() => null);
+    if (it[1] === "move-folder" || it[1] === "new-folder") {
+      const space = spaces().find((w) => w.id === target.id);
+      if (!space || target.tree) return;
+      if (it[1] === "move-folder") return moveSpace(space, it[2].id, target.project);
+      openOverlay({
+        mod: "myazin-sidebar", kind: "dialog", width: 470, height: 400,
+        props: { view: "folder-dialog", machine: space.machine ?? null, folder: `f${Date.now().toString(36)}`, fresh: true, moveSpace: space.id, project: target.project },
+      });
+    } else if (it[1] === "stack") run(`myazin-sidebar.stack:${it[2].token}`);
+    else if (it[1] === "myazin-sidebar.unread") toggleUnread(it[2].address);
+    else if (it[1] === "open-in") exec(it[2].program, it[2].args, {}).catch(() => null);
     else if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
     else run(it[1], it[2]);
   }
 
   render(cx) {
     const t = theme();
-    const list = items(props(), this.git);
+    const p = props();
+    const list = items(p, this.git, this.page);
+    const bindings = list.length ? keys() : [];
+    const fill = activeFill(t);
+    if (this.at >= list.length) this.at = 0;
     this.drawn = true;
     return v_flex()
       .id(this.fadeId ?? "menu")
       .opacity(this.shown === false ? 0 : 1)
       .transition("opacity", FADE)
       // Opened with frame: "none" (props.frame), it draws Herdr's border, corners and shadow.
-      .when(Boolean(props()?.frame), (el) => el.rounded(7).border_1().border_color(t.border).shadow_lg())
+      .when(Boolean(p?.frame), (el) => el.rounded(7).border_1().border_color(t.border).shadow_lg())
       .track_focus(this.handle)
       .w_full()
       .min_h(0)
+      .when(list.length > 14, (el) => el.h(380).overflow_y_scrollbar())
       .p(5)
       .bg(t.popover)
       .text_size(12.8)
       .on_key_down((e, cx) => {
+        if (!list.length && e.key !== "escape") return;
         if (e.key === "down") this.at = (this.at + 1) % list.length;
         else if (e.key === "up") this.at = (this.at + list.length - 1) % list.length;
-        else if (e.key === "enter") this.choose(this.at, cx);
-        else if (e.key === "escape") closeOverlay(props().overlay);
+        else if (this.page && (e.key === "left" || e.key === "escape")) this.choose(back, cx);
+        else if (e.key === "enter" || (e.key === "right" && list[this.at]?.[1] === "page")) this.choose(list[this.at], cx);
+        else if (e.key === "escape") closeOverlay(p?.overlay);
         else return;
         cx.notify();
       })
       .children(
         list.map((it, i) =>
-          v_flex()
+          v_flex().flex_none()
             // A space's colors sit above Close, between its own lines.
             .when(it[1] === "space.close", (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)).child(this.colorRow(t, it[2].id)))
             .when(i > 0 && list[i - 1][1] === "open-in" && it[1] !== "open-in", (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
@@ -289,14 +402,16 @@ export default class Menu extends View {
             .items_center()
             .justify_between()
             .text_color(t.foreground)
-            .when(i === this.at, (el) => el.bg(activeFill(t)))
-            .hover((s) => s.bg(activeFill(t)))
-            .on_click((_e, cx) => this.choose(i, cx))
+            .when(i === this.at, (el) => el.bg(fill))
+            .hover((s) => s.bg(fill))
+            .on_click((_e, cx) => this.choose(it, cx))
             .child(it[1] === "open-in" && it[2].icon
               ? image(it[2].icon).w(14).h(14).flex_none()
               : svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
-            .child(div().flex_1().child(it[0]))
-            .child(div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])))),
+            .child(div().flex_1().min_w(0).truncate().child(it[0]))
+            .when(Boolean(it[2]?.checked), (el) => el.child(svg("mods/workspace-chrome/check.svg").size(14)))
+            .when(Boolean(it[2]?.page), (el) => el.child(svg("mods/workspace-chrome/chevron-right.svg").size(12)))
+            .child(div().text_size(11).text_color(t.dim).child(shortcut(bindings, it[1], it[2])))),
         ),
       );
   }

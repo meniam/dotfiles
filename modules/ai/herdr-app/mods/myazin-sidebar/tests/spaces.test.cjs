@@ -142,6 +142,7 @@ function harness(stored = {}, options = {}) {
   };
   vm.createContext(context);
   for (const file of [
+    "privacy.js",
     "settings.js",
     "field.js",
     "motion.js",
@@ -152,6 +153,7 @@ function harness(stored = {}, options = {}) {
     "views/folders.js",
     "views/spaces-order.js",
     "views/spaces-git.js",
+    "views/containers.js",
     "views/spaces.js",
   ]) {
     const source = fs
@@ -403,6 +405,7 @@ test("package is standalone with local icons and no layout or helper dependency"
     "main.js",
     "views/spaces-order.js",
     "views/spaces-git.js",
+    "views/containers.js",
     "views/spaces.js",
     "views/agents.js",
     "views/footer.js",
@@ -946,7 +949,7 @@ test("render reuses one snapshot of spaces, panes, machines and shared state acr
     };
   }
   const tree = h.mod.render();
-  assert.deepEqual(counts, { spaces: 1, panes: 1, machines: 1, shared: 4 });
+  assert.deepEqual(counts, { spaces: 1, panes: 1, machines: 1, shared: 5 });
   assert.equal(h.mod.renderFrame, null);
   assert.ok(text(tree).includes("feat-1"));
 });
@@ -995,10 +998,11 @@ test("row_agents shows a spinner while agents work and a count of those that nee
     { space: "other", status: "working" },
   ];
   const w = { id: "s", name: "s" };
+  h.mod.settings = { ...h.mod.settings, row_agents: "attention" };
   const tail = h.mod.agentTail(w, h.colors);
   assert.match(text(tail), /\b2\b/, "two need you");
   assert.equal(tail.nodes.filter((n) => String(n.svgPath ?? "").endsWith("spinner.svg")).length, 1, "one spinner");
-  assert.equal(tail.nodes.length, 2, "no done dot by default");
+  assert.equal(tail.nodes.length, 2, "no done dot in attention mode");
   h.mod.settings = { ...h.mod.settings, row_agents: "all" };
   assert.equal(h.mod.agentTail(w, h.colors).nodes.length, 3, "all adds the done dot");
   h.mod.settings = { ...h.mod.settings, row_agents: "off" };
@@ -1106,7 +1110,9 @@ test("a space dropped on a folder goes in it; a click on the folder folds it", (
   find(h.mod.body(h.colors, false), "folder-local-f1").handlers.mouse_up_left({}, h.cx);
   assert.equal(h.values[FOLDERS][""].of.quiet, "f1");
   assert.equal(h.commands.filter((c) => c.name === "space.select").length, 0, "a drop doesn't select");
-  find(h.mod.body(h.colors, false), "folder-local-f1").handlers.mouse_up_left({}, h.cx);
+  const header = find(h.mod.body(h.colors, false), "folder-local-f1");
+  header.handlers.mouse_down_left({}, h.cx);
+  header.handlers.mouse_up_left({}, h.cx);
   assert.equal(h.values[FOLDERS][""].list[0].folded, true);
 });
 
@@ -1135,6 +1141,23 @@ test("Herdr's order groups the spaces of each folder, so the number keys follow 
   h.mod.reorder();
   const moves = h.commands.filter((c) => c.name === "space.move").map((c) => [c.args.id, c.args.index]);
   assert.deepEqual(moves, [["quiet", 1], ["idle", 2]]);
+});
+
+test("the tick files a space by where it works, as the list does, so a drag in a folder holds", () => {
+  const h = sortable();
+  // "api" was made in /api but its terminal works in a client folder: the list puts it in Clients.
+  h.live.spaces.find((s) => s.id === "api").tabs = [{ id: "api-tab" }];
+  h.live.panes = [{ tab: "api-tab", cwd: "/Users/me/code/client-api" }];
+  filed(h, [{ id: "f1", name: "Clients", rules: "~/code/client-*" }], { maps: "f1" });
+  h.mod.settings = { ...h.mod.settings, nest_worktrees: false };
+  const listed = h.mod.body(h.colors, false) && h.mod.folderAt.get("api");
+  assert.equal(listed, "f1");
+  h.mod.reorder();
+  const moves = h.commands.filter((c) => c.name === "space.move").map((c) => [c.args.id, c.args.index]);
+  // Herdr's order puts both spaces of Clients first, in their own order: api, then maps.
+  const ids = h.live.spaces.map((s) => s.id);
+  const firstTwo = ids.filter((id) => id === "api" || id === "maps");
+  assert.deepEqual(moves.slice(0, 2).map(([id]) => id), firstTwo);
 });
 
 test("a folder's + starts a space in its start folder, and the new space goes in the folder", () => {
@@ -1179,7 +1202,7 @@ test("a folded machine says how many spaces it has and how many agents work or n
   assert.match(JSON.stringify(find(tree, "machine-server")), /"text_color":\["#[0-9a-f]{6}"\]/);
 });
 
-test("the rail shows each space's avatar with a dot when an agent needs you, in a card per machine", () => {
+test("the rail shows each space's avatar with a count when an agent needs you, in a card per machine", () => {
   const h = harness();
   h.live.machines = [{ name: "server", state: "connected", layout: "ready" }];
   h.live.spaces = [
@@ -1197,6 +1220,353 @@ test("the rail shows each space's avatar with a dot when an agent needs you, in 
   const row = find(tree, "space-a");
   assert.deepEqual(row.attributes.tooltip, ["alpha"]);
   assert.match(text(row), /A/);
-  assert.ok(row.nodes.some((n) => n?.attributes?.absolute && n.attributes.bg?.[0] === "#ff0000"), "a red dot");
-  assert.ok(!find(tree, "space-b").nodes.some((n) => n?.attributes?.absolute), "no dot where nothing waits");
+  assert.equal(find(row, "agents-count-a").attributes.bg[0], "#ff0000");
+  assert.equal(find(tree, "agents-count-b"), undefined);
+});
+
+test("only the first main gets children, and orphan worktrees stay visible", () => {
+  const h = nested(harness());
+  h.live.spaces.push(
+    { id: "duplicate", folder: "/repo" },
+    { id: "orphan", folder: "/other" },
+    { id: "second", folder: "/tree" },
+  );
+  h.mod.git['[null,"/other"]'] = { repo: "other", linked: true };
+  const rows = () => Array.from(h.mod.arrange().out, (r) => [r.w.id, r.tree, r.kids]);
+  assert.deepEqual(rows(), [
+    ["main", null, 2], ["tree", "├─", undefined], ["second", "└─", undefined],
+    ["duplicate", null, 0], ["orphan", null, 0],
+  ]);
+  h.mod.settings = { ...h.mod.settings, nest_worktrees: false };
+  assert.deepEqual(rows(), h.live.spaces.map((s) => [s.id, null, 0]));
+});
+
+test("avatar colors retain custom choices, drop stale entries and break ties in palette order", () => {
+  const h = harness();
+  h.values["space.colors"] = { old: "ansi3", a: "ansi6", b: "#abcdef" };
+  const sp = ["a", "b", "c", "d", "~"].map((id) => ({ id, name: id }));
+  h.mod.updateColors(sp);
+  const colors = h.values["space.colors"];
+  assert.deepEqual({ ...colors }, { a: "ansi6", b: "#abcdef", c: "ansi3", d: "ansi4" });
+  h.mod.updateColors(sp);
+  assert.equal(h.values["space.colors"], colors);
+});
+
+test("pruning releases parsed checkout keys even before Git answers", () => {
+  const h = harness();
+  h.mod.prune(new Map([["a", '[null,"/a"]']]));
+  assert.equal(vm.runInContext("keyParts.size", h.context), 1);
+  h.mod.prune(new Map());
+  assert.equal(vm.runInContext("keyParts.size", h.context), 0);
+});
+
+test("a corrupt stale tab timestamp does not block tracking", () => {
+  const h = harness({ "spaces.changed": '{"gone":null}' });
+  h.mod.track([{ tabs: [{ id: "open", changed_at: 4 }] }], 10);
+  assert.deepEqual(JSON.parse(h.stored["spaces.changed"]), { open: { s: null, at: 4 } });
+});
+
+test("switching spaces during discovery fills in the newly selected checkout's counts", async () => {
+  const h = harness();
+  await h.flush();
+  h.live.spaces = ["a", "b"].map((id) => ({ id, name: id, tabs: [], folder: "/" + id }));
+  const counted = [];
+  h.context.exec = async (_cmd, args, { cwd }) => {
+    if (args[0] === "rev-list") {
+      counted.push(cwd);
+      return result("3 1");
+    }
+    return result(cwd + "\n" + cwd + "/.git\nrefs/heads/topic\n");
+  };
+  h.mod.checkNew(h.cx);
+  h.live.spaces[1].active = true;
+  h.mod.checkNew(h.cx);
+  await h.flush();
+  assert.deepEqual(counted, ["/b"]);
+  assert.equal(h.mod.git['[null,"/b"]'].ahead, 3);
+  assert.equal(h.mod.git['[null,"/a"]'].branch, "topic");
+  h.live.spaces[1].active = false;
+  h.live.spaces[0].active = true;
+  h.mod.checkNew(h.cx);
+  await h.flush();
+  assert.deepEqual(counted, ["/b", "/a"]);
+  assert.equal(h.mod.git['[null,"/a"]'].behind, 1);
+});
+
+test("index noise leaves the watch ready for the next worktree HEAD change", async () => {
+  const h = harness();
+  const repo = '[null,"/repo/.git"]';
+  let send;
+  h.context.watchFolder = () => new Promise((resolve) => { send = resolve; });
+  h.mod.watch(repo, h.cx);
+  send(["/repo/.git/index", "/repo/.git/objects/aa/bb"]);
+  await new Promise(setImmediate);
+  assert.equal(h.mod.watching.get(repo).due, 0);
+  send(["/repo/.git/worktrees/topic/HEAD"]);
+  await new Promise(setImmediate);
+  assert.ok(h.mod.watching.get(repo).due > 0);
+});
+
+test("folder matches follow the current directory, rule order and manual moves", () => {
+  const h = harness();
+  const space = { id: "a", folder: "/other", tabs: [{ id: "tab" }] };
+  h.live.spaces = [space];
+  h.live.panes = [{ tab: "tab", cwd: "/code/api" }];
+  const list = [{ id: "one", rules: "api" }, { id: "two", rules: "api" }];
+  filed(h, list);
+  const match = () => h.mod.withFrame(() => h.mod.folderIndex([{ w: space }]).get("a"));
+  assert.equal(match(), "one");
+  assert.equal(match(), "one");
+  list.reverse();
+  assert.equal(match(), "two");
+  h.live.panes[0].cwd = "/code/app";
+  assert.equal(match(), null);
+  list[0].rules = "app";
+  assert.equal(match(), "two");
+  filed(h, list, { a: "one" });
+  assert.equal(match(), "one");
+  space.machine = "remote";
+  assert.equal(match(), null);
+});
+
+test("a pending move waits for its machine before rebuilding the order", () => {
+  const h = nested(harness());
+  h.live.machines = [{ name: null, layout: "unavailable" }];
+  let now = 1000;
+  vm.runInContext("Date", h.context).now = () => now;
+  let passes = 0;
+  const reorder = h.mod.reorder.bind(h.mod);
+  h.mod.reorder = () => { passes++; reorder(); };
+  h.mod.checkNew(h.cx);
+  now += 2000;
+  h.mod.checkNew(h.cx);
+  assert.equal(passes, 1);
+  h.live.machines[0].layout = "ready";
+  h.mod.checkNew(h.cx);
+  assert.equal(passes, 2);
+  assert.equal(h.commands.filter((c) => c.name === "space.move").length, 2);
+});
+
+test("privacy masks names, branches and tooltips while preserving the login command", () => {
+  const h = harness();
+  h.values["myazin.hide-names"] = true;
+  const w = { id: "s", name: "SecretClient", folder: "/project", tabs: [] };
+  h.live.spaces = [w];
+  h.mod.shown.add(w.id);
+  h.mod.git['[null,"/project"]'] = { name: "SecretRepo", branch: "feat/SecretBranch" };
+  filed(h, [{ id: "f", name: "SecretFolder" }], { s: "f" });
+  const tree = h.mod.render();
+  assert.doesNotMatch(JSON.stringify(tree), /Secret/);
+  assert.match(text(tree), /feat\//);
+  assert.match(text(tree), new RegExp(h.context.displayNames().name(w.name)));
+  h.mod.machines = [{ name: "SecretMachine", state: "needs_login" }];
+  const login = h.mod.loginRow("SecretMachine", h.colors);
+  assert.doesNotMatch(text(login), /Secret/);
+  let copied;
+  find(login, "machine-login-copy-SecretMachine").handlers.click({}, {
+    ...h.cx, write_to_clipboard(value) { copied = value; },
+  });
+  assert.equal(copied, "hc machine login SecretMachine");
+  h.values["myazin.hide-names"] = false;
+  assert.match(text(h.mod.render()), /SecretClient/);
+});
+
+test("all private views use the same aliases and preserve program names and common branches", () => {
+  const h = harness();
+  h.values["myazin.hide-names"] = true;
+  const names = h.context.displayNames();
+  assert.equal(names.tab("7"), "7");
+  assert.equal(names.tab("Claude Code", "Claude Code"), "Claude Code");
+  assert.equal(names.branch("main"), "main");
+  assert.equal(names.name("~"), "~");
+  assert.equal(names.name("Acme"), names.tab("Acme"));
+  const source = fs.readFileSync(path.join(runtime, "privacy.js"), "utf8");
+  for (const mod of ["alerts", "tabs", "panels", "menu", "palette", "sentry"])
+    assert.equal(fs.readFileSync(path.join(runtime, "..", "myazin-" + mod, "privacy.js"), "utf8"), source);
+});
+
+test("dragging folder headers reorders a flat list, preserving membership and fold state", () => {
+  const h = sortable();
+  filed(h, [{ id: "a", name: "One", folded: true }, { id: "b", name: "Two" }], { api: "a" });
+  const header = (id) => find(h.mod.body(h.colors, false), "folder-local-" + id);
+  find(header("a"), "folder-handle-local-a").handlers.mouse_down_left({}, h.cx);
+  header("b").handlers.mouse_move({}, h.cx);
+  header("b").handlers.mouse_up_left({}, h.cx);
+  const local = h.values[FOLDERS][""];
+  assert.equal(local.list.map((x) => x.id).join(), "b,a");
+  assert.equal(local.of.api, "a");
+  assert.equal(local.list[1].folded, true);
+  h.values[FOLDERS].remote = { list: [{ id: "c", folded: false }], of: {} };
+  h.context.foldAll(true);
+  assert.ok(Object.values(h.values[FOLDERS]).every((d) => d.list.every((f) => f.folded)));
+  h.context.foldAll(false);
+  assert.ok(Object.values(h.values[FOLDERS]).every((d) => d.list.every((f) => !f.folded)));
+});
+
+test("project placement survives new space IDs and worktrees, with explicit removal before rules", () => {
+  const h = harness();
+  const repo = '[null,"/project/.git"]';
+  filed(h, [{ id: "a", name: "Work" }, { id: "b", name: "Other", rules: "tree" }], { old: "a" });
+  h.live.spaces = [{ id: "old", folder: "/project", tabs: [] }];
+  h.mod.git['[null,"/project"]'] = { repo };
+  h.mod.checkNew(h.cx);
+  h.live.spaces = [{ id: "new", folder: "/tree", tabs: [] }];
+  h.mod.git['[null,"/tree"]'] = { repo, linked: true };
+  h.mod.checkNew(h.cx);
+  const folder = () => h.mod.withFrame(() => h.mod.folderIndex(h.mod.arrange().out).get(h.live.spaces[0].id));
+  assert.equal(folder(), "a");
+  const put = vm.runInContext("putInFolder", h.context);
+  put(null, "new", "", h.mod.projectOf("new"));
+  h.live.spaces[0].id = "again";
+  assert.equal(folder(), null);
+  put(null, "again", "a", repo);
+  h.context.changeFolders(null, (data) => h.context.withoutFolder(data, "a"));
+  assert.equal(folder(), "b");
+  assert.equal(h.values[FOLDERS][""].projects[repo], undefined);
+});
+
+test("directory assignments stay on their machine and do not follow a later cd", () => {
+  const h = harness();
+  filed(h, [{ id: "a", name: "Work" }], { old: "a" });
+  const space = { id: "old", folder: "/plain", tabs: [] };
+  h.live.spaces = [space];
+  for (const dir of ["/plain", "/other"]) {
+    space.folder = dir;
+    h.mod.git[JSON.stringify([null, dir])] = null;
+    h.mod.checkNew(h.cx);
+  }
+  assert.deepEqual({ ...h.values[FOLDERS][""].projects }, { "dir:/plain": "a" });
+  assert.equal(h.context.folderFor("new", "/plain", h.context.foldersOf(null), "dir:/plain"), "a");
+  assert.equal(h.context.folderFor("new", "/plain", h.context.foldersOf("remote"), "dir:/plain"), null);
+});
+
+test("avatar counts include idle agents and follow blocked, done, working, idle priority", () => {
+  const h = harness();
+  const w = { id: "s", name: "space" };
+  h.live.agents = ["blocked", "done", "working", "idle"].map((status) => ({ status, space: "s" }));
+  Object.assign(h.colors, { blocked: "red", done: "green", working: "blue", background: "#12345600" });
+  for (const color of ["red", "green", "blue", "#60718a"]) {
+    const badge = find(h.mod.spacePicture(w, false, h.colors), "agents-count-s");
+    assert.equal(badge.attributes.bg[0], color);
+    assert.equal(badge.attributes.text_color[0], h.live.agents.length === 1 ? "#ffffff" : "#123456");
+    assert.equal(text(badge), String(h.live.agents.length));
+    h.live.agents.shift();
+  }
+  assert.equal(find(h.mod.spacePicture(w, false, h.colors), "agents-count-s"), undefined);
+});
+
+test("one Docker query covers local roots, skips remote paths and never starts a stack during discovery", async () => {
+  const h = harness();
+  await h.flush();
+  h.context.readdir = async () => ["compose.yaml"];
+  const rows = [
+    ["/one", "one", "/one/compose.yaml", "running", "Up (healthy)"],
+    ["/one", "one", "/one/compose.yaml", "exited", "Exited (0)"],
+    ["/two", "two", "/two/compose.yaml", "running", "Up (unhealthy)"],
+  ];
+  h.context.exec = async (bin, args, opts) => {
+    h.calls.push({ bin, args, opts });
+    return result(rows.map((row) => JSON.stringify(row)).join("\n"));
+  };
+  const controls = vm.runInContext("new ContainerControls()", h.context);
+  for (const id of ["one", "two", "three", "remote"]) {
+    const key = JSON.stringify([id === "remote" ? "server" : null, "/" + id]);
+    h.mod.git[key] = null;
+    h.mod.at.set(id, key);
+  }
+  controls.update(h.mod, h.cx, true);
+  await h.flush();
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].args[4], "ps");
+  assert.equal(controls.stacks("one")[0].state, "running");
+  assert.equal(controls.stacks("two")[0].state, "partial");
+  assert.equal(controls.stacks("three")[0].state, "new");
+  assert.equal(controls.stacks("remote").length, 0);
+  const stop = controls.menu("one")[0];
+  assert.match(stop.label, /Stop/);
+  controls.choose(stop.token, h.cx);
+  controls.choose(stop.token, h.cx);
+  await h.flush();
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls[1].opts.cwd, "/one");
+  assert.equal(h.calls[1].args.slice(3).join(" "), "docker compose -p one stop");
+});
+
+test("stack actions never remove volumes and DDEV links use reported web endpoints only", () => {
+  const { stackCommand, ddevStatus } = harness().context;
+  const command = (kind, state, action) => stackCommand({ kind, state }, action).flat().join(" ");
+  assert.equal(command("compose", "new", "start"), "docker compose up -d");
+  assert.equal(command("compose", "stopped", "start"), "docker compose start");
+  assert.equal(command("ddev", "running", "stop"), "ddev stop");
+  assert.equal(command("ddev", "stopped", "start"), "ddev start");
+  const raw = { status: "running", primary_url: "https://demo.test", mailpit_https_url: "https://demo.test:8026",
+    services: { adminer: { status: "running", https_url: "https://demo.test:9010" } } };
+  const links = () => Object.fromEntries(ddevStatus(JSON.stringify({ raw })).links);
+  assert.equal(links()["Open Mailpit"], raw.mailpit_https_url);
+  assert.equal(links()["Open Adminer"], raw.services.adminer.https_url);
+  raw.services.adminer.https_url = "file:///local";
+  assert.equal(links()["Open Adminer"], undefined);
+});
+
+test("a folder stays grabbed across hover changes and can land on another folder's space", () => {
+  const h = sortable();
+  filed(h, [{ id: "a", name: "One" }, { id: "b", name: "Two" }], { api: "a", maps: "b" });
+  const list = () => h.mod.body(h.colors, false);
+  const a = find(list(), "folder-local-a");
+  find(a, "folder-handle-local-a").handlers.mouse_down_left({ position: { x: 45, y: 30 } }, h.cx);
+  a.handlers.hover(false, h.cx);
+  list().handlers.hover(false, h.cx);
+  const move = { position: { x: 110, y: 128 }, pressed_button: "left" };
+  find(list(), "space-maps").handlers.mouse_move(move, h.cx);
+  assert.ok(h.mod.folderDrag, "GPUI hover may end while the mouse is held");
+  assert.ok(find(list(), "folder-insertion").attributes.bottom);
+  find(list(), "space-maps").handlers.mouse_up_left(move, h.cx);
+  assert.equal(h.values[FOLDERS][""].list.map((f) => f.id).join(), "b,a");
+  assert.deepEqual(h.values[FOLDERS][""].of, { api: "a", maps: "b" });
+  assert.equal(h.mod.folderDrag, null);
+  assert.ok(!h.commands.some((c) => c.name === "space.select"));
+});
+
+test("a window release recovers a consumed drop but cancels outside the target or the list", () => {
+  const h = sortable();
+  filed(h, [{ id: "a", name: "One" }, { id: "b", name: "Two" }]);
+  const list = () => h.mod.body(h.colors, false);
+  const order = () => h.values[FOLDERS][""].list.map((f) => f.id).join();
+  const drop = (x, y) => {
+    find(list(), "folder-handle-local-b").handlers.mouse_down_left({ position: { x: 12, y: 120 } }, h.cx);
+    const move = { position: { x: 12, y: 47 }, pressed_button: "left", bounds: { x: 0, y: 20, width: 220, height: 30 } };
+    list().handlers.window_mouse_move(move, h.cx);
+    find(list(), "folder-local-a").handlers.mouse_move(move, h.cx);
+    assert.ok(find(list(), "folder-insertion").attributes.top);
+    list().handlers.window_mouse_up({ position: { x, y }, bounds: { x: 0, y: 40, width: 220, height: 320 } }, h.cx);
+    h.later.pop().fn(h.cx);
+    assert.equal(h.mod.folderDrag, null);
+  };
+  drop(12, 31);
+  drop(315, 47);
+  drop(12, 112);
+  assert.equal(order(), "a,b");
+  drop(12, 47);
+  assert.equal(order(), "b,a");
+});
+
+test("only the folder icon starts a drag or shows a grip", () => {
+  const h = sortable();
+  filed(h, [{ id: "a", name: "One" }, { id: "b", name: "Two" }]);
+  const list = () => h.mod.body(h.colors, false);
+  const a = find(list(), "folder-local-a");
+  a.handlers.hover(true, h.cx);
+  const icon = () => find(list(), "folder-handle-local-a");
+  assert.match(icon().nodes[0].svgPath, /folder\.svg$/);
+  a.handlers.mouse_down_left({}, h.cx);
+  assert.equal(h.mod.folderDrag, null);
+  const b = find(list(), "folder-local-b");
+  b.handlers.mouse_move({}, h.cx);
+  b.handlers.mouse_up_left({}, h.cx);
+  assert.equal(h.values[FOLDERS][""].list.map((f) => f.id).join(), "a,b");
+  assert.ok(h.values[FOLDERS][""].list.every((f) => !f.folded));
+  icon().handlers.hover(true, h.cx);
+  assert.match(icon().nodes[0].svgPath, /grip-vertical\.svg$/);
+  icon().handlers.mouse_down_left({}, h.cx);
+  assert.equal(h.mod.folderDrag.id, "a");
 });

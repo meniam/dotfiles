@@ -14,7 +14,8 @@ export class Lists {
     this.spaces = new Spaces();
     this.spaces.init(props, cx);
     this.agents = new Agents();
-    this.agents.init(props, cx);
+    this.agents.init(props, cx, { embedded: true });
+    this.spaces.onCommand = (command) => this.agents.command(command);
     const saved = localStorage.getItem("lists.tab");
     this.tab = TABS.includes(saved) ? saved : "spaces";
   }
@@ -100,7 +101,7 @@ export class Lists {
     // One row lit: a space whose focused agent or tab shows beneath it leaves it to that row.
     this.spaces.quiet = (w) =>
       focusedSpaces.has(w.id) || w.tabs.some((tab) => tab.id === shownTab && !hasAgentTab.has(tab.id));
-    const frame = this.spaces.createFrame({ sp: view.sp, ps: view.allPanes, agents: view.agents });
+    const frame = this.spaces.createFrame({ names: this.agents.names, sp: view.sp, ps: view.allPanes, agents: view.agents });
     const body = this.spaces.body(t, false, frame);
     setAgentOrder(order);
     return root.child(body);

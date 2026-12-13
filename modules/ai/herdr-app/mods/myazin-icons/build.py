@@ -60,10 +60,17 @@ def latest_theme():
 
 def read_jsonc(path):
     """VS Code settings: comments and trailing commas allowed."""
-    text = open(path, encoding="utf-8").read()
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    comma = None
     out, i, quoted = [], 0, False
     while i < len(text):
         c = text[i]
+        # Only a structural comma followed by whitespace or comments can trail.
+        if comma is not None and not c.isspace() and not text.startswith(("//", "/*"), i):
+            if c in "}]":
+                out[comma] = " "
+            comma = None
         if quoted:
             out.append(c)
             if c == "\\":
@@ -82,9 +89,11 @@ def read_jsonc(path):
             i = text.index("*/", i) + 2
             continue
         else:
+            if c == ",":
+                comma = len(out)
             out.append(c)
         i += 1
-    return json.loads(re.sub(r",(\s*[}\]])", r"\1", "".join(out)))
+    return json.loads("".join(out))
 
 
 def read_settings(path):
@@ -127,13 +136,22 @@ def languages(associations):
     packages += glob.glob(os.path.join(USER_EXTENSIONS, "*/package.json"))
     for path in packages:
         try:
-            contributes = json.load(open(path, encoding="utf-8")).get("contributes") or {}
+            with open(path, encoding="utf-8") as f:
+                package = json.load(f)
+            contributes = package.get("contributes") if isinstance(package, dict) else None
         except (OSError, ValueError):
             continue
-        for lang in contributes.get("languages") or []:
+        entries = contributes.get("languages") if isinstance(contributes, dict) else None
+        if not isinstance(entries, list):
+            continue
+        for lang in entries:
+            if not isinstance(lang, dict) or not isinstance(lang.get("id"), str):
+                continue
             exts, names = out.setdefault(lang["id"], (set(), set()))
-            exts.update(e.lower()[1:] for e in lang.get("extensions", []) if e.startswith("."))
-            names.update(n.lower() for n in lang.get("filenames", []))
+            if isinstance(lang.get("extensions"), list):
+                exts.update(e[1:].lower() for e in lang["extensions"] if isinstance(e, str) and e.startswith("."))
+            if isinstance(lang.get("filenames"), list):
+                names.update(n.lower() for n in lang["filenames"] if isinstance(n, str))
     # files.associations: only the plain forms, `*.ext` and a bare name.
     for pattern, lang in associations.items():
         exts, names = out.setdefault(lang, (set(), set()))
@@ -145,7 +163,8 @@ def languages(associations):
 
 
 def build(theme, settings):
-    data = json.load(open(os.path.join(theme, "dist/material-icons.json"), encoding="utf-8"))
+    with open(os.path.join(theme, "dist/material-icons.json"), encoding="utf-8") as f:
+        data = json.load(f)
     defs = data["iconDefinitions"]
     file_of = {k: HASH.sub("", os.path.basename(v["iconPath"]))[: -len(".svg")] for k, v in defs.items()}
     pick = lambda section: {k.lower(): file_of[v] for k, v in (section or {}).items()}
@@ -221,12 +240,17 @@ def main():
         fresh = os.path.join(stage, "icons")
         old = os.path.join(stage, "old")
         os.mkdir(fresh)
+        theme_root = os.path.realpath(theme)
         for name, path in sources.items():
+            path = os.path.realpath(path)
+            if (os.path.commonpath((theme_root, path)) != theme_root
+                    or not path.endswith(".svg") or not os.path.isfile(path)):
+                sys.exit(f"Expected an SVG file inside the theme: {path}")
             shutil.copyfile(path, os.path.join(fresh, name + ".svg"))
         temp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=HERE, delete=False)
         try:
             with temp as f:
-                json.dump(table, f, ensure_ascii=False, separators=(",", ":"))
+                f.write(json.dumps(table, ensure_ascii=False, separators=(",", ":")))
             if os.path.isdir(icons):
                 os.rename(icons, old)
             try:

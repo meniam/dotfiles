@@ -1,0 +1,28 @@
+{
+  "$schema": "./mod.schema.json",
+  "version": "1.0.0",
+  "place": "none",
+  "title": "Myazin's Usage",
+  "overlay": {
+    "kind": "dialog",
+    "width": 980,
+    "height": 0.86
+  },
+  "palette": [
+    {
+      "title": "Agent usage",
+      "command": "mod.open",
+      "args": {
+        "name": "myazin-usage"
+      },
+      "group": "Usage",
+      "words": "tokens cost limits quota claude codex pi qwen deepseek zai glm balance"
+    },
+    {
+      "title": "Refresh agent usage",
+      "command": "myazin-usage.refresh",
+      "group": "Usage",
+      "words": "tokens limits quota"
+    }
+  ]
+}

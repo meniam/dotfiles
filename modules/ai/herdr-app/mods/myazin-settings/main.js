@@ -7,7 +7,7 @@
 import { activeFill, fieldBorder, fieldLine } from "./field.js";
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, Input, EditorState, Editor, Select, Popup } from "gpui-base";
-import { appHome, exec, home, playSound, readTextFile, writeTextFile, theme, props, closeOverlay, run, window, layout, shared, setShared } from "herdr";
+import { checking, appHome, exec, home, playSound, readTextFile, writeTextFile, theme, props, closeOverlay, run, window, layout, shared, setShared } from "herdr";
 import {
   fieldsOf,
   getPath,
@@ -16,7 +16,7 @@ import {
   showValue,
   boxValue,
   isChanged,
-  editManifest,
+  editSettings,
   equal,
   modTitle,
   modUse,
@@ -95,7 +95,8 @@ export default class MyazinSettings extends View {
     this.keyDropdown = null; // { id, step(by, cx) }: the closed dropdown the arrows drive
     this.menuIndex = 0;
     this.sounds = []; // names in the Sounds folders, for "sound" settings, read once
-    this.soundFiles = {}; // x-sounds folder → [{ path, name }], read once after the first load
+    this.soundFiles = Object.create(null); // x-sounds folder → [{ path, name }], read once after the first load
+    if (checking()) return;
     if (window()?.platform === "macos")
       cx.spawn(async (cx) => {
         const r = await exec("sh", ["-c", SOUND_LIST, "sh", home()]).catch(() => null);
@@ -120,6 +121,7 @@ export default class MyazinSettings extends View {
     const { program, args } = pickListMods(`${appHome()}/mods`, window()?.platform);
     const listing = await exec(program, args);
     const names = listing.stdout.split("\n").map((n) => n.replace(/\/$/, "")).filter(Boolean);
+    const previous = new Map(this.mods.map((mod) => [mod.name, mod]));
     const mods = [];
     const entries = [];
     for (const name of names) {
@@ -127,6 +129,16 @@ export default class MyazinSettings extends View {
       const raw = await readTextFile(path);
       if (raw === null) {
         entries.push({ name, manifest: null, missing: true });
+        continue;
+      }
+      let schemaRaw = null;
+      try {
+        schemaRaw = await readTextFile(`${appHome()}/mods/${name}/mod.schema.json`);
+      } catch {}
+      const old = previous.get(name);
+      if (old && old.raw === raw && old.schemaRaw === schemaRaw) {
+        entries.push({ name, manifest: old.manifest });
+        if (!old.manifest || old.fields.length) mods.push(old);
         continue;
       }
       let manifest = null;
@@ -139,19 +151,19 @@ export default class MyazinSettings extends View {
       entries.push({ name, manifest });
       let schema = null;
       try {
-        schema = JSON.parse((await readTextFile(`${appHome()}/mods/${name}/mod.schema.json`)) ?? "null");
+        schema = JSON.parse(schemaRaw ?? "null");
       } catch {}
       const fields = fieldsOf(schema, manifest?.settings);
       if (manifest && !fields.length) continue;
       if (!manifest && !schema?.properties?.settings && !/"settings"/.test(raw)) continue;
-      mods.push({ name, path, raw, manifest, schema, fields, error });
+      mods.push({ name, path, raw, manifest, schemaRaw, schema, fields, error });
     }
     mods.sort((a, b) => this.titleOf(a).localeCompare(this.titleOf(b)));
     const installed = installedRows(entries, shippedMods(await this.readJson(`${appHome()}/installed.json`)));
     const keys = await this.readJson(`${appHome()}/keys.json`);
     const shown = layout();
-    const shape = (list, rows, k, l) => JSON.stringify([list.map((m) => [m.name, m.raw]), rows, k, l]);
-    const before = shape(this.mods, this.installed, this.keys, this.layout);
+    const changed = mods.length !== this.mods.length || mods.some((mod, i) => mod !== this.mods[i])
+      || !equal(installed, this.installed) || !equal(keys, this.keys) || !equal(shown, this.layout);
     this.mods = mods;
     this.installed = installed;
     this.keys = keys;
@@ -159,7 +171,7 @@ export default class MyazinSettings extends View {
     this.loaded = true;
     if (this.section !== INSTALLED && !mods.some((m) => m.name === this.section)) this.section = mods[0]?.name ?? INSTALLED;
     this.makeInputs();
-    return before !== shape(mods, installed, keys, shown);
+    return changed;
   }
 
   // A JSON file, or null when it's missing or unreadable.
@@ -184,8 +196,8 @@ export default class MyazinSettings extends View {
         const mod = this.mods.find((m) => m.name === name);
         if (!mod || mod.error) break;
         try {
-          let text = mod.raw;
-          for (const [key, value] of edits) text = editManifest(text, mod.fields.find((f) => f.key === key) ?? { key }, value);
+          const updates = edits.map(([key, value]) => [mod.fields.find((f) => f.key === key) ?? { key }, value]);
+          const text = editSettings(mod.raw, updates);
           await writeTextFile(mod.path, text, mod.raw);
           mod.raw = text;
           mod.manifest = JSON.parse(text);
@@ -355,12 +367,13 @@ export default class MyazinSettings extends View {
         this.keyDropdown = { id };
         setOpen(!open, cx);
       })
-      .child(div().flex_1().truncate().child(choices[now] ?? String(now ?? "")))
+      .child(div().flex_1().truncate().child(Object.prototype.hasOwnProperty.call(choices, now) ? choices[now] : String(now ?? "")))
       .child(svg(I("chevron-down")).size(12).text_color(t.dim));
     // A scroll area scrolls only at a set height, so the list gets one: all its rows (30 px and
     // a 1 px gap each) up to MENU_MAX_HEIGHT. The frame around it carries the padding and the keys.
+    if (open && this.menuIndex >= entries.length) this.menuIndex = 0;
     const listHeight = Math.min(MENU_MAX_HEIGHT, entries.length * 31 - 1);
-    const menu = v_flex()
+    const menu = open && v_flex()
       .id(`${id}-menu`)
       .w(width)
       .p(5)
@@ -430,7 +443,7 @@ export default class MyazinSettings extends View {
   // name the pack holds ("Tink", from before the pack) stands in for that file's row.
   soundChoices(field, now) {
     const key = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-    const choices = { "": "No sound", herdr: "Herdr" };
+    const choices = { __proto__: null, "": "No sound", herdr: "Herdr" };
     const files = this.soundFiles[field.sounds] ?? [];
     const mine = typeof now === "string" && !now.includes("/") ? key(now) : null;
     for (const f of files) {

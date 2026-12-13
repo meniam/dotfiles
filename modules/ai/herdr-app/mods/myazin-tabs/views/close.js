@@ -2,6 +2,7 @@
 // or the one whose × was pressed.
 // Enter or Close closes it, Esc or Cancel keeps it. With close.confirm off it closes at once.
 
+import { displayNames } from "../privacy.js";
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, theme, focused, spaces } from "herdr";
@@ -52,7 +53,7 @@ export class CloseTab {
       .bg(t.popover)
       .text_size(13)
       .child(h_flex().items_center().child(div().flex_1().text_size(13).font_semibold().text_color(t.foreground).child("Close tab?")).child(div().text_size(11).text_color(t.dim).child("Esc")))
-      .child(div().flex_1().min_h(0).truncate().text_color(t.muted).child(this.name ? `«${this.name}» and its terminals will end.` : "Its terminals will end."))
+      .child(div().flex_1().min_h(0).truncate().text_color(t.muted).child(this.name ? `«${displayNames().tab(this.name)}» and its terminals will end.` : "Its terminals will end."))
       .child(
         h_flex()
           .justify_end()

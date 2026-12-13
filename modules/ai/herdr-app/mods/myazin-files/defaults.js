@@ -6,5 +6,6 @@ export const DEFAULT_SETTINGS = {
   fileManager: { name: "", command: /** @type {string[]} */ ([]) },
   gutter: true,
   markdown: "preview",
+  markdownImageHosts: /** @type {string[]} */ ([]),
   links: { enabled: true, roots: ["~/.config/herdr-app/mods"] },
 };

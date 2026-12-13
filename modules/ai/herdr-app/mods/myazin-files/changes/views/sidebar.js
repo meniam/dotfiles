@@ -5,6 +5,7 @@ import { v_flex, h_flex, Scrollbar, TextView, v_virtual_list } from "gpui-base";
 import { theme, shared, setShared, settings } from "herdr";
 import { fileTree, unwrapBody, formatDate } from "../git/model.js";
 import { syncAction } from "../git/reads.js";
+import { pathMatches } from "../git/search.js";
 import { layoutLanes } from "../git/lanes.js";
 import { recap } from "../git/github.js";
 import { exec } from "herdr";
@@ -101,6 +102,7 @@ export const sidebarMethods = {
   // ── Preferences ───────────────────────────────────────────────────────────
 
   setTab(tab, cx) {
+    this.tool = null;
     if (tab !== this.tab) arm("panel-body", cx);
     this.tab = tab;
     localStorage.setItem("tab", tab);
@@ -134,6 +136,23 @@ export const sidebarMethods = {
     cx.notify();
   },
 
+  diffLayoutSwitch() {
+    const t = theme();
+    return h_flex().flex_none().items_center().gap(2).children(
+      LAYOUTS.map(({ id, icon, label }) => {
+        const selected = this.diffLayout === id;
+        return IconButton({
+          id: "diff-layout-" + id,
+          icon,
+          label,
+          small: true,
+          disabled: selected,
+          onClick: (cx) => this.setDiffLayout(id, cx),
+        }).when(selected, (el) => el.bg(activeFill(t)).text_color(t.foreground));
+      }),
+    );
+  },
+
   setDiffLayout(style, cx) {
     this.diffLayout = style;
     localStorage.setItem("diff-layout", style);
@@ -165,6 +184,7 @@ export const sidebarMethods = {
           }),
       )
       .child(this.renderHeader())
+      .when(!this.tool && Boolean(this.searchSlide()), (el) => el.child(this.searchSlide()))
       .child(
         // The tab's content fades in on a switch (views/motion.js); the header stays.
         appear(
@@ -173,12 +193,14 @@ export const sidebarMethods = {
             .flex_1()
             .min_h(0)
             .child(
-              this.shownTab() === "prs"
+              this.tool ? this.renderTool() : this.shownTab() === "prs"
                 ? this.renderPRs()
                 : this.shownTab() === "commit"
                   ? this.selectedCommit
                     ? this.renderCommit()
-                    : this.renderHistory()
+                    : this.searchText("commit")
+                      ? this.renderFound()
+                      : this.renderHistory()
                   : this.renderChanges(),
             ),
           "panel-body",
@@ -280,6 +302,7 @@ export const sidebarMethods = {
     return PanelHeader()
       .child(this.renderTabStrip(this.shownTab(), true))
       .when(Boolean(this.renderSync()), (el) => el.child(this.renderSync()))
+      .when(!this.tool && Boolean(this.searchButton()), (el) => el.child(this.searchButton()))
       .child(this.renderMore());
   },
 
@@ -326,8 +349,9 @@ export const sidebarMethods = {
   },
 
   refreshAll(cx) {
+    this.loadedStamp = null;
     this.refresh(cx);
-    if (this.tab === "commit") this.loadCommits(cx);
+    if (this.tab === "commit" && this.searchText("commit")) this.runCommitSearch(cx);
     if (this.tab === "prs") this.loadPRs(cx);
     if (this.refreshSpinning) return;
     this.refreshSpinning = true;
@@ -368,6 +392,14 @@ export const sidebarMethods = {
       },
       trigger: IconButton({ id: "more-trigger", icon: "more", label: "Options" }),
       children: [
+        ...[
+          ["refs", "list", "Refs and branch review…"],
+          ["ci", "flame", "GitHub Actions…"],
+          ["write", "bot", "Draft commit message…"],
+        ].map(([id, icon, label]) => MenuOption({
+          id: "git-" + id, icon, label, onClick: (cx) => this.command(id, cx),
+        })),
+        MenuDivider(),
         ...VIEWS.map((v) =>
           option("view", v, this.view === v.id, (id, cx) => this.setView(id, cx)),
         ),
@@ -510,11 +542,19 @@ export const sidebarMethods = {
       return items;
     }
     if (this.root && !this.loading) this.readContext = this.context;
-    const conflicts = this.files.filter((f) => f.conflict);
-    const unstaged = this.files.filter((f) => f.unstaged && !f.conflict);
-    const staged = this.files.filter((f) => f.staged);
-    const committed = this.committed?.total ? this.committed : null;
-    if (!conflicts.length && !unstaged.length && !staged.length && !committed)
+    // The search row's words (views/search.js) keep the files whose path holds them all.
+    const words = this.changeWords?.() ?? [];
+    const filtered = words.length > 0;
+    const keep = (files) => (filtered ? files.filter((f) => pathMatches(f.path, words)) : files);
+    const conflicts = keep(this.files.filter((f) => f.conflict));
+    const unstaged = keep(this.files.filter((f) => f.unstaged && !f.conflict));
+    const staged = keep(this.files.filter((f) => f.staged));
+    const committedFiles = this.committed?.total ? keep(this.committed.files) : [];
+    const committed = this.committed?.total && (!filtered || committedFiles.length) ? this.committed : null;
+    if (filtered && !conflicts.length && !unstaged.length && !staged.length && !committed) {
+      if (this.files.length || this.committed?.total) message("No changed files match.");
+      else items.push({ key: "empty", kind: "empty" });
+    } else if (!conflicts.length && !unstaged.length && !staged.length && !committed)
       // Loading only before this repository's first read: a refresh reads every few
       // seconds, and the ram would flick between asleep and looking about.
       if (!this.root || (this.loading && this.readContext !== this.context)) items.push({ key: "loading", kind: "loading" });
@@ -540,8 +580,9 @@ export const sidebarMethods = {
     group("unstaged", "Unstaged", unstaged);
     group("staged", "Staged", staged);
     if (committed)
-      group("committed", "Committed", committed.files, `not on ${committed.name}`, committed.total);
-    if (this.stashes?.length) {
+      group("committed", "Committed", committedFiles, `not on ${committed.name}`, filtered ? committedFiles.length : committed.total);
+    // Stashes have no path to match, so a filter hides them.
+    if (this.stashes?.length && !filtered) {
       const collapsed = this.collapsed.has("stash");
       items.push({
         key: "group:stash",
@@ -578,7 +619,8 @@ export const sidebarMethods = {
         labelColor: GROUP_COLORS[item.scope],
         collapsed: item.collapsed,
         collapsible: true,
-        action: bulk && TextButton({ id: `${bulk.action}-all`, icon: bulk.icon, label: bulk.label, framed: true }),
+        // A filtered group shows only some of its files: Stage all would take every one.
+        action: bulk && !this.changeWords().length && TextButton({ id: `${bulk.action}-all`, icon: bulk.icon, label: bulk.label, framed: true }),
       }));
     }
     if (item.kind === "stash") return this.stashRow(item.stash);
@@ -676,11 +718,11 @@ export const sidebarMethods = {
     const fromRight = this.pressFromRight ?? Infinity;
     if (item.kind === "group") {
       const bulk = BULK[item.scope];
-      if (bulk && fromRight < HEADER_BUTTON_ZONE) this.indexAction(bulk.action, null, cx);
+      if (bulk && !this.changeWords().length && fromRight < HEADER_BUTTON_ZONE) this.indexAction(bulk.action, null, cx);
       else this.toggleGroup(item.scope, cx);
     } else if (item.kind === "folder") this.toggleFolder(item.scope, item.row.path, cx);
     else if (item.kind === "stash") {
-      if (fromRight < ROW_BUTTON_ZONE) this.stashPop(item.stash.ref, cx);
+      if (fromRight < ROW_BUTTON_ZONE) this.stashPop(item.stash, cx);
     }
     else if (item.kind === "file") {
       const action = { unstaged: "stage", staged: "unstage" }[item.scope];
@@ -1114,7 +1156,7 @@ export const sidebarMethods = {
   },
 
   renderHistory() {
-    const list = v_flex().id("commit-list").flex_1().min_h(0).overflow_y_scrollbar().p(6);
+    const list = v_flex().id("commit-list").flex_1().min_h(0).p(6);
     if (this.commitsError) return list.child(Message(this.commitsError, true));
     if (!this.commits.length)
       return list.child(
@@ -1122,25 +1164,24 @@ export const sidebarMethods = {
           ? Loading("commits-loading", "Loading history")
           : EmptyState({ id: "commits-empty", art: RAM.waiting, title: "No commits yet", detail: "The first one starts the history" }),
       );
-    this.groupsDrawn = 0;
+    const groups = [];
     const remote = this.committed;
     const more = this.commitsDone ? "" : "+";
     const local = this.branch ?? "HEAD";
     if (!remote) {
-      this.addCommits(list, {
+      groups.push({
         scope: "branch",
         label: local,
         count: `${this.commits.length}${more}`,
         commits: this.commits,
       });
-      this.addMore(list);
-      return list;
+      return this.commitList(groups);
     }
     const notPulled = (n) => (n ? `${n} not pulled` : null);
     const detail = (...parts) => parts.filter(Boolean).join(" · ");
     const head = this.remoteHead;
     const pushed = this.commits.filter((c) => !remote.unpushed.has(c.hash));
-    this.addCommits(list, {
+    groups.push({
       scope: "branch",
       label: local,
       count: remote.unpushed.size,
@@ -1150,66 +1191,68 @@ export const sidebarMethods = {
       // A feature branch: what the remote branch has, then the default branch under it.
       const onBranch = pushed.filter((c) => head.ahead.has(c.hash));
       const onDefault = pushed.filter((c) => !head.ahead.has(c.hash));
-      this.addCommits(list, {
+      groups.push({
         scope: "remote",
         label: remote.name,
         count: onBranch.length,
         commits: onBranch,
         detail: notPulled(this.behind),
       });
-      this.addCommits(list, {
+      groups.push({
         scope: "default",
         label: head.name,
         count: `${onDefault.length}${more}`,
         commits: onDefault,
         detail: detail(head.target, notPulled(head.behind)),
       });
-      this.addMore(list);
-      return list;
+      return this.commitList(groups);
     }
-    this.addCommits(list, {
+    groups.push({
       scope: "remote",
       label: remote.name,
       count: `${pushed.length}${more}`,
       commits: pushed,
       detail: detail(head?.name, notPulled(this.behind)),
     });
-    this.addMore(list);
-    return list;
+    return this.commitList(groups);
   },
 
-  // Load more goes after every group, so it shows even when the last group is empty.
-  addMore(list) {
-    if (this.commitsDone) return;
-    list.child(
-      Row({ id: "commits-more", onClick: (cx) => this.loadCommits(cx, true) })
-        .justify_center()
-        .text_size(TEXT.small)
-        .text_color(theme().muted)
-        .child(this.commitsLoading ? "Loading…" : "Load more"),
-    );
+  commitList(groups, search = false) {
+    const id = search ? "commit-found-rows" : "commit-rows";
+    const items = [];
+    for (const group of groups) {
+      if (!group.commits.length) continue;
+      const collapsed = !search && this.collapsed.has(group.scope);
+      items.push({ key: "group:" + group.scope, group, collapsed, height: SIZE.group });
+      if (!collapsed) for (const commit of group.commits)
+        items.push({ key: commit.hash, commit, height: COMMIT_ROW });
+    }
+    const source = search ? this.found : this;
+    if (!(search ? source.done : source.commitsDone)) items.push({ key: "more", height: 26 });
+    const byKey = new Map(items.map(item => [item.key, item]));
+    const more = (search ? source.loading : source.commitsLoading) ? "Loading…" : "Load more";
+    return v_flex().relative().flex_1().min_h(0).p(6)
+      .child(v_virtual_list(id, items.length, items.map(item => item.height), i => items[i].key,
+        range => items.slice(range.start, range.end).map(({ key, group, collapsed, commit }) => {
+          if (group) return GroupHeader({ id: key, label: group.label, count: group.count,
+            detail: group.detail, collapsed, collapsible: !search });
+          if (commit) return this.commitRow(commit, !search);
+          return Row({ id: key }).justify_center().text_color(theme().muted).child(more);
+        }))
+        .flex_1().min_h(0)
+        .on_item_click((key, cx) => {
+          const item = byKey.get(key);
+          if (!item) return;
+          if (item.commit) this.openCommit(item.commit, cx);
+          else if (item.group) { if (!search) this.toggleGroup(item.group.scope, cx); }
+          else if (search) this.runCommitSearch(cx, true);
+          else this.loadCommits(cx, true);
+        }))
+      .child(Scrollbar.vertical(id).absolute().inset_0());
   },
 
-  addCommits(list, { scope, label, count, commits, detail }) {
-    if (!commits.length) return;
-    const t = theme();
-    const collapsed = this.collapsed.has(scope);
-    list.child(
-      GroupHeader({
-        id: `group-${scope}`,
-        label,
-        count,
-        detail,
-        collapsed,
-        divided: this.groupsDrawn++ > 0,
-        onClick: (cx) => this.toggleGroup(scope, cx),
-      }),
-    );
-    if (collapsed) return;
-    for (const commit of commits) list.child(this.commitRow(commit));
-  },
-
-  commitRow(commit) {
+  // `graph`: the history's lanes beside it; search results have none.
+  commitRow(commit, graph = true) {
     const t = theme();
     return h_flex()
       .id(`commit-${commit.hash}`)
@@ -1221,8 +1264,8 @@ export const sidebarMethods = {
       .rounded(7)
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => this.openCommit(commit, cx))
-      .child(this.graphCell(commit))
+      .when(graph, (el) => el.child(this.graphCell(commit)))
+      .when(!graph, (el) => el.pl(8))
       .child(
         v_flex()
           .flex_1()

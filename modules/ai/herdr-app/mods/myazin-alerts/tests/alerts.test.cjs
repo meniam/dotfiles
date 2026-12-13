@@ -2,21 +2,24 @@
 // sound or reads a real screen. Run: node --test tests/
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const os = require("node:os");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const root = path.join(__dirname, "..");
 
 function harness({ platform = "macos", settings = null, screens = {}, overlay = null, toastProps = {} } = {}) {
-  const live = { agents: [], terminals: [], focused: null, active: true };
+  const live = { agents: [], terminals: [], focused: null, active: true, terminalReads: 0 };
   const ran = [], notes = [], sounds = [], badges = [], closed = [], warned = [], timers = [];
   const cx = { notify() {}, spawn(fn) { fn(cx); }, timer: { every: (ms, fn) => timers.push(fn) } };
   const el = new Proxy(function () {}, { get: () => el, apply: () => el });
   const context = {
     View: class {},
     div: () => el, v_flex: () => el, h_flex: () => el,
+    shared: (key) => key === "myazin.hide-names" && live.hidden,
     agents: () => live.agents,
-    terminals: () => live.terminals,
+    terminals: () => { live.terminalReads++; return live.terminals; },
     focused: () => live.focused,
     window: () => ({ platform, active: live.active }),
     appHome: () => "/app",
@@ -34,7 +37,7 @@ function harness({ platform = "macos", settings = null, screens = {}, overlay = 
     console: { ...console, warn: (m) => warned.push(m) },
   };
   vm.createContext(context);
-  const source = ["settings.js", "words.js", "main.js"]
+  const source = ["privacy.js", "settings.js", "words.js", "main.js"]
     .map((f) => fs.readFileSync(path.join(root, f), "utf8"))
     .join("\n")
     .replace(/^import\s+[\s\S]*?;$/gm, "")
@@ -173,4 +176,79 @@ test("the effort badge under a reply is not part of it", () => {
   const { words } = harness().context;
   const screen = fs.readFileSync(path.join(__dirname, "fixtures/claude-done-effort.txt"), "utf8");
   assert.equal(words.alert({ space_name: "a" }, "done", screen).message, "Готово, мод собран.");
+});
+
+test("polls read terminals only for alerts or blocked badges, once per tick", async () => {
+  for (const platform of ["linux", "macos"]) {
+    const h = harness({ platform });
+    h.live.agents = [h.agent("parent", "working"), h.agent("child", "working")];
+    h.live.terminals = [{ address: "child", parent: "parent" }];
+    h.start();
+    await h.tick();
+    await h.tick();
+    assert.equal(h.live.terminalReads, 0);
+    h.live.agents = h.live.agents.map((a) => ({ ...a, status: "blocked" }));
+    await h.tick();
+    assert.equal(h.live.terminalReads, 1);
+    assert.deepEqual(h.sounds, ["blocked"]);
+    h.live.terminals = [];
+    await h.tick();
+    assert.equal(h.live.terminalReads, platform === "macos" ? 2 : 1);
+    assert.deepEqual(h.sounds, ["blocked"]);
+    if (platform === "macos") assert.equal(h.badges.at(-1), "2");
+    h.live.agents = [];
+    await h.tick();
+    if (platform === "macos") assert.equal(h.badges.at(-1), null);
+    h.live.agents = [h.agent("parent", "blocked")];
+    await h.tick();
+    assert.deepEqual(h.sounds, ["blocked", "blocked"]);
+  }
+});
+
+test("done alerts share a fresh terminal snapshot with the badge disabled", async () => {
+  const h = harness({ settings: { badge: false } });
+  h.live.agents = [h.agent("parent", "working"), h.agent("child", "working")];
+  h.start();
+  await h.tick();
+  h.live.terminals = [{ address: "child", parent: "parent" }];
+  h.live.agents = h.live.agents.map((a) => ({ ...a, status: "done" }));
+  await h.tick();
+  assert.equal(h.live.terminalReads, 1);
+  assert.deepEqual(h.sounds, ["done"]);
+  assert.equal(h.notes[0].action.args.terminal, "parent");
+});
+
+test("macOS sound paths are literal, including spaces and shell syntax", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "alerts-"));
+  try {
+    const name = "Lamb  Ding $(printf expanded) 'test'.mp3";
+    const file = path.join(home, name);
+    fs.writeFileSync(file, "");
+    const script = vm.runInContext("SOUND_SCRIPT", harness().context);
+    fs.writeFileSync(path.join(home, "afplay"), '#!/bin/sh\nprintf "%s" "$1"\n', { mode: 0o700 });
+    for (const choice of [file, "~/" + name]) {
+      const out = execFileSync("/bin/sh", ["-c", script, "sh", choice], {
+        env: { HOME: home, PATH: home }, encoding: "utf8",
+      });
+      assert.equal(out, file);
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("private alerts omit names and agent output but keep the real focus target", async () => {
+  const h = harness({ screens: { t1: "⏺ Secret note" } });
+  h.live.hidden = true;
+  h.live.active = false;
+  h.live.agents = [h.agent("t1", "working")];
+  h.start();
+  h.live.agents = [h.agent("t1", "done")];
+  await h.tick();
+  const alias = h.context.displayNames().name(".dotfiles");
+  assert.ok(h.notes[0].body.includes(alias));
+  assert.equal(h.posted()[0][1], h.notes[0].body);
+  assert.doesNotMatch(JSON.stringify([h.notes, h.posted()]), /dotfiles|Herdr App|Secret note/);
+  assert.equal(h.notes[0].action.args.terminal, "t1");
+  assert.equal(h.posted()[0][3], '{"terminal":"t1"}');
 });

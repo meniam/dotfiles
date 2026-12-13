@@ -2,7 +2,7 @@
 // path. It needs no block in a layout; shown anyway, it lists a few names with their icons.
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme } from "herdr";
+import { checking, theme } from "herdr";
 import { fileIcon, isLight, loadFileIcons } from "./file-icons.js";
 
 const SAMPLES = [
@@ -19,6 +19,7 @@ export default class MyazinIcons extends View {
   init(_props, cx) {
     this.table = null;
     this.loaded = false;
+    if (checking()) return;
     cx.spawn(async (cx) => {
       this.table = await loadFileIcons();
       this.loaded = true;

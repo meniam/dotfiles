@@ -1,0 +1,22 @@
+{
+  "name": "myazin-alerts",
+  "source": {
+    "type": "derived",
+    "from": [
+      {
+        "type": "github",
+        "name": "munza/herdr-mods",
+        "ref": "unknown",
+        "took": "Better Alerts screen parsing and macOS notification helper"
+      }
+    ]
+  },
+  "installed": {
+    "at": null,
+    "by": "unknown",
+    "method": "unknown"
+  },
+  "version": "1.0.0",
+  "modified": true,
+  "notes": "2026-12-13: Preserve on update the lazy terminal lookup shared by alerts and the Dock badge, unchanged-status checks and literal sound paths. Run node --test tests/ after merging."
+}

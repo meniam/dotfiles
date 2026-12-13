@@ -88,13 +88,14 @@ async function harness({ settings = {}, tab = null, panes = [], sharedValues = {
     checking: () => false,
     watchFolder: async () => { throw Error("No watcher in tests"); },
     exec: async () => ({ code: 1, stdout: "" }),
+    home: () => "/home/test",
     appHome: () => "/app",
     readTextFile: async () => JSON.stringify({ settings }),
     localStorage: { getItem: (k) => stored[k] ?? null, setItem: (k, v) => (stored[k] = v) },
   };
   vm.createContext(context);
   // Each file in its own scope, as a module is; its exports become globals for the next.
-  for (const file of ["settings.js", "field.js", "motion.js", "defaults.js", "git/checkouts.js", "views/find-node.js", "views/ui.js", "views/folders.js", "views/spaces-order.js", "views/spaces-git.js", "views/spaces.js", "views/agents.js", "views/lists.js"]) {
+  for (const file of ["privacy.js", "settings.js", "field.js", "motion.js", "defaults.js", "git/checkouts.js", "views/find-node.js", "views/ui.js", "views/folders.js", "views/spaces-order.js", "views/spaces-git.js", "views/containers.js", "views/spaces.js", "views/unread.js", "views/agents.js", "views/lists.js"]) {
     const source = fs.readFileSync(path.join(runtime, file), "utf8").replace(/^import\s+[\s\S]*?;\n/gm, "");
     const names = [...source.matchAll(/^export (?:async )?(?:class|function|const) (\w+)/gm)].map((m) => m[1]);
     vm.runInContext(`Object.assign(globalThis, (() => { ${source.replaceAll("export ", "")}\nreturn { ${names.join(", ")} }; })());`, context);
@@ -261,7 +262,7 @@ test("combined render reuses one spaces/panes snapshot and shared icon maps acro
     };
   }
   const tree = mod.render();
-  assert.deepEqual(counts, { spaces: 1, panes: 1, agents: 1, terminals: 1, focused: 1, shared: 8 });
+  assert.deepEqual(counts, { spaces: 1, panes: 1, agents: 1, terminals: 1, focused: 1, shared: 10 });
   assert.equal(mod.spaces.renderFrame, null);
   assert.match(text(find(tree, "tab-pl0")), /image:mods\/myazin-icons\/icons\/javascript\.svg/);
   assert.match(text(find(tree, "tab-pl1")), /svg:mods\/myazin-files\/icons\/file\.svg/);
