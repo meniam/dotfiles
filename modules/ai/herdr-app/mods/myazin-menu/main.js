@@ -166,6 +166,10 @@ function items(p, git, page) {
         ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
       ];
     }
+    // A schedule's row in myazin-cron: the items come translated from there, as
+    // [label, "myazin-cron.<action>:<name>"], and run as that mod's commands.
+    case "cron":
+      return Array.isArray(tg.items) ? tg.items : [];
     case "tab":
       return [
         ["Rename", "tab.rename", { id: tg.id }],
@@ -228,7 +232,10 @@ function items(p, git, page) {
 
 const PANEL_ICONS = { "files": "files", "files:changes": "git-compare", "files:commit": "git-branch", "files:prs": "git-branch", "files:search": "search" };
 
+const CRON_ICONS = { run: "play", pause: "pause", resume: "play", edit: "pencil", history: "history", delete: "trash" };
+
 function menuIcon(command, args) {
+  if (command.startsWith("myazin-cron.")) return `mods/myazin-cron/${CRON_ICONS[command.slice(12).split(":")[0]] ?? "play"}.svg`;
   if (command.startsWith("myazin-tabs.open:")) return `mods/workspace-chrome/${PANEL_ICONS[command.slice(17)] ?? "files"}.svg`;
   if (command === "page" && !args.page) return "mods/workspace-chrome/chevron-left.svg";
   if (command === "page" && args.page === "apps") return "mods/workspace-chrome/monitor.svg";

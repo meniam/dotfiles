@@ -1,0 +1,9 @@
+{
+  "$schema": "./mod.schema.json",
+  "version": "1.0.0",
+  "place": "none",
+  "title": "Myazin's Cron",
+  "settings": {
+    "language": "ru"
+  }
+}

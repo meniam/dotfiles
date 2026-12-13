@@ -373,7 +373,7 @@ and copied text still show real data.
 | `cmd-shift-e` | Focus the Files panel |
 | `cmd-ctrl-shift-f` | Search the Files panel tab on show: files, changes (by path) or commits (message, author, hash) |
 | `cmd-shift-f` / `cmd-shift-9` | Toggle the Files panel |
-| `cmd-shift-0` | Toggle the Scheduler panel (herdr-scheduler) |
+| `cmd-shift-0` | Toggle the Cron panel (myazin-cron) in the side panel |
 
 ### Agents
 

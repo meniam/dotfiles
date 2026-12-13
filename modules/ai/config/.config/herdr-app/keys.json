@@ -117,7 +117,7 @@
     "cmd-ctrl-shift-o": "myazin-tabs.editor:VS Code",
     "cmd-shift-g": "myazin-tabs.focus:files:changes",
     "cmd-shift-9": "myazin-tabs.panel:files",
-    "cmd-shift-0": "layout.toggle:scheduler"
+    "cmd-shift-0": "myazin-tabs.panel:cron"
   },
   "mod:myazin-sentry": {
     "escape": "myazin-sentry.escape"

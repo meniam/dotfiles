@@ -4,7 +4,7 @@
 import { appear, arm } from "./motion.js";
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, Popover, Textarea, TextView } from "gpui-base";
-import { theme, settings } from "herdr";
+import { theme, settings, props } from "herdr";
 import { fileIcon, isLight } from "../files/file-icons.js";
 
 // Plain px: Herdr scales a mod's sizes by zoom itself.
@@ -30,9 +30,12 @@ export function FileIcon({ icons, path, dir = false, open = false, color, t, lig
 }
 
 // A sidebar panel's frame, on the chrome as Herdr's sidebar. A tab's content sits inside
-// Herdr's pane frame (`framed: false`), on the terminals' background.
+// Herdr's pane frame (`framed: false`), on the terminals' background. A block with
+// `"props": { "frame": false }` sits at the window's edge beside the layout's divider, as the
+// sidebar does: the chrome without a card's border and corners.
 export function Panel({ id, framed = true }) {
   const t = theme();
+  const card = framed && props()?.frame !== false;
   return v_flex()
     .id(id)
     .size_full()
@@ -42,7 +45,7 @@ export function Panel({ id, framed = true }) {
     .bg(framed ? t.chrome : t.background)
     .text_color(t.foreground)
     .text_size(TEXT.body)
-    .when(framed, (el) => el.rounded(RADIUS.panel).border_1().border_color(t.border));
+    .when(card, (el) => el.rounded(RADIUS.panel).border_1().border_color(t.border));
 }
 
 

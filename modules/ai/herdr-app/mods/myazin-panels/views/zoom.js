@@ -1,5 +1,5 @@
-// Cmd+Shift+Enter outside a terminal: show the Files/Changes panel alone across the work
-// area, or bring the panes back. With the panel closed it zooms the focused pane, as the
+// Cmd+Shift+Enter outside a terminal: show the side panel (Files, Cron) alone across the work
+// area, or bring the panes back. The panel at the window's edge hides the whole work column. With the panel closed it zooms the focused pane, as the
 // default binding does. Was the mod myazin-panel-zoom.
 import { div } from "gpui-kit";
 import { run, layout, nextCommand } from "herdr";
@@ -16,13 +16,20 @@ function find(node, id) {
   return null;
 }
 
-// What the work area shows: { main, panel } hidden flags and the panel's width in px.
-// layout() read outside render lacks the hidden flags (the tab bar mod works around it the same way),
-// so render records them and the toggle acts on that record.
+// The node zooming hides: the panel's sibling that holds the panes. Beside them in the work area
+// that is `main`; outside it, at the window's edge, the whole work column with the tab bar.
+function hostOfMain(root) {
+  const parent = (node) => (node?.children ?? []).some((c) => c.id === "panel") ? node : (node?.children ?? []).map(parent).find(Boolean);
+  return (parent(root)?.children ?? []).find((c) => c.id !== "panel" && find(c, "main")) ?? null;
+}
+
+// What the work area shows: { main, panel } hidden flags, the id zooming hides and the panel's width
+// in px. layout() read outside render lacks the hidden flags (the tab bar mod works around it the same
+// way), so render records them and the toggle acts on that record.
 function workArea(root) {
-  const main = find(root, "main"), panel = find(root, "panel");
-  if (!main || !panel) return null;
-  return { main: Boolean(main.hidden), panel: Boolean(panel.hidden), px: panel.size?.px };
+  const host = hostOfMain(root), panel = find(root, "panel");
+  if (!host || !panel) return null;
+  return { host: host.id, main: Boolean(host.hidden), panel: Boolean(panel.hidden), px: panel.size?.px };
 }
 
 export class Zoom {
@@ -47,7 +54,7 @@ export class Zoom {
 
   restore() {
     run("layout.resize", { id: "panel", px: this.px });
-    run("layout.show", { id: "main" });
+    run("layout.show", { id: this.seen?.host ?? "main" });
   }
 
   toggle() {
@@ -60,7 +67,7 @@ export class Zoom {
         this.px = s.px;
         this.remembered = true;
       }
-      run("layout.hide", { id: "main" });
+      run("layout.hide", { id: s.host });
       run("layout.resize", { id: "panel", weight: 1 });
     }
   }

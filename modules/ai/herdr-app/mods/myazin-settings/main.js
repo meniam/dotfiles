@@ -82,7 +82,8 @@ export default class MyazinSettings extends View {
       cx.notify();
     });
     this.loaded = false;
-    this.section = null;
+    // props.section: the mod whose page opens first, as myazin-cron's Settings row asks.
+    this.section = props()?.section ?? null;
     this.inputs = {}; // "mod:key" → { state, focused, shown }
     this.notes = {}; // "mod:key" → a note on a save, such as keys.json not changing; "mod:*" for the whole mod
     this.refused = {}; // "mod:key" → why the typed value wasn't saved

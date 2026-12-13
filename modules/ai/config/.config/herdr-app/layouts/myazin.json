@@ -4,6 +4,26 @@
     "name": "main",
     "version": "0.1.16"
   },
+  "options": {
+    "usage_widget": {
+      "kind": "switch",
+      "label": "Usage widget",
+      "description": "Limits and balances of the coding agents above the sidebar footer (Myazin's Usage).",
+      "default": false,
+      "set": {
+        "on": {
+          "usage": {
+            "hidden": false
+          }
+        },
+        "off": {
+          "usage": {
+            "hidden": true
+          }
+        }
+      }
+    }
+  },
   "type": "row",
   "children": [
     {
@@ -144,38 +164,12 @@
                     "width": 1,
                     "color": "#33363b"
                   },
-                  "veil": 0.05,
+                  "veil": 0.05000000074505806,
                   "radius": 10,
                   "gap": 8,
                   "lone": true
                 }
               }
-            },
-            {
-              "id": "panel",
-              "type": "column",
-              "children": [
-                {
-                  "id": "panel-body",
-                  "type": "stack",
-                  "children": [
-                    {
-                      "id": "files",
-                      "type": "block",
-                      "content": {
-                        "mod": "myazin-files"
-                      }
-                    }
-                  ],
-                  "active": "files"
-                }
-              ],
-              "size": {
-                "px": 368
-              },
-              "min": 280,
-              "max": 100000,
-              "hidden": true
             }
           ],
           "padding": 8,
@@ -196,37 +190,45 @@
       "resizable": false
     },
     {
-      "id": "scheduler",
-      "type": "block",
-      "content": {
-        "mod": "herdr-scheduler"
-      },
+      "id": "panel",
+      "type": "column",
+      "children": [
+        {
+          "id": "panel-body",
+          "type": "stack",
+          "children": [
+            {
+              "id": "files",
+              "type": "block",
+              "content": {
+                "mod": "myazin-files",
+                "props": {
+                  "frame": false
+                }
+              }
+            },
+            {
+              "id": "cron",
+              "type": "block",
+              "content": {
+                "mod": "myazin-cron",
+                "props": {
+                  "frame": false
+                }
+              }
+            }
+          ],
+          "active": "files"
+        }
+      ],
       "size": {
-        "px": 340
+        "px": 368
       },
+      "min": 280,
+      "max": 100000,
       "hidden": true
     }
   ],
-  "options": {
-    "usage_widget": {
-      "kind": "switch",
-      "label": "Usage widget",
-      "description": "Limits and balances of the coding agents above the sidebar footer (Myazin's Usage).",
-      "default": false,
-      "set": {
-        "on": {
-          "usage": {
-            "hidden": false
-          }
-        },
-        "off": {
-          "usage": {
-            "hidden": true
-          }
-        }
-      }
-    }
-  },
   "background": "canvas",
   "theme": "myazin",
   "colors": {
@@ -253,9 +255,9 @@
       "align": "end"
     },
     {
-      "id": "scheduler-engine",
+      "id": "cron-engine",
       "content": {
-        "mod": "herdr-scheduler",
+        "mod": "myazin-cron",
         "props": {
           "headless": true
         }

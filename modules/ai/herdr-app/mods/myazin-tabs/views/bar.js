@@ -488,6 +488,20 @@ export class Bar {
         })
         .on_click(() => this.togglePanel(id)).child(Icon(icon, 14)).child(label);
     };
+    // The side panel at the window's right edge, the mirror of the sidebar's fold button: shows the
+    // panel with the view it had (Files, Cron) or hides it. Right click: the panel menu, as Files had.
+    const panelOpen = Boolean(panel && !panel.hidden);
+    const panelIcon = div().id("panel-files").size(26).flex_none().flex().items_center().justify_center().rounded(6)
+      .text_color(panelOpen ? t.foreground : t.muted).hover((st) => st.bg(t.hover).text_color(t.foreground))
+      .accessibility_label(panelOpen ? "Hide side panel" : "Show side panel").tooltip(panelOpen ? "Hide side panel" : "Show side panel")
+      .on_mouse_down("left", stop)
+      .on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation();
+        this.cancel(cx);
+        openOverlay({ mod: "myazin-menu", kind: "popup", frame: "none", width: 232, height: 290, props: { tab: "panel", target: { id: "files" }, frame: true } });
+      })
+      .on_click(() => (panelOpen ? run("layout.hide", { id: "panel" }) : run("layout.show", { id: "panel" })))
+      .child(Icon("panel-right", 15));
     // Buttons that open a list get no tooltip: it would sit over the list.
     const listButton = (kind, icon, label) => h_flex().id(`list-${kind}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
       .text_size(TEXT.button).bg(t.chrome).text_color(t.muted).hover((st) => st.bg(t.hover).text_color(t.foreground))
@@ -525,7 +539,7 @@ export class Bar {
       .child(h_flex().h(TAB_HEIGHT).flex_none().items_center().gap(3)
         .when(s.buttons.all_tabs && all.length >= ALL_TABS_FROM, (el) => el.child(listButton("all", "layers", String(all.length))))
         .when(away > 0, (el) => el.child(listButton("away", "archive", `${away} away`)))
-        .when(enabled.includes("files"), (el) => el.child(panelButton("files", "Files", "file")))
+        .when(enabled.includes("files"), (el) => el.child(panelIcon))
         .when(enabled.includes("changes"), (el) => el.child(panelButton("changes", "Changes", "changes")))
         .when(Boolean(w?.buttons), (el) => el.children(this.windowButtons(w))));
     const ghost = this.preview(t);
