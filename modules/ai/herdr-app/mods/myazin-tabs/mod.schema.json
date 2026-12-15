@@ -267,6 +267,26 @@
               "default": true
             }
           }
+        },
+        "reopen": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "keep": {
+              "title": "Closed tabs kept",
+              "description": "How many closed tabs Cmd+Shift+T and the Recently closed list can bring back, with their splits, folders and side panel.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 10
+            },
+            "resume": {
+              "title": "Resume agent sessions",
+              "description": "A reopened tab starts Claude Code, Codex and pi again on the session they had. Off: they start a new one.",
+              "type": "boolean",
+              "default": true
+            }
+          }
         }
       }
     },

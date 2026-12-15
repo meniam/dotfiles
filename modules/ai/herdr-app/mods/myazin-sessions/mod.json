@@ -1,0 +1,22 @@
+{
+  "$schema": "./mod.schema.json",
+  "version": "1.0.0",
+  "place": "none",
+  "title": "Myazin's Sessions",
+  "overlay": {
+    "kind": "popup",
+    "at": "top",
+    "offset": 40,
+    "width": 760,
+    "height": 0.8,
+    "frame": "none"
+  },
+  "palette": [
+    {
+      "title": "Agent sessions",
+      "command": "mod.open:myazin-sessions",
+      "group": "Agent",
+      "words": "resume claude codex pi history conversation"
+    }
+  ]
+}

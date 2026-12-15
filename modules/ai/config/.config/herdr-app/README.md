@@ -73,7 +73,8 @@ records the source, what changed since, and how to update.
 | `myazin-usage` | [Agent usage](#agent-usage): a dashboard and a sidebar widget with limits, forecasts, balances, tokens and costs. |
 | `myazin-settings` | One dialog for the settings of every mod. Writes the values into each mod's `mod.json`. |
 | `myazin-sidebar` | The left column: brand line, spaces, agents, footer, right panel toggle. |
-| `myazin-tabs` | Tab bar with auto names, program icons, drag to reorder, Files and Changes buttons and window buttons. Also the close confirmation and a list of all tabs. |
+| `myazin-sessions` | Agent sessions navigator: Claude Code, Codex and pi sessions, searched and resumed in a new tab, or the running one focused. |
+| `myazin-tabs` | Tab bar with auto names, program icons, drag to reorder, Files and Changes buttons and window buttons. Also the close confirmation, a list of all tabs, and reopening closed tabs with their splits and agent sessions. |
 
 ### Spaces
 
@@ -359,6 +360,8 @@ and copied text still show real data.
 | `cmd-d` / `cmd-shift-d` | Split right / down |
 | `cmd-w` | Close the pane |
 | `cmd-shift-w` | Close the tab, with confirmation |
+| `cmd-shift-t` | Reopen the tab closed last: its splits, folders, side panel and agent sessions |
+| `cmd-shift-\` | Agent sessions: find a Claude Code, Codex or pi session and resume it |
 | `cmd-ctrl-shift-left` / `cmd-ctrl-shift-right` | Move the tab left / right |
 | `cmd-alt-shift-<arrow>` | Swap the pane with its neighbor |
 | `cmd-shift-enter` | Zoom the pane |

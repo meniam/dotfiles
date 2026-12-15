@@ -1,6 +1,6 @@
 {
   "$schema": "./mod.schema.json",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "place": "none",
   "title": "Myazin's Tabs",
   "overlay": {
@@ -34,6 +34,18 @@
       "command": "myazin-tabs.last",
       "group": "Tabs",
       "words": "previous back recent"
+    },
+    {
+      "title": "Reopen closed tab",
+      "command": "myazin-tabs.reopen",
+      "group": "Tabs",
+      "words": "restore undo closed back"
+    },
+    {
+      "title": "Recently closed tabs",
+      "command": "myazin-tabs.list:closed",
+      "group": "Tabs",
+      "words": "restore undo history reopen"
     },
     {
       "title": "All tabs",

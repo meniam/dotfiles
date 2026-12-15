@@ -50,7 +50,8 @@ module payload, so an edit on either side is an edit in this repository.
 | `mods/myazin-usage/` | Agent usage on `cmd-shift-u` and in the sidebar: limits of Claude, Codex and z.ai with forecasts, the DeepSeek balance, tokens and API-price costs of Claude Code, Codex, Pi and Qwen Code by project, model, machine and session. Needs Node.js (26). |
 | `mods/myazin-settings/` | One dialog for every mod's settings, on `cmd-alt-,`. |
 | `mods/myazin-sidebar/` | Left column: brand line, spaces, agents, footer, right panel toggle. |
-| `mods/myazin-tabs/` | Tab bar with auto names, program icons, drag to reorder, Files and Changes buttons, window controls, close confirmation, and a list of all tabs. |
+| `mods/myazin-sessions/` | Agent sessions navigator (Cmd+Shift+\\): Claude Code, Codex and pi sessions, searched and resumed in a new tab. |
+| `mods/myazin-tabs/` | Tab bar with auto names, program icons, drag to reorder, Files and Changes buttons, window controls, close confirmation, a list of all tabs, and reopening closed tabs with their splits and agent sessions (Cmd+Shift+T). |
 
 Each mod's `meta.json` records where it came from, how to update it, and what
 changed since. Each feature has a setting in the mod's `mod.json`.

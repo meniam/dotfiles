@@ -1,0 +1,174 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Myazin's Sessions mod.json",
+  "description": "What Herdr reads from Myazin's Sessions mod.json, and the settings it takes.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "This file's schema, for editors."
+    },
+    "version": {
+      "type": "string",
+      "description": "The mod's version."
+    },
+    "title": {
+      "type": "string",
+      "description": "The mod's name, as Herdr shows it."
+    },
+    "place": {
+      "enum": [
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "none"
+      ],
+      "description": "Where Herdr first docks the mod. \"none\": only where a layout or another mod puts it."
+    },
+    "size": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Its first size, in pixels."
+    },
+    "focusable": {
+      "type": "boolean",
+      "description": "Lets pane.go give a shown copy the keyboard."
+    },
+    "overlay": {
+      "type": "object",
+      "description": "How mod.open shows it.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "dialog",
+            "popup",
+            "window"
+          ]
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0
+        },
+        "height": {
+          "type": "number",
+          "minimum": 0
+        },
+        "at": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "number",
+          "minimum": 0
+        },
+        "frame": {
+          "enum": [
+            "none"
+          ],
+          "description": "\"none\": no frame around it."
+        }
+      }
+    },
+    "palette": {
+      "type": "array",
+      "description": "Entries for the command palette: Herdr's and Myazin's Palette's.",
+      "items": {
+        "type": "object",
+        "required": [
+          "title",
+          "command"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "args": {
+            "type": "object"
+          },
+          "words": {
+            "type": "string",
+            "description": "More words to find it by."
+          },
+          "group": {
+            "type": "string",
+            "description": "Its group in Herdr's palette; Myazin's Palette shows it on the row."
+          }
+        }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "description": "Your changes. A setting left out uses its default.",
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "title": "Key",
+          "description": "The key that opens Myazin's Sessions, as keys.json spells it.",
+          "type": "string",
+          "format": "key",
+          "x-action": "mod.open:myazin-sessions",
+          "pattern": "^\\S+$",
+          "default": "cmd-shift-\\"
+        },
+        "limit": {
+          "title": "Sessions listed",
+          "description": "How many of the newest sessions the list holds. A running one is listed even past this.",
+          "type": "integer",
+          "minimum": 20,
+          "maximum": 5000,
+          "default": 500
+        },
+        "launch": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "claude": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "title": "Claude Code",
+              "description": "How Claude Code starts; --resume <id> goes after it.",
+              "default": [
+                "claude",
+                "--dangerously-skip-permissions"
+              ]
+            },
+            "codex": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "title": "Codex",
+              "description": "How Codex starts; resume <id> goes after the program, before the rest.",
+              "default": [
+                "codex"
+              ]
+            },
+            "pi": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "title": "pi",
+              "description": "How pi starts; --session <id> goes after it.",
+              "default": [
+                "pi"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

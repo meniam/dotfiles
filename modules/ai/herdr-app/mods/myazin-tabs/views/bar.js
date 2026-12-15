@@ -7,7 +7,8 @@
 // opens that panel if needed and gives its mod the keyboard; "myazin-tabs.last" returns to the tab
 // shown before, "myazin-tabs.cycle" / "cycle:back" step through tabs by recent use when
 // tabs.recent_switch is on (else they run tab.next / tab.prev), "myazin-tabs.move-left" / "move-right" move the shown one, "myazin-tabs.list:all"
-// and "list:away" open those lists.
+// and "list:away" open those lists. "myazin-tabs.reopen" (cmd-shift-t) brings back the tab closed
+// last, with its splits, folders, side panel and agent sessions; "list:closed" lists the last ten.
 // Dragging, icons, auto names and wrapping come from Better Tabs 3.3.0 (munza/herdr-mods).
 import { displayNames, HIDE_NAMES } from "../privacy.js";
 import { div } from "gpui-kit";
@@ -18,6 +19,8 @@ import { DEFAULT_SETTINGS } from "../defaults.js";
 import { nameMethods, titleText } from "../actions/names.js";
 import { editorMethods } from "../actions/editor.js";
 import * as recent from "../actions/recent.js";
+import { reopenMethods } from "../actions/reopen.js";
+import { loadClosed, CLOSED_KEY } from "../actions/closed.js";
 import { TEXT, Icon, IconButton, DropLine, TabIcon, StatusMark, panesByTab, iconSources, activeFill } from "./ui.js";
 
 
@@ -97,12 +100,15 @@ export class Bar {
         else if (command.startsWith("list:")) this.openList(command.slice(5));
         else if (command === "editor" || command.startsWith("editor:")) this.openInEditor(command.slice(7));
         else if (command === "last") this.lastTab();
+        else if (command === "reopen" || command.startsWith("reopen:")) this.reopen(cx, Number(command.slice(7)) || 0);
         else if (command === "cycle" || command === "cycle:back") this.cycleTab(command === "cycle" ? 1 : -1, cx);
         else if (command === "move-left" || command === "move-right") this.moveTab(command === "move-left" ? -1 : 1);
       }
     });
     // Renames run from a timer, never in render.
     cx.timer.every(300, () => this.nameTabs());
+    // Closed tabs and what they held, for reopening (actions/reopen.js).
+    cx.timer.every(1000, () => this.watchTabs(cx));
   }
 
   // ── Wheel ────────────────────────────────────────────────────────────────
@@ -359,8 +365,13 @@ export class Bar {
     if (index !== null) run("tab.move", { id: shown[from].id, index });
   }
 
-  // "all": every tab of the shown space; "away": its settled ones.
+  // "all": every tab of the shown space; "away": its settled ones; "closed": tabs to reopen.
   openList(kind) {
+    if (kind === "closed") {
+      const count = loadClosed(shared(CLOSED_KEY)).length;
+      if (!count) return this.reopen(null);
+      return openOverlay({ mod: "myazin-tabs", kind: "popup", width: 360, height: Math.min(420, 25 * count + 40), props: { list: "closed" } });
+    }
     const space = spaces().find((sp) => sp.active);
     const rows = (space?.tabs ?? []).filter((tab) => kind !== "away" || tab.settled);
     if (!rows.length || (kind !== "all" && kind !== "away")) return;
@@ -557,4 +568,4 @@ export class Bar {
   }
 }
 
-Object.assign(Bar.prototype, nameMethods, editorMethods);
+Object.assign(Bar.prototype, nameMethods, editorMethods, reopenMethods);

@@ -31,4 +31,8 @@ export const DEFAULT_SETTINGS = {
   close: {
     confirm: true,
   },
+  reopen: {
+    keep: 10,
+    resume: true,
+  },
 };

@@ -80,9 +80,15 @@ dotfiles. Новый мод перенеси туда же и добавь сс�
   «непрочитан» у простаивающего агента (`views/unread.js`, shared
   `myazin-sidebar.unread`), идея из mark-agents-unread (stefanoginella/herdr-powertools),
   код свой. Основа: Better Sidebar и штатный `workspace-chrome`.
+- `myazin-sessions` (Myazin's Sessions): навигатор по сессиям Claude Code, Codex
+  и pi (`cmd-shift-\`): поиск, фильтры, Enter возобновляет сессию в новой вкладке
+  или переходит в терминал, где она уже идёт. Сессии находит `index.mjs` (node, кеш
+  в `data/myazin-sessions/`), логика в `model.js`, тесты `node --test tests/`.
 - `myazin-tabs` (Myazin's Tabs): полоса вкладок: автоимена, иконки программ,
   перетаскивание, кнопки Files и Changes, кнопки окна, подтверждение закрытия,
-  список всех вкладок. Основа: штатный `tabs` и Better Tabs.
+  список всех вкладок, возврат закрытых вкладок (`cmd-shift-t`, список
+  «Recently closed»: сплиты, папки, боковая панель, сессии Claude Code, Codex и pi;
+  `actions/reopen.js`). Основа: штатный `tabs` и Better Tabs.
 
 ## Как оформляем моды myazin-*
 

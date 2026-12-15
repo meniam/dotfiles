@@ -6,6 +6,8 @@
     "cmd-alt-h": "app.hide_others",
     "cmd-m": "window.minimize",
     "cmd-t": "tab.new",
+    "cmd-shift-t": "myazin-tabs.reopen",
+    "cmd-shift-\\": "mod.open:myazin-sessions",
     "cmd-w": "pane.close",
     "ctrl-tab": "myazin-tabs.cycle",
     "ctrl-shift-tab": "myazin-tabs.cycle:back",
