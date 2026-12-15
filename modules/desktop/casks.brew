@@ -1,12 +1,86 @@
+# Inspection, automation and system utilities
 apparency
+karabiner-elements
 keycastr
 suspicious-package
+cleanmymac
+gemini
+imageoptim
+lingon-pro
+maccy
+raycast
+the-unarchiver
+vorssaint
+
+# Quick Look extensions
 qlmarkdown
 quicklook-video
-bruno
-pgadmin4
+
+# Browsers and connectivity
+google-chrome
+firefox
+yandex
 pritunl
 wireshark-app
-google-chrome
+amneziavpn
+tailscale-app
+tunnelblick
+
+# Development
+bruno
+pgadmin4
+datagrip
+phpstorm
+visual-studio-code
+sublime-text
+coteditor
+iterm2
+github
+sourcetree
+p4v
+cyberduck
+transmit
+orbstack
+
+# Terminal and agent apps
 ghostty
 opencode-desktop
+chatgpt
+chatgpt-classic
+claude
+ollama-app
+zcode
+
+# Notes, planning and office
+obsidian
+typora
+notion
+notion-calendar
+xmind
+microsoft-powerpoint
+1password
+
+# Communication
+telegram
+vk-messenger
+yandextelemost
+zoom
+windows-app
+
+# Media and files
+iina
+vlc
+spotify
+yandex-music
+photosync
+snagit
+figma
+folx
+imazing
+yandex-disk
+
+# Virtualization, devices and markets
+parallels
+parallels-toolbox
+hp-easy-start
+tradingview

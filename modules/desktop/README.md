@@ -33,12 +33,29 @@ The formula manifest installs:
 
 The cask manifest installs these application groups:
 
-- inspection and automation: Apparency, KeyCastr, and Suspicious
-  Package
-- connectivity: Google Chrome, Pritunl, and Wireshark
+- inspection, automation and system utilities: Apparency, Karabiner-Elements,
+  KeyCastr, Suspicious Package, CleanMyMac, Gemini, ImageOptim, Lingon Pro,
+  Maccy, Raycast, The Unarchiver, and Vorssaint
 - Quick Look extensions: QLMarkdown and QuickLook Video
-- development and productivity: Bruno, LibreOffice, and pgAdmin 4
-- terminal and agent apps: Ghostty and OpenCode
+- browsers and connectivity: Google Chrome, Firefox, Yandex Browser, Pritunl,
+  Wireshark, AmneziaVPN, Tailscale, and Tunnelblick
+- development: Bruno, pgAdmin 4, DataGrip, PhpStorm, Visual Studio Code,
+  Sublime Text, CotEditor, iTerm2, GitHub Desktop, Sourcetree, P4V, Cyberduck,
+  Transmit, and OrbStack
+- terminal and agent apps: Ghostty, OpenCode, ChatGPT, ChatGPT Classic, Claude,
+  Ollama, and ZCode
+- notes, planning and office: Obsidian, Typora, Notion, Notion Calendar, Xmind,
+  Microsoft PowerPoint, and 1Password
+- communication: Telegram, VK Messenger, Yandex Telemost, Zoom, and Windows App
+- media and files: IINA, VLC, Spotify, Yandex Music, PhotoSync, Snagit, Figma,
+  Folx, iMazing, and Yandex Disk
+- virtualization, devices and markets: Parallels Desktop, Parallels Toolbox,
+  HP Easy Start, and TradingView
+
+Applications from the Mac App Store, fonts, and command-line casks are not in
+the manifest. An application installed earlier from a disk image stops
+`brew install --cask` with "already an App"; adopt it with
+`brew install --cask --adopt <cask>` or remove it, then run the module again.
 
 ## Configuration
 
@@ -50,6 +67,7 @@ The cask manifest installs these application groups:
 | `~/.config/kitty/startup.session` | Runs Herdr in the first tab when kitty is started plainly; a window opened with `cmd+n` still runs the shell. |
 | `~/.config/duti/settings.duti` | Assigns default applications for source, configuration, and plain-text types. |
 | `~/.config/launchservices/handlers.conf` | Assigns default applications for extensions that have no type of their own. |
+| `~/.config/karabiner` | Link to `modules/desktop/karabiner/`, created by `setup.sh`; see [Karabiner-Elements](#karabiner-elements). |
 
 The Kitty and WezTerm keymaps include macOS shortcuts and Cyrillic-layout
 counterparts. Kitty defines no `ctrl+b` chords: splits, pane navigation and
@@ -66,6 +84,41 @@ line only. CSI-u belongs to the Kitty keyboard protocol, and tcell does not
 decode it, so terminal applications built on tcell — micro among them — saw
 nothing at all. `zsh-shift-select` binds Shift+Home and Shift+End as well, so
 the command line keeps the behavior it had.
+
+## Karabiner-Elements
+
+`karabiner/karabiner.json` holds the single profile, `Default`, with its simple
+modifications, per-device rules, and complex modifications. `setup.sh` links
+`~/.config/karabiner` to the `karabiner/` folder as a whole; it is not a GNU
+Stow payload. Karabiner-Elements does not notice changes to a `karabiner.json`
+that is itself a symlink, and it also writes next to the file. Through the
+folder link the application edits the tracked file in place, and `git diff`
+shows what a change in its window did.
+
+`karabiner/.gitignore` keeps the timestamped `karabiner.json.bak-*` copies, the
+`automatic_backups/` snapshots, and the imported-rules cache `assets/` out of
+the repository.
+
+A real `~/.config/karabiner` or a link pointing elsewhere is moved to
+`.backups/<timestamp>/.config/karabiner` in the repository first, and a running
+Karabiner-Elements user agent is restarted so that it watches the new location.
+A repeated run changes nothing.
+
+Limitations:
+
+- The installer asks for the system extension and the Input Monitoring
+  permission, which only the user can approve in System Settings.
+- The tracked rules are tied to this keyboard setup. `devices` names two
+  keyboards by vendor and product id, one of which disables the built-in
+  keyboard while it is connected, and the Caps Lock rule switches between
+  an English layout and the custom `dev.myazin.keyboardlayout.miazins`
+  layouts. That layout bundle lives in `~/Library/Keyboard Layouts` and is not
+  part of this repository, so install it separately.
+- The cask installer does not adopt an application that was installed from a
+  disk image: `brew install --cask` stops with "already an App at
+  /Applications/Karabiner-Elements.app". Remove the application, or adopt it
+  with `brew install --cask --adopt karabiner-elements`, then run the module
+  again.
 
 ## System defaults
 
@@ -184,7 +237,8 @@ use.
 ## Installation probe
 
 The probe requires the formulae, `dockutil`, `duti`, `mas`, Hammerspoon,
-WezTerm, Kitty, and the stowed `duti` payload. Optional cask applications are
+WezTerm, Kitty, Karabiner-Elements with its `~/.config/karabiner` link, and the
+stowed `duti` payload. Optional cask applications are
 not part of it, and neither are the values written with `defaults`: changing one
 of them in System Settings afterwards is legitimate and must not make
 `./install --status` report the module as missing.
