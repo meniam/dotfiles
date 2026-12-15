@@ -219,3 +219,42 @@ askPi() {
 # alias is registered through the `aliases` associative array instead.
 # `noglob` keeps question marks and asterisks in the question from being globbed.
 aliases[=]='noglob askPi'
+
+# Keep the source directory as the archive root and publish only complete backups.
+arc() {
+  emulate -L zsh
+  setopt pipefail
+  if (( $# != 2 )) || [[ -z $1 || ! -d $2 ]]; then
+    print -u2 'Usage: arc backup.tar.zst DIRECTORY'
+    return 2
+  fi
+
+  local dest=${1:A} src=${2:A} tmp
+  if [[ -e $1 || -L $1 || $src == / || $dest == "$src"/* ]]; then
+    print -u2 'arc: choose a new archive path outside the source directory'
+    return 1
+  fi
+
+  tmp=$(command mktemp "${dest}.XXXXXX") || return 1
+  {
+    command tar -cf - -C "${src:h}" -- "${src:t}" |
+      command zstd -q -T4 -6 -c >| "$tmp" || return 1
+    command ln "$tmp" "$dest"
+  } always {
+    command rm -f -- "$tmp"
+  }
+}
+
+# Restore an arc backup into the current or specified directory, keeping existing files.
+unarc() {
+  emulate -L zsh
+  setopt pipefail
+  if (( $# < 1 || $# > 2 )) || [[ ! -f $1 ]]; then
+    print -u2 'Usage: unarc backup.tar.zst [DIRECTORY]'
+    return 2
+  fi
+
+  local dest=${2-.}
+  command mkdir -p -- "$dest" || return 1
+  command zstd -dc -- "$1" | command tar -xkf - -C "$dest"
+}
