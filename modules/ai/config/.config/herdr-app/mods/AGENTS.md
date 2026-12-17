@@ -87,9 +87,13 @@ dotfiles. Новый мод перенеси туда же и добавь сс�
   `myazin-sidebar.unread`), идея из mark-agents-unread (stefanoginella/herdr-powertools),
   код свой. Основа: Better Sidebar и штатный `workspace-chrome`.
 - `myazin-sessions` (Myazin's Sessions): навигатор по сессиям Claude Code, Codex
-  и pi (`cmd-shift-\`): поиск, фильтры, Enter возобновляет сессию в новой вкладке
-  или переходит в терминал, где она уже идёт. Сессии находит `index.mjs` (node, кеш
-  в `data/myazin-sessions/`), логика в `model.js`, тесты `node --test tests/`.
+  и pi здесь и на подключённых машинах (`cmd-shift-\`): поиск по имени и запросам,
+  фильтры (проект с меню, открытые, избранное, агент, машина), календарь месяца
+  с днями работы, детали сессии, избранное `cmd-d`, своё имя `cmd-r` (оба в
+  `data/myazin-sessions/marks.json`). Enter возобновляет сессию в новой вкладке или
+  переходит в терминал, где она уже идёт. Сессии находит `index.mjs` (node, кеш
+  в `data/myazin-sessions/`, на других машинах через `exec on`), логика в
+  `model.js`, тесты `node --test tests/`.
 - `myazin-tabs` (Myazin's Tabs): полоса вкладок: автоимена, иконки программ,
   перетаскивание, кнопки Files и Changes, кнопки окна, подтверждение закрытия,
   список всех вкладок, возврат закрытых вкладок (`cmd-shift-t`, список

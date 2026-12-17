@@ -7,7 +7,7 @@
     "kind": "popup",
     "at": "top",
     "offset": 40,
-    "width": 760,
+    "width": 980,
     "height": 0.8,
     "frame": "none"
   },
@@ -16,7 +16,7 @@
       "title": "Agent sessions",
       "command": "mod.open:myazin-sessions",
       "group": "Agent",
-      "words": "resume claude codex pi history conversation"
+      "words": "resume claude codex pi history conversation calendar favorites"
     }
   ]
 }

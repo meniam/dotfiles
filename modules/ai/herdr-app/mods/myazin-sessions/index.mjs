@@ -9,13 +9,19 @@
 // pi: ~/.pi/agent/sessions/<folder>/<time>_<id>.jsonl, its session_info name or the first
 //   message; sub-agents ("general-purpose#07e25701") are left out.
 //
-// Only a file's start and end are read (HEAD and TAIL bytes), and a file that kept its size
-// and time is taken from the cache (--cache DIR). A running session says so (`live`): Claude
+// The title comes from a file's start and end (HEAD and TAIL bytes). The prompts (how many,
+// the last one, the days they were typed on) come from a pass over the whole file that the
+// next run continues where it stopped, since these files only grow. A file that kept its size
+// and time is taken from the cache (--cache DIR; "auto": ~/.cache/herdr-app/myazin-sessions,
+// for other machines). A running session says so (`live`): Claude
 // from ~/.claude/sessions/<pid>.json; Codex and pi as the newest file for the folder the
 // process runs in, written since it started. `live.chain` is the process and its parents, so
 // the mod finds the terminal by its shell's pid.
 //
-//   node index.mjs [--cache DIR] [--limit 500] [--home DIR]
+//   node index.mjs [--cache DIR|auto] [--limit 0] [--home DIR] [--tz ZONE] [--run]
+//
+// --tz: the zone the days are counted in (other machines get this computer's). --run: start
+// even when the file isn't argv[1] (node -e on another machine).
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -23,7 +29,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const VERSION = 1;
+const VERSION = 2;
+const CHUNK = 4 * 1024 * 1024;
 const HEAD = 64 * 1024;
 const TAIL = 256 * 1024;
 const TITLE_MAX = 160;
@@ -33,6 +40,7 @@ function arg(name, fallback) {
   return i > 0 && i + 1 < process.argv.length ? process.argv[i + 1] : fallback;
 }
 const HOME = arg("home", os.homedir());
+if (arg("tz", null)) process.env.TZ = arg("tz", null);
 
 /** The first `HEAD` and last `TAIL` bytes of a file, as whole lines. */
 export function readEnds(file, size) {
@@ -71,7 +79,22 @@ export function cleanTitle(text) {
 }
 
 // What a person typed, not what tools or the harness put in their place.
-const typed = (text) => typeof text === "string" && !/^\s*<(command-|local-command|system-reminder|bash-)/.test(text) && !/^\s*Caveat:/.test(text);
+const typed = (text) => typeof text === "string" && /\S/.test(text)
+  && !/^\s*<(command-|local-command|system-reminder|bash-|environment_context|user_instructions|INSTRUCTIONS|turn_aborted|user_shell_command|task-notification)/.test(text)
+  && !/^\s*(Caveat:|# AGENTS\.md instructions|The following is the Codex agent history)/.test(text);
+
+/** What a person typed: an attachment's preamble (Codex: "# Files mentioned by the user: …
+ *  ## My request:") left out, so the title is the request. */
+export function request(text) {
+  const m = /^\s*# Files mentioned by the user:[\s\S]*?## My request(?: for Codex)?:\s*/.exec(text);
+  return m ? text.slice(m[0].length) || "[attachment]" : text;
+}
+
+/** An ISO time or epoch ms as epoch ms, or null. */
+const stamp = (v) => {
+  const ms = typeof v === "number" ? v : Date.parse(v ?? "");
+  return Number.isFinite(ms) ? ms : null;
+};
 
 function textOf(content) {
   if (typeof content === "string") return content;
@@ -82,17 +105,18 @@ function textOf(content) {
 // ── Claude Code ──────────────────────────────────────────────────────────────
 
 export function claudeSession(file, ends) {
-  let cwd = null, first = null, sdk = false, sidechain = false, id = path.basename(file, ".jsonl");
+  let cwd = null, first = null, sdk = false, sidechain = false, started = null, id = path.basename(file, ".jsonl");
   for (const line of ends.head) {
     const e = parse(line);
     if (!e) continue;
     if (e.sessionId) id = e.sessionId;
+    started ??= stamp(e.timestamp);
     if (!cwd && e.cwd) cwd = e.cwd;
     if (e.entrypoint?.startsWith("sdk")) sdk = true;
     if (e.type === "user" && e.isSidechain) sidechain = true;
-    if (!first && e.type === "user" && !e.isMeta && e.message?.role === "user") {
-      const text = textOf(e.message.content);
-      if (typed(text)) first = cleanTitle(text);
+    if (!first) {
+      const text = claudePrompt(e);
+      if (text !== null) first = cleanTitle(text);
     }
   }
   if (sdk || sidechain || !cwd) return null;
@@ -113,7 +137,17 @@ export function claudeSession(file, ends) {
   }
   const title = cleanTitle(custom) ?? cleanTitle(ai) ?? first;
   if (!title) return null; // Opened and left without a word: nothing to come back to.
-  return { agent: "claude", id, title, cwd };
+  return { agent: "claude", id, title, cwd, first, started };
+}
+
+/** What a person typed in a Claude Code line, or null: not a tool's result, the harness's
+ *  note or the summary a compaction leaves. */
+export function claudePrompt(e) {
+  if (e?.type !== "user" || e.isMeta || e.isCompactSummary || e.isSidechain || e.message?.role !== "user") return null;
+  const c = e.message.content;
+  if (Array.isArray(c) && c.some((p) => p?.type === "tool_result")) return null;
+  const text = textOf(c);
+  return typed(text) ? text : null;
 }
 
 // ── Codex ────────────────────────────────────────────────────────────────────
@@ -128,15 +162,23 @@ export function codexSession(file, ends, names) {
   if (!id || !p.cwd) return null;
   let first = null;
   for (const line of ends.head.slice(1)) {
-    const e = parse(line);
-    if (e?.type === "event_msg" && e.payload?.type === "user_message" && typed(e.payload.message)) {
-      first = cleanTitle(e.payload.message);
-      break;
-    }
+    const text = codexPrompt(parse(line));
+    if (text !== null) { first = cleanTitle(request(text)); break; }
   }
   const title = cleanTitle(names.get(id)) ?? first;
   if (!title) return null;
-  return { agent: "codex", id, title, cwd: p.cwd };
+  return { agent: "codex", id, title, cwd: p.cwd, first, started: stamp(meta.timestamp ?? p.timestamp) };
+}
+
+/** What a person typed in a Codex line, or null. Older Codex writes it as a user_message
+ *  event (and again as a message), newer only as a user message. */
+export function codexPrompt(e) {
+  if (e?.type === "event_msg" && e.payload?.type === "user_message") return typed(e.payload.message) ? e.payload.message : null;
+  if (e?.type === "response_item" && e.payload?.type === "message" && e.payload.role === "user") {
+    const text = textOf(e.payload.content);
+    return typed(text) ? text : null;
+  }
+  return null;
 }
 
 /** Codex's thread names: id → the newest name. */
@@ -162,16 +204,99 @@ export function piSession(file, ends) {
   }
   if (name && /#[0-9a-f]{6,}$/i.test(name)) return null; // A sub-agent's run.
   for (const line of ends.head) {
-    const e = parse(line);
-    if (e?.type === "message" && e.message?.role === "user") {
-      const text = textOf(e.message.content);
-      if (typed(text)) { first = cleanTitle(text); break; }
-    }
+    const text = piPrompt(parse(line));
+    if (text !== null) { first = cleanTitle(text); break; }
   }
   const title = cleanTitle(name) ?? first;
   if (!title) return null;
-  return { agent: "pi", id: head.id, title, cwd: head.cwd };
+  return { agent: "pi", id: head.id, title, cwd: head.cwd, first, started: stamp(head.timestamp) };
 }
+
+/** What a person typed in a pi line, or null. */
+export function piPrompt(e) {
+  if (e?.type !== "message" || e.message?.role !== "user") return null;
+  const text = textOf(e.message.content);
+  return typed(text) ? text : null;
+}
+
+// ── Prompts ──────────────────────────────────────────────────────────────────
+
+/** A time's local day, "2026-12-17". */
+export function dayKey(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+// Only a line with one of these can hold a prompt; the others are never decoded.
+const NEEDLES = {
+  claude: [Buffer.from('"type":"user"')],
+  codex: [Buffer.from('"user_message"'), Buffer.from('"role":"user"')],
+  pi: [Buffer.from('"role":"user"')],
+};
+const TOOL_RESULT = Buffer.from('"tool_use_id"');
+const PROMPT = { claude: claudePrompt, codex: codexPrompt, pi: piPrompt };
+
+/** The prompts in a file, continuing `prev` (what an earlier pass found up to prev.offset) when
+ *  the file only grew: { offset, ev, msg, lastEv, lastMsg, days }. Codex's older files hold
+ *  each prompt twice (an event and a message), so the events are counted apart. */
+export function scanPrompts(file, agent, size, prev = null) {
+  const st = prev && prev.offset <= size
+    ? { ...prev }
+    : { offset: 0, ev: 0, msg: 0, lastEv: null, lastMsg: null, at: null, days: [] };
+  const days = new Set(st.days);
+  const take = (line) => {
+    const e = parse(line);
+    const text = PROMPT[agent](e);
+    if (text === null) return;
+    const one = cleanTitle(request(text));
+    if (agent === "codex" && e.type === "event_msg") { st.ev++; st.lastEv = one; } else { st.msg++; st.lastMsg = one; }
+    const ms = stamp(e.timestamp);
+    if (ms) { days.add(dayKey(ms)); st.at = ms; }
+  };
+  const lines = (region) => {
+    const starts = new Set();
+    for (const needle of NEEDLES[agent]) {
+      for (let i = region.indexOf(needle); i >= 0; i = region.indexOf(needle, i + 1)) {
+        starts.add(region.lastIndexOf(10, i) + 1);
+        i = region.indexOf(10, i);
+        if (i < 0) break;
+      }
+    }
+    for (const from of [...starts].sort((a, b) => a - b)) {
+      const to = region.indexOf(10, from);
+      // A tool's result is the largest kind of line Claude writes: skip it undecoded.
+      if (agent === "claude") { const r = region.indexOf(TOOL_RESULT, from); if (r >= 0 && r < to) continue; }
+      take(region.toString("utf8", from, to));
+    }
+  };
+  const fd = fs.openSync(file, "r");
+  try {
+    let pos = st.offset, carry = null;
+    while (pos < size) {
+      const buf = Buffer.alloc(Math.min(CHUNK, size - pos));
+      const n = fs.readSync(fd, buf, 0, buf.length, pos);
+      if (n <= 0) break;
+      pos += n;
+      const data = carry ? Buffer.concat([carry, buf.subarray(0, n)]) : buf.subarray(0, n);
+      const end = data.lastIndexOf(10);
+      if (end < 0) { carry = data; continue; }
+      lines(data.subarray(0, end + 1));
+      carry = end + 1 < data.length ? data.subarray(end + 1) : null;
+      st.offset = pos - (carry?.length ?? 0);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  st.days = [...days].sort();
+  return st;
+}
+
+/** What a pass found, as a session shows it. */
+export const promptsOf = (st) => ({
+  prompts: st.ev || st.msg,
+  last: st.ev ? st.lastEv : st.lastMsg,
+  days: st.days,
+});
 
 // ── Files ────────────────────────────────────────────────────────────────────
 
@@ -227,6 +352,11 @@ const chainOf = (pid, parents) => {
 
 function cwdsOf(pids) {
   if (!pids.length) return new Map();
+  if (process.platform === "linux") {
+    const cwds = new Map();
+    for (const pid of pids) { try { cwds.set(pid, fs.readlinkSync(`/proc/${pid}/cwd`)); } catch { /* gone */ } }
+    return cwds;
+  }
   try {
     const text = execFileSync("/usr/sbin/lsof", ["-a", "-d", "cwd", "-Fpn", "-p", pids.join(",")], { encoding: "utf8" });
     const cwds = new Map();
@@ -282,14 +412,17 @@ function liveSessions(sessions) {
 
 function main() {
   const began = Date.now();
-  const cacheDir = arg("cache", null);
-  const limit = Number(arg("limit", 500)) || 500;
+  const given = arg("cache", null);
+  const cacheDir = given === "auto" ? path.join(process.env.XDG_CACHE_HOME || path.join(HOME, ".cache"), "herdr-app", "myazin-sessions") : given;
+  const limit = Number(arg("limit", 0)) || Infinity;
+  const tz = process.env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone || "";
   const cacheFile = cacheDir ? path.join(cacheDir, "index.json") : null;
-  let cache = { version: VERSION, files: {} };
+  let cache = { version: VERSION, tz, files: {} };
   if (cacheFile) {
     try {
       const saved = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
-      if (saved?.version === VERSION && saved.files) cache = saved;
+      // Days are counted in a zone: another zone counts them anew.
+      if (saved?.version === VERSION && saved.tz === tz && saved.files) cache = saved;
     } catch { /* first run */ }
   }
   let names = null;
@@ -302,8 +435,9 @@ function main() {
     let st;
     try { st = fs.statSync(file); } catch { continue; }
     const known = cache.files[file];
+    const same = known && known.size === st.size && known.mtime === st.mtimeMs;
     // Codex titles live in another file: its change re-reads Codex sessions too.
-    const fresh = known && known.size === st.size && known.mtime === st.mtimeMs && (agent !== "codex" || known.names === namesStamp);
+    const fresh = same && (agent !== "codex" || known.names === namesStamp);
     let entry = fresh ? known.entry : undefined;
     if (!fresh) {
       try {
@@ -316,8 +450,14 @@ function main() {
         entry = null;
       }
     }
-    files[file] = { size: st.size, mtime: st.mtimeMs, entry: entry ?? null, ...(agent === "codex" ? { names: namesStamp } : {}) };
-    if (entry) sessions.push({ ...entry, updated: Math.round(st.mtimeMs) });
+    // The prompts: kept while the file is the same, continued when it grew, else read anew.
+    let scan = same ? known.scan : null;
+    if (entry && !scan) {
+      const grew = known?.scan && st.size >= known.size ? known.scan : null;
+      try { scan = scanPrompts(file, agent, st.size, grew); } catch { scan = null; }
+    }
+    files[file] = { size: st.size, mtime: st.mtimeMs, entry: entry ?? null, ...(scan ? { scan } : {}), ...(agent === "codex" ? { names: namesStamp } : {}) };
+    if (entry) sessions.push({ ...entry, updated: Math.round(st.mtimeMs), ...(scan ? promptsOf(scan) : { prompts: 0, last: null, days: [] }) });
   }
   sessions.sort((a, b) => b.updated - a.updated);
   // The same session written to twice (a resumed Codex thread): the newest file wins.
@@ -340,14 +480,22 @@ function main() {
     try {
       fs.mkdirSync(cacheDir, { recursive: true });
       const tmp = `${cacheFile}.${process.pid}`;
-      fs.writeFileSync(tmp, JSON.stringify({ version: VERSION, files }));
+      fs.writeFileSync(tmp, JSON.stringify({ version: VERSION, tz, files }));
       fs.renameSync(tmp, cacheFile);
     } catch { /* next run reads them again */ }
   }
-  process.stdout.write(JSON.stringify({ sessions: shown, total: unique.length, took: Date.now() - began }));
+  process.stdout.write(JSON.stringify({
+    sessions: shown,
+    total: unique.length,
+    took: Date.now() - began,
+    tz,
+    host: os.hostname().split(".")[0],
+    platform: process.platform,
+  }));
 }
 
-// Run, unless a test imports it. The mod starts it through the Stow link, so compare real paths.
-const self = fileURLToPath(import.meta.url);
-const started = (() => { try { return fs.realpathSync(process.argv[1] ?? ""); } catch { return ""; } })();
-if (started === fs.realpathSync(self)) main();
+// Run, unless a test imports it: started as a file (the mod starts it through the Stow link, so
+// compare real paths), or with --run (node -e on another machine).
+const real = (p) => { try { return fs.realpathSync(p); } catch { return ""; } };
+const self = (() => { try { return real(fileURLToPath(import.meta.url)); } catch { return null; } })();
+if (process.argv.includes("--run") || (self && real(process.argv[1] ?? "") === self)) main();

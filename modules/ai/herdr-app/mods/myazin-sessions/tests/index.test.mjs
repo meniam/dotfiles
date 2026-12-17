@@ -4,13 +4,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { claudeSession, codexSession, piSession, codexNames, cleanTitle } from "../index.mjs";
+import { claudeSession, codexSession, piSession, codexNames, cleanTitle, scanPrompts, promptsOf, request } from "../index.mjs";
 
 const ends = (lines) => ({ head: lines.map((l) => JSON.stringify(l)), tail: lines.map((l) => JSON.stringify(l)) });
 
 test("Claude: its own title first, then the AI one, then what was typed", () => {
   const user = { type: "user", sessionId: "c1", cwd: "/w", entrypoint: "cli", message: { role: "user", content: "Почини   вход\nв систему" } };
-  assert.deepEqual(claudeSession("/p/c1.jsonl", ends([user])), { agent: "claude", id: "c1", title: "Почини вход в систему", cwd: "/w" });
+  assert.deepEqual(claudeSession("/p/c1.jsonl", ends([user])), { agent: "claude", id: "c1", title: "Почини вход в систему", cwd: "/w", first: "Почини вход в систему", started: null });
   assert.equal(claudeSession("/p/c1.jsonl", ends([user, { type: "ai-title", aiTitle: "Вход" }])).title, "Вход");
   assert.equal(claudeSession("/p/c1.jsonl", ends([user, { type: "ai-title", aiTitle: "Вход" }, { type: "custom-title", customTitle: "Мой" }])).title, "Мой");
 });
@@ -65,4 +65,33 @@ test("the whole run over a made-up home, newest first, cached the second time", 
   assert.ok(fs.existsSync(path.join(cache, "index.json")));
   assert.deepEqual(run().sessions.map((s) => s.title), ["новое", "среднее", "старое"]);
   fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("Codex: a newer file's user message, without the harness's or an attachment's preamble", () => {
+  const meta = { type: "session_meta", payload: { id: "x2", cwd: "/w", thread_source: "user" } };
+  const agents = { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "# AGENTS.md instructions\n..." }] } };
+  const msg = { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "# Files mentioned by the user:\n\n## a.png: /tmp/a.png\n\n## My request:\nЧто на картинке?" }] } };
+  assert.equal(codexSession("f", ends([meta, agents, msg]), new Map()).title, "Что на картинке?");
+  assert.equal(request("просто текст"), "просто текст");
+});
+
+test("scanPrompts counts the typed prompts, the last one and the days, and continues a grown file", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ms-scan-"));
+  const file = path.join(dir, "c.jsonl");
+  const u = (text, ts) => JSON.stringify({ type: "user", timestamp: ts, message: { role: "user", content: text } });
+  const tool = JSON.stringify({ type: "user", timestamp: "2026-12-02T10:00:00Z", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "x", content: "big" }] } });
+  fs.writeFileSync(file, [u("первый", "2026-12-01T10:00:00Z"), tool, u("<task-notification>x</task-notification>", "2026-12-02T10:00:00Z")].join("\n") + "\n");
+  const one = scanPrompts(file, "claude", fs.statSync(file).size);
+  assert.deepEqual(promptsOf(one), { prompts: 1, last: "первый", days: ["2026-12-01"] });
+  fs.appendFileSync(file, u("второй", "2026-12-05T10:00:00Z") + "\n");
+  const two = scanPrompts(file, "claude", fs.statSync(file).size, one);
+  assert.deepEqual(promptsOf(two), { prompts: 2, last: "второй", days: ["2026-12-01", "2026-12-05"] });
+  // Older Codex: the event and the message are one prompt.
+  const cx = path.join(dir, "x.jsonl");
+  fs.writeFileSync(cx, [
+    JSON.stringify({ type: "event_msg", timestamp: "2026-12-01T10:00:00Z", payload: { type: "user_message", message: "привет" } }),
+    JSON.stringify({ type: "response_item", timestamp: "2026-12-01T10:00:00Z", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "привет" }] } }),
+  ].join("\n") + "\n");
+  assert.equal(promptsOf(scanPrompts(cx, "codex", fs.statSync(cx).size)).prompts, 1);
+  fs.rmSync(dir, { recursive: true, force: true });
 });

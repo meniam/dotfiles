@@ -116,11 +116,17 @@
         },
         "limit": {
           "title": "Sessions listed",
-          "description": "How many of the newest sessions the list holds. A running one is listed even past this.",
+          "description": "How many of the newest sessions the list holds; 0 lists them all, which the calendar needs to count every day. A running one is listed even past this.",
           "type": "integer",
-          "minimum": 20,
-          "maximum": 5000,
-          "default": 500
+          "minimum": 0,
+          "maximum": 100000,
+          "default": 0
+        },
+        "machines": {
+          "title": "Connected machines",
+          "description": "Also lists the sessions on the machines Herdr is connected to (hc machine ls), read there with their own node.",
+          "type": "boolean",
+          "default": true
         },
         "launch": {
           "type": "object",
