@@ -53,3 +53,8 @@ export PATH="/Users/eugene/.kimi-code/bin:$PATH"
 
 # Added by Antigravity CLI installer
 export PATH="/Users/eugene/.local/bin:$PATH"
+
+# Added by LM Studio CLI (lms)
+export PATH="$PATH:/Users/eugene/.lmstudio/bin"
+# End of LM Studio CLI section
+
