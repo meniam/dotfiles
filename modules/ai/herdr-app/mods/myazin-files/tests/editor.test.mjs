@@ -387,6 +387,81 @@ test("a footnote goes on over indented lines; a callout knows its fold", () => {
   assert.equal(shown(8), "End");
 });
 
+const shownOf = ({ core, marks }) => (i) => layoutLine(core.doc.line(i), marks.get(i) ?? [], Infinity).shown;
+
+test("a callout's parameters pick its look: outline, no-title, plain", () => {
+  const m = marksFor("> [!warning|outline] Title\n> body\n\n> [!tip|no-title] short\n\n> [!plain]\n> framed\n\n> [!warning|plain]\n> coloured\n\n> [!info|outline no-title] both\n");
+  const shown = shownOf(m);
+  const { info } = m;
+  assert.equal(shown(0), "  Title");
+  assert.deepEqual(info.get(0).callout, { color: "yellow", icon: "triangle-alert", head: true, fold: "", last: 1, variant: "outline" });
+  assert.deepEqual(info.get(1).callouts.map((c) => [c.variant, c.top, c.end]), [["outline", false, true]]);
+  // No title: the icon's two cells and the text beside it.
+  assert.equal(shown(3), "  short");
+  assert.equal(info.get(3).callout.noTitle, true);
+  // `[!plain]`: no icon, and a header with nothing else takes no room; the frame starts a line down.
+  assert.equal(shown(5), "");
+  assert.ok(info.get(5).bare);
+  assert.equal(info.get(5).callout.icon, null);
+  assert.equal(info.get(5).callouts[0].top, false);
+  assert.equal(info.get(6).callouts[0].top, true);
+  // `[!warning|plain]` keeps the colour of its kind.
+  assert.equal(info.get(9).callout.color, "yellow");
+  assert.equal(info.get(9).callouts[0].variant, "plain");
+  assert.equal(info.get(11).callout.variant, "outline");
+  assert.equal(info.get(11).callout.noTitle, true);
+});
+
+test("a callout inside a quote or another callout steps in by its own mark", () => {
+  const m = marksFor("> Quote\n>\n> > [!warning] Nested\n> > body\n> >\n> > > [!abstract]- Deep\n> > > deeper\n\n> [!note] Outer\n> > [!tip] Inner\n> > text\n");
+  const shown = shownOf(m);
+  const { info } = m;
+  // A quote's bar, then the callout without its own `>`.
+  assert.equal(shown(2), "│   Nested");
+  assert.equal(shown(3), "│ body");
+  assert.equal(shown(5), "│     Deep");
+  assert.deepEqual(info.get(5).callouts.map((c) => c.level), [0, 1]);
+  assert.equal(info.get(5).callout.fold, "-");
+  assert.equal(info.get(5).callout.last, 6);
+  assert.equal(shown(6), "│   deeper");
+  // A callout in a callout: the inner one is one step in.
+  assert.equal(shown(8), "  Outer");
+  assert.equal(shown(9), "    Inner");
+  assert.equal(shown(10), "  text");
+  assert.deepEqual(info.get(9).callouts.map((c) => [c.level, c.top]), [[0, false], [1, true]]);
+  assert.deepEqual(info.get(10).callouts.map((c) => [c.level, c.end]), [[0, true], [1, true]]);
+});
+
+test("==highlight== hides its marks and keeps what's inside; %%comments%% hide", () => {
+  const m = marksFor("a ==plain== b ==🔴red **bold**== c\n\nx == y == z and `==code==`\n\ntext %%note%% more\n\n%%\nover\n`lines`\n%%\n\nafter %%\nnot closed\n");
+  const shown = shownOf(m);
+  const { info } = m;
+  assert.equal(shown(0), "a plain b red bold c");
+  assert.deepEqual(info.get(0).hl, [{ from: 4, to: 9, color: "pink" }, { from: 18, to: 30, color: "red" }]);
+  // Spaces after `==` keep it text; code keeps its marks.
+  assert.equal(shown(2), "x == y == z and ==code==");
+  assert.equal(info.get(2)?.hl, undefined);
+  assert.equal(shown(4), "text  more");
+  // A comment over lines hides each of them and takes no room.
+  for (const n of [6, 7, 8, 9]) assert.ok(info.get(n).bare, `line ${n}`);
+  assert.equal(shown(11), "after %%");
+  assert.equal(info.get(11)?.bare, undefined);
+});
+
+test("Obsidian's task statuses show a sign and don't toggle", () => {
+  const m = marksFor("- [/] doing\n- [>] moved\n- [?] q\n- [-] cancelled\n- [x] done\n- [ ] todo\n- [!x] not a status\n");
+  const shown = shownOf(m);
+  const { info } = m;
+  assert.equal(shown(0), "   doing");
+  assert.equal(info.get(0).task.status, "/");
+  assert.equal(info.get(3).task.status, "-");
+  assert.ok(info.get(3).done);
+  assert.equal(info.get(4).task.status, undefined);
+  assert.equal(info.get(4).task.done, true);
+  assert.equal(info.get(5).task.status, undefined);
+  assert.equal(info.get(6)?.task, undefined);
+});
+
 test("Obsidian's picture embeds are pictures; a note embed isn't", async () => {
   const { imageLine } = await import("../files/model.js");
   assert.deepEqual(imageLine("![[cat.png|300]]", new Map(), "/n").items, [{ alt: "", path: "/n/cat.png", href: null, width: 300, height: undefined }]);

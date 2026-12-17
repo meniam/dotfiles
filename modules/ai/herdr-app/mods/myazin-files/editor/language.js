@@ -58,6 +58,11 @@ const PARSERS = {
 //   Frontmatter   YAML between `---` lines at the very top (SKILL.md, notes)
 //   WikiLink      `[[Note]]`, `[[Note#Heading|shown]]`, `![[embed]]`
 //   FootnoteRef   `[^1]` in the text; FootnoteDef `[^1]: the note` on a line of its own
+//   Highlight     `==text==`, with a colour after the opening mark: `==🔴text==` (Help's markup)
+//   ObsidianComment `%%text%%` in a paragraph, or over lines: hidden in the preview
+const HIGHLIGHT_EMOJI = { "🔴": "red", "🟠": "orange", "🟡": "yellow", "🟢": "green", "🔵": "blue", "🟣": "purple" };
+// A comment that starts a block and doesn't end on its line is looked for this many lines on.
+const COMMENT_REACH = 400;
 const MARKDOWN_MORE = {
   defineNodes: [
     { name: "Frontmatter", block: true },
@@ -69,8 +74,37 @@ const MARKDOWN_MORE = {
     { name: "FootnoteRef", style: t.link },
     { name: "FootnoteDef", block: true },
     { name: "FootnoteLabel", style: t.link },
+    { name: "Highlight" },
+    { name: "HighlightMark", style: t.processingInstruction },
+    { name: "ObsidianComment", style: t.comment },
+    { name: "ObsidianCommentBlock", block: true, style: t.comment },
   ],
   parseBlock: [
+    {
+      name: "ObsidianCommentBlock",
+      before: "LinkReference",
+      parse(cx, line) {
+        // Only at the top of the document: inside a quote or a list the text has prefixes.
+        if (line.depth > 0 || line.indent > 3) return false;
+        const at = line.text.indexOf("%%");
+        if (at < 0 || line.text.slice(0, at).trim()) return false;
+        // Closed on its own line: the paragraph's inline comment takes it.
+        if (line.text.indexOf("%%", at + 2) >= 0) return false;
+        // The closing mark is looked for in the text ahead, not line by line: a refused
+        // block must not have moved the parser. Never to the end of a long file.
+        const from = cx.lineStart + at;
+        const ahead = cx.input.read(from + 2, Math.min(cx.input.length, from + 2 + COMMENT_REACH * 80));
+        const close = ahead.indexOf("%%");
+        if (close < 0) return false;
+        const end = from + 2 + close + 2;
+        // Text after the closing mark on its line goes on as a paragraph: not a block then.
+        const rest = /^[^\n]*/.exec(ahead.slice(close + 2))[0];
+        if (rest.trim()) return false;
+        while (cx.lineStart < end && cx.nextLine());
+        cx.addElement(cx.elt("ObsidianCommentBlock", from, end));
+        return true;
+      },
+    },
     {
       name: "Frontmatter",
       before: "HorizontalRule",
@@ -138,6 +172,37 @@ const MARKDOWN_MORE = {
       },
     },
     {
+      name: "Highlight",
+      before: "Emphasis",
+      parse(cx, next, pos) {
+        if (next !== 61 || cx.char(pos + 1) !== 61 || cx.char(pos + 2) === 61) return -1;
+        // `==` then an optional colour emoji, then the text, which doesn't start with a space.
+        const body = cx.slice(pos + 2, cx.end);
+        const emoji = HIGHLIGHT_EMOJI[body.slice(0, 2)] ? 2 : 0;
+        if (!body[emoji] || /\s/.test(body[emoji])) return -1;
+        let close = body.indexOf("==", emoji + 1);
+        while (close >= 0 && (/\s/.test(body[close - 1]) || body[close + 2] === "=")) close = body.indexOf("==", close + 1);
+        if (close < 0) return -1;
+        const from = pos + 2 + emoji;
+        const kids = [cx.elt("HighlightMark", pos, from)];
+        // What is inside is parsed as inline markdown of its own: bold, links and the like.
+        for (const kid of cx.parser.parseInline(body.slice(emoji, close), from)) kids.push(kid);
+        const end = pos + 2 + close + 2;
+        kids.push(cx.elt("HighlightMark", end - 2, end));
+        return cx.addElement(cx.elt("Highlight", pos, end, kids));
+      },
+    },
+    {
+      name: "ObsidianComment",
+      before: "Emphasis",
+      parse(cx, next, pos) {
+        if (next !== 37 || cx.char(pos + 1) !== 37) return -1;
+        const close = cx.slice(pos + 2, cx.end).indexOf("%%");
+        if (close < 0) return -1;
+        return cx.addElement(cx.elt("ObsidianComment", pos, pos + 2 + close + 2));
+      },
+    },
+    {
       name: "FootnoteRef",
       before: "Link",
       parse(cx, next, pos) {
@@ -181,8 +246,13 @@ const CALLOUTS = {
   bug: ["bug", "red", "circle-x"],
   example: ["example", "purple", "list"],
   quote: ["quote", "gray", "quote"], cite: ["quote", "gray", "quote"],
+  plain: ["plain", "gray", null],
 };
-const CALLOUT = /^[ \t]*>[ \t]*\[!([A-Za-z-]+)\]([+-]?)[ \t]*(.*)$/;
+// A callout's first line from its own `>`: `> [!kind|params]-+ title`. `|outline`, `|no-title`
+// and `|plain` are the Help markup's parameters; Obsidian itself ignores what follows the kind.
+// A task's status after its list mark: [whitespace, status].
+const TASK_STATUS = /^([ \t]+)\[([/>?!-])\](?=[ \t]|$)/;
+const CALLOUT = /^>[ \t]*\[!([A-Za-z-]+)((?:\|[^\]\n]*)?)\]([+-]?)[ \t]*(.*)$/;
 
 function scriptIsJs(attrs) {
   const type = (attrs.type ?? "").toLowerCase();
@@ -617,8 +687,8 @@ export class Syntax {
     const eachLine = (from, to, fn) => {
       for (let line = doc.lineAt(from), last = doc.lineAt(to); line <= last; line++) fn(about(line), line);
     };
-    // Blockquotes that are callouts, by where they start: their `>` hides.
-    const callouts = new Set();
+    // Blockquotes that are callouts, by where they start, with how many callouts are around them.
+    const callouts = new Map();
     // HTML lines whose tags aren't looked at yet: line -> [from, to, comment].
     const htmlLater = new Map();
     // HTML's tags hide, a <summary> shows as ▸; a line of nothing but tags is bare.
@@ -717,9 +787,18 @@ export class Syntax {
           } else if (name === "LinkMark" && parent === "Autolink") add(node.from, node.to);
           else if (name === "ListMark") {
             const mark = doc.slice(node.from, node.to);
+            const lineEnd = doc.lineEnd(doc.lineAt(node.from));
+            // Obsidian's other task statuses, `[/]` `[>]` `[?]` `[-]` `[!]`: Lezer reads them as a link.
+            const status = node.node.nextSibling?.name === "Task" ? null : TASK_STATUS.exec(doc.slice(node.to, Math.min(lineEnd, node.to + 8)));
             // A task's bullet goes: the box stands for it.
-            if (node.node.nextSibling?.name === "Task") add(node.from, Math.min(node.to + 1, doc.lineEnd(doc.lineAt(node.from))));
-            else if (mark === "-" || mark === "*" || mark === "+") add(node.from, node.to, "•");
+            if (node.node.nextSibling?.name === "Task") add(node.from, Math.min(node.to + 1, lineEnd));
+            else if (status) {
+              const line = about(doc.lineAt(node.from));
+              const boxFrom = node.to + status[1].length;
+              line.task = { from: boxFrom, to: boxFrom + 3, done: false, status: status[2] };
+              if (status[2] === "-") line.done = true;
+              add(node.from, boxFrom + 3, "  ", "task", { status: status[2] });
+            } else if (mark === "-" || mark === "*" || mark === "+") add(node.from, node.to, "•");
           } else if (name === "TaskMarker") {
             const done = /x/i.test(doc.slice(node.from, node.to));
             const line = about(doc.lineAt(node.from));
@@ -729,28 +808,65 @@ export class Syntax {
             add(node.from, node.to, "  ", "task", { done });
           } else if (name === "QuoteMark") {
             about(doc.lineAt(node.from)).quote = true;
-            // A callout's own `> ` goes: its background marks it.
-            let quote = node.node.parent;
-            while (quote && quote.name !== "Blockquote") quote = quote.parent;
-            if (callouts.has(quote?.from)) add(node.from, doc.charAt(node.to) === " " ? node.to + 1 : node.to);
+            // The k-th `>` of a line is the k-th quote around it, outermost first; Lezer hangs
+            // the marks of a nested quote's lines on one node, so the count decides, not the parent.
+            const chain = [];
+            for (let q = node.node.parent; q; q = q.parent) if (q.name === "Blockquote") chain.unshift(q);
+            let k = 0;
+            for (let c = doc.lineStart(doc.lineAt(node.from)); c < node.from; c++) if (doc.charAt(c) === ">") k++;
+            const owner = chain[Math.min(k, chain.length - 1)];
+            const level = owner ? callouts.get(owner.from) : undefined;
+            // A callout's own `> ` goes (a nested one's leaves two cells of step): its box marks it.
+            if (level !== undefined) add(node.from, doc.charAt(node.to) === " " ? node.to + 1 : node.to, level > 0 ? "  " : "");
             else add(node.from, node.to, "│", "quote");
           } else if (name === "Blockquote") {
-            // `> [!note] Title`, Obsidian's callout: a tinted block, an icon and the title.
+            // `> [!note] Title`, Obsidian's callout: a tinted block, an icon and the title. A
+            // quote inside a quote or callout can be one too.
             const first = doc.lineAt(node.from);
-            const m = doc.lineStart(first) === node.from || /^[ \t]*$/.test(doc.slice(doc.lineStart(first), node.from)) ? CALLOUT.exec(doc.line(first)) : null;
-            if (m && !about(first).callout) {
+            const lineFrom = doc.lineStart(first);
+            const head = doc.slice(node.from, doc.lineEnd(first));
+            const m = /^[ \t>]*$/.test(doc.slice(lineFrom, node.from)) ? CALLOUT.exec(head) : null;
+            if (m && !callouts.has(node.from)) {
+              const params = m[2].toLowerCase().split(/[|\s]+/).filter(Boolean);
               const [kind, color, icon] = CALLOUTS[m[1].toLowerCase()] ?? CALLOUTS.note;
-              callouts.add(node.from);
-              eachLine(node.from, node.to, (line) => (line.callout = { color, of: first }));
-              about(first).callout = { color, icon, head: true, fold: m[2], last: doc.lineAt(node.to) };
-              about(doc.lineAt(node.to)).callout.end = true;
-              const start = doc.lineStart(first);
+              const plain = kind === "plain" || params.includes("plain");
+              const variant = plain ? "plain" : params.includes("outline") ? "outline" : "fill";
+              // `plain` has neither icon nor title; `no-title` keeps the icon and the text beside it.
+              const noTitle = plain || params.includes("no-title");
+              const last = doc.lineAt(node.to);
+              // The callouts around this one, as far as they are callouts: its step.
+              let level = 0;
+              for (let q = node.node.parent; q; q = q.parent) if (q.name === "Blockquote" && callouts.has(q.from)) level++;
+              callouts.set(node.from, level);
+              // A header with nothing on it but `[!plain]` takes no room: the box starts a line down.
+              const empty = plain && !m[4].trim() && !m[3];
+              // The cells its content starts after, the same on every line of the box: a quote's
+              // bar and its space, a callout inside another one steps in by two.
+              let lead = level > 0 ? 2 : 0;
+              for (let q = node.node.parent; q; q = q.parent) if (q.name === "Blockquote") lead += callouts.has(q.from) ? (callouts.get(q.from) > 0 ? 2 : 0) : 2;
+              const entry = { color: kind === "plain" ? null : color, variant, level, of: first, lead };
+              eachLine(node.from, node.to, (line, n) => {
+                line.callout = { color: entry.color, of: first };
+                (line.callouts ??= []).push({ ...entry, top: n === (empty ? first + 1 : first), end: n === last, lastLine: last });
+              });
+              about(first).callout = {
+                color: entry.color,
+                icon: plain ? null : icon,
+                head: true,
+                fold: m[3],
+                last,
+                ...(variant === "fill" ? {} : { variant }),
+                ...(noTitle ? { noTitle: true } : {}),
+              };
+              about(last).callout.end = true;
+              if (empty) about(first).bare = true;
               const text = doc.line(first);
-              const at = text.indexOf("[!");
-              let to = text.indexOf("]", at) + 1 + m[2].length;
+              const at = head.indexOf("[!") + (node.from - lineFrom);
+              let to = text.indexOf("]", at) + 1 + m[3].length;
               while (text[to] === " " || text[to] === "\t") to++;
               // Two cells for the icon, then the title, or the kind's name when it has none.
-              add(start + at, start + to, m[3] ? "  " : `  ${kind[0].toUpperCase()}${kind.slice(1)}`, "callout");
+              const shown = plain ? "" : noTitle || m[4] ? "  " : `  ${kind[0].toUpperCase()}${kind.slice(1)}`;
+              add(doc.lineStart(first) + at, doc.lineStart(first) + to, shown, "callout");
             }
           }
           else if (name === "HorizontalRule") add(node.from, node.to, "─", "meta", { rule: true });
@@ -788,6 +904,38 @@ export class Syntax {
           } else if ((name === "HTMLTag" || name === "Comment") && !about(doc.lineAt(node.from)).code) {
             const tag = doc.slice(node.from, node.to);
             if (!/^<img\b/i.test(tag) && (name === "Comment" ? tag.startsWith("<!--") : true)) add(node.from, node.to);
+          }
+          else if (name === "Highlight") {
+            // `==text==`: the marks hide, the text between them takes a background (views/live.js).
+            const [open, close] = node.node.getChildren("HighlightMark");
+            if (open && close) {
+              const color = HIGHLIGHT_EMOJI[doc.slice(open.from + 2, open.to)] ?? "pink";
+              for (let at = open.to; at < close.from; ) {
+                const line = doc.lineAt(at);
+                const start = doc.lineStart(line);
+                const end = Math.min(close.from, doc.lineEnd(line));
+                if (end > at) (about(line).hl ??= []).push({ from: at - start, to: end - start, color });
+                at = doc.lineEnd(line) + 1;
+              }
+            }
+          } else if (name === "HighlightMark") add(node.from, node.to);
+          else if (name === "ObsidianComment" || name === "ObsidianCommentBlock") {
+            // `%%note%%` is the author's: it hides, and a line with nothing else takes no room.
+            add(node.from, node.to);
+            for (let n = doc.lineAt(node.from), last = doc.lineAt(node.to); n <= last; n++) {
+              const start = doc.lineStart(n);
+              const line = about(n);
+              (line.comments ??= []).push([Math.max(node.from, start) - start, Math.min(node.to, doc.lineEnd(n)) - start]);
+              // What's left of the line once every comment on it is cut out; nothing: no room.
+              let rest = "";
+              let at = 0;
+              const text = doc.line(n);
+              for (const [a, b] of [...line.comments].sort((x, y) => x[0] - y[0])) {
+                rest += text.slice(at, a);
+                at = Math.max(at, b);
+              }
+              if (!(rest + text.slice(at)).trim()) line.bare = true;
+            }
           }
           else if (name === "Escape") add(node.from, node.from + 1);
           else if (name === "Table") {

@@ -33,6 +33,12 @@ dotfiles. Новый мод перенеси туда же и добавь сс�
   VS Code; открывает пути по Cmd-клику в терминале (`link_handlers`). Кнопка Edit
   включает свой редактор с подсветкой Lezer (`editor/`, `views/editor.js`), у
   markdown есть живой режим без разметки (`editor/layout.js`, `views/live.js`);
+  он же рисует Preview. Синтаксис Obsidian и Help 4p-ai-harness (справочник
+  `4p-ai-harness/.agents/skills/glavred/references/help-markup.md`): плашки
+  `[!тип|outline|no-title|plain]` со сгибом `-`/`+` и вложенностью, `==маркер==`
+  с цветом по эмодзи, `%%комментарий%%` (скрыт), статусы задач `[/] [>] [?] [-] [!]`,
+  вики-ссылки, сноски. Разбор в `editor/language.js` (`MARKDOWN_MORE`, `CALLOUT`),
+  рамки и фон в `views/live.js` (`calloutBoxes`), тесты `tests/live-callout.test.mjs`;
   `vendor/lezer.js` пересобирает `modules/ai/herdr-app/build/lezer/build.sh`.
   Основа: Better Files.
   Git живёт в том же моде, папка `changes/` (раньше мод `myazin-git`). В панели

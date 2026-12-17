@@ -11,7 +11,7 @@
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { colAt, layoutLine, placeOf, spanRows } from "../editor/layout.js";
-import { Icon, codeSize } from "./ui.js";
+import { Icon, codeSize, hairline } from "./ui.js";
 import { LIVE_MAX_CHARS, REFERENCE, headingAnchor, imageLine, parentOf } from "../files/model.js";
 import { appHome, exec, settings, theme } from "herdr";
 import { isLight } from "../files/file-icons.js";
@@ -78,7 +78,13 @@ const JOIN_PARAGRAPHS = false;
 // Lines laid out exactly on each side of the screen; further ones get a guessed height.
 const NEAR_LINES = 120;
 // A callout that folds, `> [!note]-` or `+`: its sign.
-const FOLD_SIGN = /^[ \t]*>[ \t]*\[![A-Za-z-]+\]([+-])/;
+const FOLD_SIGN = /^[ \t]*>[ \t]*\[![A-Za-z-]+(?:\|[^\]\n]*)?\]([+-])/;
+// A quote's lines that may hold a callout that folds, `> > [!faq]-`: a quick test, then the title's own.
+const NESTED_HINT = /\[![A-Za-z-]+(?:\|[^\]\n]*)?\][+-]/;
+const NESTED_FOLD = /^[ \t]*((?:>[ \t]*)+)\[![A-Za-z-]+(?:\|[^\]\n]*)?\]([+-])/;
+const QUOTE_DEPTH = /^[ \t]*(?:>[ \t]*)+/;
+// What remembers that the callout titled on `line` was opened or closed by a click.
+const foldKey = (doc, line) => `${line}:${doc.line(line)}`;
 // How long a redraw may parse the text it shows, in ms.
 const PARSE_SCREEN_MS = 20;
 const rowHeight = () => Math.round(codeSize() * 1.6);
@@ -193,11 +199,35 @@ export const liveMethods = {
     const refs = this.edRefs.refs;
     // Folded callouts as line ranges, read from their first line alone: what's folded away is
     // never worked out. [first, last] pairs, in order.
-    const folds = [];
+    const ranges = [];
     for (const block of quotes) {
       const sign = FOLD_SIGN.exec(doc.line(block.first))?.[1];
-      if (!sign || (a <= block.last && b >= block.first)) continue;
-      if (this.edFold?.get(doc.line(block.first)) ?? sign === "-") folds.push(block.first, block.last);
+      if (sign && !(a <= block.last && b >= block.first) && (this.edFold?.get(foldKey(doc, block.first)) ?? sign === "-")) ranges.push([block.first, block.last]);
+      // Callouts inside the quote, `> > [!faq]-`: found in its lines around the screen, so a
+      // fold whose title is off the screen still hides its body.
+      if (block.last >= nearFrom && block.first <= nearTo && NESTED_HINT.test(doc.slice(doc.lineStart(block.first), doc.lineEnd(block.last)))) {
+        for (let n = block.first; n <= Math.min(block.last, nearTo); n++) {
+          const m = NESTED_FOLD.exec(doc.line(n));
+          if (!m) continue;
+          const depth = m[1].split(">").length - 1;
+          // A callout starts a quote of its own: the line before is outside it, one step less deep.
+          const before = n === block.first ? 0 : (doc.line(n - 1).match(QUOTE_DEPTH)?.[0].split(">").length ?? 1) - 1;
+          if (depth < 2 || before >= depth) continue;
+          let end = n;
+          while (end + 1 <= block.last && (doc.line(end + 1).match(QUOTE_DEPTH)?.[0].split(">").length ?? 1) - 1 >= depth) end++;
+          if (!(a <= end && b >= n) && (this.edFold?.get(foldKey(doc, n)) ?? m[2] === "-")) ranges.push([n, end]);
+        }
+      }
+    }
+    // In order of where they start, and one inside another folded one goes: the pairs are
+    // read by a pointer that only moves down.
+    ranges.sort((x, y) => x[0] - y[0] || y[1] - x[1]);
+    const folds = [];
+    const foldHeads = new Set();
+    for (const [from, to] of ranges) {
+      if (folds.length && from <= folds[folds.length - 1]) continue;
+      folds.push(from, to);
+      foldHeads.add(from);
     }
     let fold = 0;
     const folder = this.file ? parentOf(this.file.path) : "";
@@ -316,7 +346,7 @@ export const liveMethods = {
       const editing = i >= a && i <= b;
       // A line of nothing but pictures shows them, as Rich does; being edited, it shows its
       // text and the pictures under it. Pictures on another machine can't be read from here.
-      const found = !this.file?.on && !joined && !about.code && /[!<]/.test(text) ? imageLine(text, refs, folder) : null;
+      const found = !this.file?.on && !joined && !about.code && !about.comments && /[!<]/.test(text) ? imageLine(text, refs, folder) : null;
       // A ```mermaid block shows its picture once drawn, unless a line of it is being edited.
       const diagram = about.mermaid && !(a <= about.mermaid.last && b >= i) ? this.liveDiagram(about.mermaid.source, dark) : null;
       if (diagram) diagramTo = about.mermaid.last;
@@ -327,7 +357,7 @@ export const liveMethods = {
       const picKey = (diagram ?? found) ? (diagram ?? found).items.map((item) => item.url ?? item.path ?? item.alt).join("\n") : null;
       // A line of nothing but HTML tags (`</details>`, a comment) takes no room.
       // A folded callout shows only its title.
-      const folded = Boolean(about.callout?.head) && folds.includes(i);
+      const folded = Boolean(about.callout?.head) && foldHeads.has(i);
       const hidden = inDiagram || (Boolean(about.bare) && !editing && !pics);
       const own = editing ? null : joined ? joined : pics ? HIDE_ALL(text) : (marks.get(i) ?? null);
       const sig = own ? own.map((m) => `${m.from},${m.to},${m.text}`).join(";") : "";
@@ -343,7 +373,7 @@ export const liveMethods = {
       const layout = made ?? (hidden ? null : layoutLine(text, own ?? [], cells, TAB_SIZE));
       const picH = diagram || found ? Math.max(base, Math.round(this.edPicH.get(picKey) ?? base)) : 0;
       const rowH = pics ? picH : Math.round(base * scale);
-      const gap = about.heading && i > 0 ? Math.round(base * HEADING_GAP) : 0;
+      const gap = about.heading && i > 0 && !about.callouts ? Math.round(base * HEADING_GAP) : 0;
       const tableHead = about.table ? (info.get(i - 1)?.table ? (lines[i - 1].tableHead ?? i) : i) : undefined;
       const belowH = below ? picH : 0;
       const height = hidden ? 0 : gap + rowH * layout.rows.length + belowH;
@@ -465,7 +495,7 @@ export const liveMethods = {
   liveFolded(head, info, a, b) {
     const callout = info.get(head)?.callout;
     if (!callout?.fold || (a <= callout.last && b >= head)) return false;
-    return this.edFold?.get(this.ed.doc.line(head)) ?? callout.fold === "-";
+    return this.edFold?.get(foldKey(this.ed.doc, head)) ?? callout.fold === "-";
   },
 
   // The title line of a foldable callout under a point, or -1. In the preview its whole title
@@ -485,7 +515,7 @@ export const liveMethods = {
     const [a, b] = this.liveActive();
     const folded = this.liveFolded(head, this.edSyntax.markdown(this.ed.doc).info, a, b);
     this.edFold ??= new Map();
-    this.edFold.set(this.ed.doc.line(head), !folded);
+    this.edFold.set(foldKey(this.ed.doc, head), !folded);
     this.edFoldV = (this.edFoldV ?? 0) + 1;
     cx.notify();
   },
@@ -495,7 +525,7 @@ export const liveMethods = {
     const spot = this.liveSpot(point.x - this.gutterWidth() - this.liveLeft(), point.y + this.edScrollTop - LIVE_TOP);
     if (!spot) return null;
     const L = this.liveLayout().lines[spot.line];
-    if (!L.info.task) return null;
+    if (!L.info.task || L.info.task.status) return null;
     const row = L.layout.rows[spot.row];
     const cell = row.start + Math.floor(spot.cell - (row.indent ?? 0));
     return L.layout.kinds[cell] === "task" ? L.info.task : null;
@@ -656,6 +686,8 @@ export const liveMethods = {
       if (!info.code && !table)
         for (const run of runs ?? [])
           if (run.kind === "code") span(run.from, Math.min(run.to, text.length), codeBg, `ed-icode-${i}-${run.from}`);
+      // `==text==`: a background under the text, its marks gone.
+      if (info.hl && !table) for (const h of info.hl) span(h.from, Math.min(h.to, text.length), highlightColor(t, h.color), `ed-hl-${i}-${h.from}`);
       if (selFrom < selTo && selFrom <= end && selTo >= start && !(selTo === start && selFrom < start)) {
         const a = Math.max(selFrom, start) - start;
         const b = Math.min(selTo, end) - start;
@@ -734,19 +766,7 @@ export const liveMethods = {
                       .when(codeEnd && r === layout.rows.length - 1, (el) => el.rounded_b(6)),
                   ),
                 )
-                .when(Boolean(callout), (el) =>
-                  el.child(
-                    div()
-                      .absolute()
-                      .top(0)
-                      .h_full()
-                      .left(left - CODE_INSET)
-                      .w(wrap * charW + CODE_INSET * 2)
-                      .bg(`${callout}1f`)
-                      .when(Boolean(info.callout?.head) && r === 0, (el) => el.rounded_t(6))
-                      .when(Boolean(info.callout?.end || L.folded) && r === layout.rows.length - 1, (el) => el.rounded_b(6)),
-                  ),
-                )
+                .children(calloutBoxes(t, L, i, r, left, wrap * charW, cw))
                 .children(layers[r])
                 .when(Boolean(L.pics), (el) => el.child(this.livePictures(L, i, left, wrap * charW)))
                 .when(!L.pics, (el) => el.child(clip(
@@ -794,7 +814,7 @@ export const liveMethods = {
                   const at = layout.kinds.indexOf("callout");
                   return at < 0 ? el : el.child(CalloutIcon({ icon: info.callout.icon, color: callout, x: lx + (at - from) * cw, cw, rowH }));
                 })
-                .when(task >= from && task < to, (el) => el.child(TaskBox({ t, id: `ed-task-${i}`, done: info.task?.done, x: lx + (task - from) * cw, cw, rowH, accent: colors.link, locked: false })))
+                .when(task >= from && task < to, (el) => el.child(TaskBox({ t, id: `ed-task-${i}`, done: info.task?.done, status: info.task?.status, x: lx + (task - from) * cw, cw, rowH, accent: colors.link, locked: false })))
                 .when(caret, (el) =>
                   el.child(
                     div()
@@ -906,6 +926,56 @@ Object.assign(liveMethods, {
   },
 });
 
+const TASK_SIGNS = {
+  "/": { icon: "chevron-right", color: "ansi3" },
+  ">": { icon: "chevron-right", color: "ansi6" },
+  "?": { icon: "circle-help", color: "ansi5" },
+  "-": { icon: "close", color: "dim" },
+  "!": { icon: "triangle-alert", color: "ansi1" },
+};
+
+// A `==highlight==`'s background: its colour at about a quarter strength.
+const HIGHLIGHT_COLORS = { red: ["ansi1", "#f38ba8"], orange: [null, "#fab387"], yellow: ["ansi3", "#f9e2af"], green: ["ansi2", "#a6e3a1"], blue: ["ansi4", "#89b4fa"], purple: ["ansi5", "#cba6f7"], pink: [null, "#f5c2e7"] };
+function highlightColor(t, name) {
+  const [slot, fallback] = HIGHLIGHT_COLORS[name] ?? HIGHLIGHT_COLORS.pink;
+  return `${(slot && t[slot] ? t[slot] : fallback).slice(0, 7)}44`;
+}
+
+// The boxes of the callouts a line is in, outermost first, as one row of it shows them: a fill
+// for a plain callout, a frame for `|outline`, a frame in the border colour for `|plain`. The
+// sides are on every row; the top is on the callout's first row, the bottom on its last
+// (the title row when it is folded), and a nested box steps in by the cells of its own mark.
+function calloutBoxes(t, L, i, r, left, width, cw) {
+  const stack = L.info.callouts;
+  if (!stack) return [];
+  const rows = L.layout.rows.length;
+  const folded = L.folded ? L.info.callout?.last : -1;
+  return stack.map((e, n) => {
+    const color = e.color ? calloutColor(t, e.color) : (t.border ?? t.dim);
+    const lead = e.lead;
+    const top = e.top && r === 0;
+    const end = (e.end || (folded >= 0 && folded >= e.lastLine)) && r === rows - 1;
+    const box = div()
+      .id(`ed-callout-${i}-${n}-${r}`)
+      .absolute()
+      .top(0)
+      .h_full()
+      .left(left - CODE_INSET + Math.round(lead * cw))
+      .w(width + CODE_INSET * 2 - Math.round(lead * cw) - e.level * 4)
+      .when(top, (el) => el.rounded_t(6))
+      .when(end, (el) => el.rounded_b(6));
+    if (e.variant === "fill") return box.bg(`${color}1f`);
+    // A frame over the page's own colour: a nested one would show the box around it through.
+    return box
+      .border_color(color)
+      .border_l(hairline())
+      .border_r(hairline())
+      .when(top, (el) => el.border_t(hairline()))
+      .when(end, (el) => el.border_b(hairline()))
+      .when(n > 0, (el) => el.bg(t.background));
+  });
+}
+
 // Obsidian's callout colours, from the theme's terminal colours.
 const CALLOUT_COLORS = { blue: "ansi4", cyan: "ansi6", green: "ansi2", yellow: "ansi3", red: "ansi1", purple: "ansi5" };
 function calloutColor(t, name) {
@@ -942,8 +1012,26 @@ function Fade({ t, x, side }) {
 
 // A task's box over the two cells markdown's `[ ]` became: empty, or filled and ticked.
 // A locked one takes no clicks.
-function TaskBox({ t, id, done, x, cw, rowH, accent, locked }) {
+function TaskBox({ t, id, done, status, x, cw, rowH, accent, locked }) {
   const side = Math.round(Math.min(rowH * 0.6, cw * 1.8));
+  // Obsidian's other statuses: `[/]` in progress, `[>]` moved, `[?]` a question, `[-]` cancelled,
+  // `[!]` important. They show their sign and take no click (liveTaskAt).
+  const mark = status && TASK_SIGNS[status];
+  if (mark)
+    return div()
+      .id(id)
+      .absolute()
+      .top(Math.round((rowH - side) / 2))
+      .left(x + Math.round((cw * 2 - side) / 2))
+      .size(side)
+      .rounded(4)
+      .border_1()
+      .border_color(status === "-" ? t.dim : (t[mark.color] ?? accent))
+      .text_color(status === "-" ? t.dim : (t[mark.color] ?? accent))
+      .flex()
+      .items_center()
+      .justify_center()
+      .child(Icon(mark.icon, Math.round(side * 0.8)));
   return div()
     .id(id)
     .absolute()
@@ -970,7 +1058,7 @@ function cellKinds(layout, text, runs, info) {
     const kind = col < 0 ? layout.kinds[i] : byCol[col];
     if (info.fence && col >= 0) return "meta";
     // A callout's title takes its colour.
-    if (info.callout?.head && kind !== "meta") return "callout";
+    if (info.callout?.head && kind !== "meta" && kind !== "quote" && (col < 0 || !info.callout.noTitle)) return "callout";
     if (info.quote && kind === "comment") return null;
     return kind;
   });
