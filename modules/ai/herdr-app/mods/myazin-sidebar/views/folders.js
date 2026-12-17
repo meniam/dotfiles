@@ -48,6 +48,12 @@ export function machineColor(machine, colors = shared(MACHINE_COLORS_KEY) ?? {})
   return MACHINE_PALETTE[h % MACHINE_PALETTE.length];
 }
 
+// A machine color as paint: a picked palette name (ansi6) becomes its #hex; null stays null.
+export function machinePaint(color) {
+  if (!color) return null;
+  return color.startsWith("#") ? color : (AVATAR_COLORS[color] ?? null);
+}
+
 export function setMachineColor(machine, color) {
   const next = { ...(shared(MACHINE_COLORS_KEY) ?? {}) };
   if (color) next[keyOf(machine)] = color;

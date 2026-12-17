@@ -36,6 +36,7 @@ import {
   ASK,
   colorFill,
   machineColor,
+  machinePaint,
   foldersOf,
   folderFor,
   putInFolder,
@@ -419,7 +420,7 @@ export class Spaces {
 
   // A machine's color for its icon, name and line: picked in its menu, else from its name.
   machineTone(m) {
-    return machineColor(m, this.renderFrame?.machineColors ?? shared(MACHINE_COLORS_KEY) ?? {});
+    return machinePaint(machineColor(m, this.renderFrame?.machineColors ?? shared(MACHINE_COLORS_KEY) ?? {}));
   }
 
   // How many of these rows' agents work or need you, summed.

@@ -18,6 +18,7 @@ import {
   COLOR_GRID,
   colorFill,
   machineColor,
+  machinePaint,
   setMachineColor,
   foldersOf,
   changeFolders,
@@ -266,6 +267,7 @@ export class MachineMenu {
     const t = theme();
     const { machine = null, state = null } = props() ?? {};
     const color = machineColor(machine);
+    const paint = machinePaint(color);
     const title = h_flex()
       .h(26)
       .px(10)
@@ -274,8 +276,8 @@ export class MachineMenu {
       .items_center()
       .text_size(TEXT.label)
       .text_color(t.dim)
-      .child(Icon(machine ? "server" : "monitor", 12).when(Boolean(color), (el) => el.text_color(color)))
-      .child(div().when(Boolean(color), (el) => el.text_color(color)).child(displayNames().name(machine) ?? "This computer"))
+      .child(Icon(machine ? "server" : "monitor", 12).when(Boolean(paint), (el) => el.text_color(paint)))
+      .child(div().when(Boolean(paint), (el) => el.text_color(paint)).child(displayNames().name(machine) ?? "This computer"))
       .when(Boolean(machine && state), (el) => el.child(`· ${String(state).replace(/_/g, " ")}`));
     if (this.asking)
       return box(t, this.handle, this)
