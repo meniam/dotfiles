@@ -1,0 +1,17 @@
+#!/usr/bin/env zsh
+
+# Restore an arc backup into the current or specified directory, keeping existing files.
+unarc() {
+  emulate -L zsh
+  setopt pipefail
+  if (( $# < 1 || $# > 2 )) || [[ ! -f $1 ]]; then
+    print -u2 'Usage: unarc backup.tar.zst [DIRECTORY]'
+    return 2
+  fi
+
+  local dest=${2-.}
+  command mkdir -p -- "$dest" || return 1
+  command zstd -dc -- "$1" | command tar -xkf - -C "$dest"
+}
+
+unarc "$@"
