@@ -69,6 +69,8 @@
     "cmd-ctrl-right": "layout.show:sidebar",
     "cmd-shift-up": "space.prev",
     "cmd-shift-down": "space.next",
+    "cmd-shift-k": "space.prev",
+    "cmd-shift-j": "space.next",
     "cmd-shift-left": "tab.prev",
     "cmd-shift-right": "tab.next",
     "cmd-alt-,": "mod.open:myazin-settings",
