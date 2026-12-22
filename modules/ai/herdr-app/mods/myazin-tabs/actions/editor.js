@@ -1,7 +1,7 @@
 // Opens the focused terminal's folder (where it is now, after any cd) in a code editor.
 // Idea from CacaoRick/herdr-open-vscode (MIT), which does this for VS Code alone. The
 // editors are the ones Myazin Files found on this computer (shared "myazin-files.editors",
-// actions/outside.js findEditors there), in its order: VS Code first when it's installed.
+// actions/outside.js findEditors there), in its order: Winc first when it's installed.
 // "editor:<name>" picks one by name. This computer only: a folder on another machine
 // would need the editor's remote extension.
 import { exec, focused, notify, shared, spaces, window } from "herdr";

@@ -8,8 +8,10 @@ export const LIVE_MAX_CHARS = 600000;
 // Editors found by app ID: a Nix or per-user install isn't in /Applications.
 // More can be added under `settings.editors` in mod.json.
 // bins: the editor's commands on Linux, first found wins; Code - OSS builds name theirs
-// `code-oss`. VS Code goes first; Zed and Cursor are left out on purpose.
+// `code-oss`. Winc goes first, then VS Code; Zed and Cursor are left out on purpose.
 export const EDITORS = [
+  // No known Windows or Linux command, so macOS only here
+  { name: "Winc", bundle: "com.deeix.winc" },
   { name: "VS Code", bundle: "com.microsoft.VSCode", exe: "Code.exe", bins: ["code", "code-oss"] },
   { name: "Windsurf", bundle: "com.exafunction.windsurf", exe: "Windsurf.exe", bins: ["windsurf"] },
   { name: "Sublime Text", bundle: "com.sublimetext.4", exe: "sublime_text.exe", bins: ["subl"] },
