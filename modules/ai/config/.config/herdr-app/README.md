@@ -337,6 +337,7 @@ The bindings that differ from a plain terminal app. The full list is in
 | `cmd-'` | Last used tab |
 | `ctrl-tab` / `ctrl-shift-tab` | Next / previous tab; with Myazin's Tabs **Ctrl+Tab by recent use** on, the tab used before this one, and quick presses go further back |
 | `cmd-shift-up` / `cmd-shift-down` | Previous / next space |
+| `cmd-alt-<arrow>` | Focus the pane in that direction |
 | `cmd-ctrl-up` / `cmd-ctrl-down` | Focus the pane above / below |
 | `cmd-[` / `cmd-]` | Previous / next agent |
 | `cmd-p` | Search |
