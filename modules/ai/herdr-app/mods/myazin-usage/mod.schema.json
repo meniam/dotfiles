@@ -105,6 +105,20 @@
       "description": "Your changes. A setting left out uses its default.",
       "additionalProperties": false,
       "properties": {
+        "language": {
+          "title": "Language",
+          "description": "The language of the usage dashboard and the sidebar widget.",
+          "type": "string",
+          "enum": [
+            "en",
+            "ru"
+          ],
+          "x-labels": {
+            "en": "English",
+            "ru": "Русский"
+          },
+          "default": "en"
+        },
         "key": {
           "title": "Key",
           "description": "The key that opens the usage dashboard, as keys.json spells it.",

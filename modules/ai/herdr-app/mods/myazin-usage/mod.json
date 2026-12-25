@@ -8,6 +8,9 @@
     "width": 980,
     "height": 0.86
   },
+  "settings": {
+    "language": "ru"
+  },
   "palette": [
     {
       "title": "Agent usage",

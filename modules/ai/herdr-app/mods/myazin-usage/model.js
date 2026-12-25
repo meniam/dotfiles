@@ -10,6 +10,8 @@
 // each machine's days even when that state is lost: a day row is replaced only by a larger
 // one.
 
+import { L, language } from "./i18n.js";
+
 export const HOUR = 3600e3;
 export const DAY = 24 * HOUR;
 export const RANGES = ["24h", "7d", "30d", "all"];
@@ -158,7 +160,7 @@ export function projectNames(paths) {
   const split = paths.map((p) => [p, String(p || "").split("/").filter(Boolean)]);
   for (const [p, parts] of split) {
     if (!p) {
-      names.set(p, "(no folder)");
+      names.set(p, L("(no folder)"));
       continue;
     }
     let depth = 1;
@@ -403,64 +405,77 @@ export function balanceForecast(h, provider, balance, now = Date.now(), machine 
 
 // ---------------------------------------------------------------- words and numbers
 
+// A number's text with the language's decimal mark: "4.7", in Russian "4,7".
+export const fmtDecimal = (s) => (language() === "ru" ? s.replace(".", ",") : s);
+
 export function fmtTokens(n) {
   if (!n) return "0";
-  if (n >= 1e9) return `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)}B`;
-  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M`;
-  if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k`;
+  if (n >= 1e9) return L("{0}B", fmtDecimal((n / 1e9).toFixed(n >= 1e10 ? 0 : 1)));
+  if (n >= 1e6) return L("{0}M", fmtDecimal((n / 1e6).toFixed(n >= 1e7 ? 0 : 1)));
+  if (n >= 1e3) return L("{0}k", fmtDecimal((n / 1e3).toFixed(n >= 1e4 ? 0 : 1)));
   return String(Math.round(n));
 }
 
 export function fmtCost(n, approx = false) {
-  if (n === null || n === undefined) return "no price";
-  const s = n >= 100 ? `$${group(n)}` : n >= 1 ? `$${n.toFixed(2)}` : n > 0 ? `$${n.toFixed(n >= 0.1 ? 2 : 3)}` : "$0";
+  if (n === null || n === undefined) return L("no price");
+  const s = n >= 100 ? `$${group(n)}` : n >= 1 ? `$${fmtDecimal(n.toFixed(2))}` : n > 0 ? `$${fmtDecimal(n.toFixed(n >= 0.1 ? 2 : 3))}` : "$0";
   return approx ? `≈${s}` : s;
 }
 
-// 35273 as "35,273", without locale support.
-export const group = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+// 35273 as "35,273", in Russian with a no-break space, without locale support.
+export const group = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, language() === "ru" ? "\u00a0" : ",");
 
-export const fmtPct = (p) => `${p >= 10 || p === 0 ? Math.round(p) : p.toFixed(1)}%`;
+export const fmtPct = (p) => `${p >= 10 || p === 0 ? Math.round(p) : fmtDecimal(p.toFixed(1))}%`;
 
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WEEKDAYS = {
+  en: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+  ru: ["вс", "пн", "вт", "ср", "чт", "пт", "сб"],
+};
+const MONTHS = {
+  en: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+  ru: ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"],
+};
+const monthDay = (mo, d) => (language() === "ru" ? `${d} ${MONTHS.ru[mo]}` : `${MONTHS.en[mo]} ${d}`);
 
-// A moment ahead, the way you'd say it: "14:30", "Tue 14:30", "Dec 20". Rounded to the
+// A moment ahead, the way you'd say it: "14:30", "Tue 14:30", "Dec 20",
+// in Russian "в 14:30", "вт в 14:30", "20 дек". Rounded to the
 // half hour when `round`.
 export function fmtWhen(ms, now, offset, round = false) {
   if (!ms) return "";
   const t = round ? Math.round(ms / (30 * 60e3)) * 30 * 60e3 : ms;
   const w = wall(t, offset);
   const n = wall(now, offset);
-  const hm = `${String(w.h).padStart(2, "0")}:${String(w.mi).padStart(2, "0")}`;
+  const clock = `${String(w.h).padStart(2, "0")}:${String(w.mi).padStart(2, "0")}`;
+  const hm = language() === "ru" ? `в ${clock}` : clock;
   const sameDay = w.y === n.y && w.mo === n.mo && w.d === n.d;
   if (sameDay) return hm;
-  if (Math.abs(t - now) < 6 * DAY) return `${WEEKDAYS[w.wd]} ${hm}`;
-  return `${MONTHS[w.mo]} ${w.d}`;
+  if (Math.abs(t - now) < 6 * DAY) return `${WEEKDAYS[language()][w.wd]} ${hm}`;
+  return monthDay(w.mo, w.d);
 }
 
 export function fmtAgo(ms, now) {
-  if (!ms) return "never";
+  if (!ms) return L("never");
   const m = Math.floor((now - ms) / 60e3);
-  if (m < 1) return "just now";
-  if (m < 60) return `${m}m ago`;
+  if (m < 1) return L("just now");
+  if (m < 60) return L("{0}m ago", m);
   const hr = Math.floor(m / 60);
-  if (hr < 24) return `${hr}h ago`;
-  return `${Math.floor(hr / 24)}d ago`;
+  if (hr < 24) return L("{0}h ago", hr);
+  return L("{0}d ago", Math.floor(hr / 24));
 }
 
 export function fmtSpan(ms) {
   const m = Math.max(0, Math.round(ms / 60e3));
-  if (m < 60) return `${m}m`;
+  if (m < 60) return L("{0}m", m);
   const hr = Math.floor(m / 60);
-  if (hr < 48) return `${hr}h ${m % 60 ? `${m % 60}m` : ""}`.trim();
+  if (hr < 48) return `${L("{0}h", hr)} ${m % 60 ? L("{0}m", m % 60) : ""}`.trim();
   const d = Math.round(hr / 24);
-  if (d < 60) return `${d}d`;
-  if (d < 730) return `${Math.round(d / 30)} months`;
-  return `${Math.round(d / 365)} years`;
+  if (d < 60) return L("{0}d", d);
+  if (d < 730) return L("{0} months", Math.round(d / 30));
+  return L("{0} years", Math.round(d / 365));
 }
 
 export const fmtDay = (day) => {
   const [y, mo, d] = day.split("-").map(Number);
-  return `${MONTHS[mo - 1]} ${d}${y !== new Date().getUTCFullYear() ? `, ${y}` : ""}`;
+  const old = y !== new Date().getUTCFullYear();
+  return `${monthDay(mo - 1, d)}${old ? (language() === "ru" ? ` ${y}` : `, ${y}`) : ""}`;
 };

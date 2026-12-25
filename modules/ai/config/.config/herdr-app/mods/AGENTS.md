@@ -77,7 +77,8 @@ dotfiles. Новый мод перенеси туда же и добавь сс�
   `~/.cache/herdr-app/myazin-usage`. История по дням в
   `data/myazin-usage-history.json`. Квоту Claude пишет `~/.claude/statusline.sh`,
   баланс DeepSeek и квоту z.ai сборщик спрашивает сам. Логика без Herdr в
-  `model.js`, тесты `node --test tests/`. Идея из agent-usage
+  `model.js`, тесты `node --test tests/`. Язык (en, ru) в `settings.language`,
+  тексты в `i18n.js`. Идея из agent-usage
   (stefanoginella/herdr-powertools), код свой.
 - `myazin-settings` (Myazin's Settings): один диалог с настройками всех модов на
   `cmd-alt-,`; значения пишет в `settings` их `mod.json`. Основа: Better Config.

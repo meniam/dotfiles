@@ -34,6 +34,7 @@ import {
 import { loadSettings, duration } from "./settings.js";
 import { displayNames, HIDE_NAMES } from "./privacy.js";
 import { fieldLine } from "./field.js";
+import { L, problemText, setLanguage } from "./i18n.js";
 import {
   DAY,
   RANGES,
@@ -42,6 +43,7 @@ import {
   fmtAgo,
   fmtCost,
   fmtDay,
+  fmtDecimal,
   fmtPct,
   fmtSpan,
   fmtTokens,
@@ -68,6 +70,7 @@ const REV = `${MOD}.rev`;
 const BUSY = `${MOD}.busy`;
 
 const DEFAULTS = {
+  language: "en",
   key: "cmd-shift-u",
   agents: { claude: true, codex: true, pi: true, qwen: true },
   online: { deepseek: true, zai: true, qwen: true },
@@ -111,7 +114,7 @@ const hairline = () => fieldLine();
 const icon = (name, size = 14) => svg(`mods/${MOD}/icons/${name}.svg`).size(size).flex_none();
 
 // A balance in its own currency.
-const money = (b) => (b.currency && b.currency !== "USD" ? `${Number(b.amount).toFixed(2)} ${b.currency}` : fmtCost(b.amount));
+const money = (b) => (b.currency && b.currency !== "USD" ? `${fmtDecimal(Number(b.amount).toFixed(2))} ${b.currency}` : fmtCost(b.amount));
 
 // The history on disk: a fresh one when there is none yet, null when it can't be read (a
 // read error or broken JSON), so a refresh never writes over a history it couldn't read.
@@ -208,6 +211,7 @@ export default class Usage extends View {
   async readSettings() {
     const { settings, problems } = await loadSettings(MOD, DEFAULTS);
     this.settings = settings;
+    setLanguage(settings.language);
     this.problems = problems;
     try {
       const prices = JSON.parse(settings.prices || "{}");
@@ -380,7 +384,7 @@ export default class Usage extends View {
             .h(20)
             .gap(6)
             .items_center()
-            .child(div().flex_1().truncate().text_color(t.dim).child(this.busy ? "Reading usage…" : "No limits yet."))
+            .child(div().flex_1().truncate().text_color(t.dim).child(this.busy ? L("Reading usage…") : L("No limits yet.")))
             .child(this.widgetRefresh(t)),
         ),
       )
@@ -408,7 +412,7 @@ export default class Usage extends View {
       .justify_center()
       .rounded(RADIUS.control)
       .text_color(t.dim)
-      .tooltip("Refresh")
+      .tooltip(L("Refresh"))
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_click((_e, cx) => {
         cx.stop_propagation();
@@ -468,19 +472,19 @@ export default class Usage extends View {
     const out = limited.filter((r) => r.pick.f.runsOut && !r.pick.f.stale).sort((a, b) => a.pick.f.runsOut - b.pick.f.runsOut)[0];
     const gone = limited.find((r) => r.pick.f.kind === "exhausted");
     const name = (r) => (r.account ? `${providerOf(r.provider).name} ${accountName(r, true)}` : providerOf(r.provider).name);
-    if (gone) return { text: `${name(gone)} is out until ${fmtWhen(gone.pick.f.resets, now, offset)}`, color: t.ansi1 };
-    if (out) return { text: `${name(out)} may run out ${fmtWhen(out.pick.f.runsOut, now, offset, true)}`, color: kindColor(t, "over") };
+    if (gone) return { text: L("{0} is out until {1}", name(gone), fmtWhen(gone.pick.f.resets, now, offset)), color: t.ansi1 };
+    if (out) return { text: L("{0} may run out {1}", name(out), fmtWhen(out.pick.f.runsOut, now, offset, true)), color: kindColor(t, "over") };
     if (single && rows[0]) {
       const r = rows[0];
-      if (r.balance) return { text: r.days !== null ? `${fmtCost(r.week)} in 7 days · lasts ~${fmtSpan(r.days * DAY)}` : r.week === null ? "Balance only" : "No priced spend in 7 days", color: t.dim };
+      if (r.balance) return { text: r.days !== null ? L("{0} in 7 days · lasts ~{1}", fmtCost(r.week), fmtSpan(r.days * DAY)) : r.week === null ? L("Balance only") : L("No priced spend in 7 days"), color: t.dim };
       const f = r.pick.f;
-      if (f.kind === "waiting") return { text: "Awaiting a reading", color: t.dim };
-      return { text: `Resets ${fmtWhen(f.resets, now, offset)} · on pace for ${fmtPct(Math.min(100, f.projected ?? f.pct))}`, color: t.dim };
+      if (f.kind === "waiting") return { text: L("Awaiting a reading"), color: t.dim };
+      return { text: L("Resets {0} · on pace for {1}", fmtWhen(f.resets, now, offset), fmtPct(Math.min(100, f.projected ?? f.pct))), color: t.dim };
     }
     // Only fresh readings with a forecast may say a limit will last.
     const fresh = limited.filter((r) => !r.pick.f.stale && (r.pick.f.kind === "ok" || r.pick.f.kind === "tight"));
-    if (!fresh.length) return { text: this.busy ? "Reading usage…" : "Awaiting fresh readings", color: t.dim };
-    return { text: fresh.length > 1 ? "All will last" : `${name(fresh[0])} will last`, color: t.dim };
+    if (!fresh.length) return { text: this.busy ? L("Reading usage…") : L("Awaiting fresh readings"), color: t.dim };
+    return { text: fresh.length > 1 ? L("All will last") : L("{0} will last", name(fresh[0])), color: t.dim };
   }
 
   // ---------------------------------------------------------------- the dashboard
@@ -541,7 +545,7 @@ export default class Usage extends View {
   header(t, now, names, data) {
     const machinesNow = Object.keys(this.history.machines).length;
     const newest = Math.max(0, ...Object.values(this.history.machines).map((m) => m.at ?? 0));
-    const info = this.busy ? "Reading usage…" : `Updated ${fmtAgo(newest, now)}${machinesNow > 1 ? ` · ${machinesNow} machines` : ""}`;
+    const info = this.busy ? L("Reading usage…") : `${L("Updated {0}", fmtAgo(newest, now))}${machinesNow > 1 ? ` · ${L("{0} machines", machinesNow)}` : ""}`;
     return h_flex()
       .h(46)
       .flex_none()
@@ -550,7 +554,7 @@ export default class Usage extends View {
       .items_center()
       .border_b(hairline())
       .border_color(t.border)
-      .child(div().text_size(TEXT.body).font_semibold().child("Usage"))
+      .child(div().text_size(TEXT.body).font_semibold().child(L("Usage")))
       .child(div().text_size(TEXT.small).text_color(t.dim).truncate().child(info))
       .when(this.project !== null, (el) =>
         el.child(
@@ -564,7 +568,7 @@ export default class Usage extends View {
             .bg(activeFill(t))
             .text_size(TEXT.caption)
             .cursor_pointer()
-            .tooltip("Show all projects (Backspace)")
+            .tooltip(L("Show all projects (Backspace)"))
             .on_click((_e, cx) => {
               this.project = null;
               cx.notify();
@@ -588,7 +592,7 @@ export default class Usage extends View {
                 .rounded(RADIUS.control)
                 .text_size(TEXT.caption)
                 .cursor_pointer()
-                .tooltip(`${RANGE_NAMES[r]} (${i + 1})`)
+                .tooltip(`${L(RANGE_NAMES[r])} (${i + 1})`)
                 .text_color(this.range === r ? t.foreground : t.dim)
                 .when(this.range === r, (el) => el.bg(activeFill(t)))
                 .hover((s) => s.bg(this.range === r ? activeFill(t) : t.hover).text_color(t.foreground))
@@ -596,12 +600,12 @@ export default class Usage extends View {
                   this.setRange(r);
                   cx.notify();
                 })
-                .child(RANGE_NAMES[r]),
+                .child(L(RANGE_NAMES[r])),
             ),
           ),
       )
-      .child(this.iconButton(t, "usage-refresh", "refresh", "Refresh (r)", (cx) => this.refresh(cx, true), this.busy))
-      .child(this.iconButton(t, "usage-settings", "settings", "Settings", () => this.openSettings()));
+      .child(this.iconButton(t, "usage-refresh", "refresh", L("Refresh (r)"), (cx) => this.refresh(cx, true), this.busy))
+      .child(this.iconButton(t, "usage-settings", "settings", L("Settings"), () => this.openSettings()));
   }
 
   iconButton(t, id, name, label, onClick, spinning = false) {
@@ -658,15 +662,15 @@ export default class Usage extends View {
     let left = quotas.filter(own).map(cardOf);
     let right = quotas.filter((r) => !own(r)).map(cardOf);
     if (!hasClaude && this.settings.agents.claude) left.unshift(this.claudeSetupCard(t));
-    for (const e of errors) right.push(this.card(t).child(div().text_size(TEXT.small).text_color(t.ansi1).child(`${e}.`)));
+    for (const e of errors) right.push(this.card(t).child(div().text_size(TEXT.small).text_color(t.ansi1).child(`${problemText(e)}.`)));
     if (!left.length || !right.length) {
       const cards = [...left, ...right];
-      if (!cards.length && !wide.length) cards.push(this.card(t).child(div().text_size(TEXT.small).text_color(t.dim).child(this.busy ? "Reading usage…" : "No limits reported yet.")));
+      if (!cards.length && !wide.length) cards.push(this.card(t).child(div().text_size(TEXT.small).text_color(t.dim).child(this.busy ? L("Reading usage…") : L("No limits reported yet."))));
       left = cards.filter((_, i) => i % 2 === 0);
       right = cards.filter((_, i) => i % 2 === 1);
     }
     return v_flex()
-      .child(this.groupTitle(t, "Limits", rows.length))
+      .child(this.groupTitle(t, L("Limits"), rows.length))
       .child(h_flex().gap(12).items_start().child(v_flex().flex_1().min_w(0).gap(12).children(left)).child(v_flex().flex_1().min_w(0).gap(12).children(right)))
       .when(wide.length > 0, (el) => el.child(v_flex().mt(12).gap(12).children(wide)));
   }
@@ -679,7 +683,7 @@ export default class Usage extends View {
           .text_size(TEXT.small)
           .text_color(t.dim)
           .whitespace_normal()
-          .child("No reading yet. Claude Code's statusline saves the five-hour and weekly limits to ~/.cache/herdr-app/myazin-usage/claude-quota.json after its next reply."),
+          .child(L("No reading yet. Claude Code's statusline saves the five-hour and weekly limits to ~/.cache/herdr-app/myazin-usage/claude-quota.json after its next reply.")),
       );
   }
 
@@ -696,9 +700,9 @@ export default class Usage extends View {
           .child(mark(p.icon, t.muted, 14))
           .child(div().font_medium().child(p.name))
           .when(Boolean(r.account), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.small).text_color(t.muted).child(accountName(r))))
-          .when(Boolean(first.plan), (el) => el.child(div().text_size(TEXT.small).text_color(t.dim).child(first.plan)))
+          .when(Boolean(first.plan), (el) => el.child(div().text_size(TEXT.small).text_color(t.dim).child(L(first.plan))))
           .child(div().flex_1())
-          .child(div().text_size(TEXT.caption).text_color(stale ? t.ansi3 : t.dim).tooltip(first.machine ? `From ${first.machine}` : "From this computer").child(fmtAgo(at, now))),
+          .child(div().text_size(TEXT.caption).text_color(stale ? t.ansi3 : t.dim).tooltip(first.machine ? L("From {0}", first.machine) : L("From this computer")).child(fmtAgo(at, now))),
       )
       .children(r.windows.map((w) => this.windowRow(t, r.provider, w, now, offset)));
   }
@@ -710,24 +714,25 @@ export default class Usage extends View {
     const projected = f.projected ? Math.min(100, f.projected) : pct;
     let line;
     let lineColor = t.dim;
-    if (f.kind === "waiting") line = "Reset; awaiting a new reading";
-    else if (f.kind === "idle") line = "Starts with the next request";
-    else if (f.kind === "unknown") line = "No reset time reported";
+    if (f.kind === "waiting") line = L("Reset; awaiting a new reading");
+    else if (f.kind === "idle") line = L("Starts with the next request");
+    else if (f.kind === "unknown") line = L("No reset time reported");
     else if (f.kind === "exhausted") {
-      line = `Used up · back ${fmtWhen(f.resets, now, offset)}`;
+      line = L("Used up · back {0}", fmtWhen(f.resets, now, offset));
       lineColor = color;
     } else if (f.runsOut) {
-      line = `${f.surge && f.surge === f.runsOut ? "Surge: may" : "May"} run out ${fmtWhen(f.runsOut, now, offset, true)} · resets ${fmtWhen(f.resets, now, offset)}`;
+      const when = [fmtWhen(f.runsOut, now, offset, true), fmtWhen(f.resets, now, offset)];
+      line = f.surge && f.surge === f.runsOut ? L("Surge: may run out {0} · resets {1}", ...when) : L("May run out {0} · resets {1}", ...when);
       lineColor = color;
-    } else line = `On pace for ${fmtPct(f.projected)} · resets ${fmtWhen(f.resets, now, offset)}`;
-    const usedLine = w.limit ? ` · ${group(Math.round(w.used ?? 0))} of ${group(Math.round(w.limit))}` : "";
+    } else line = L("On pace for {0} · resets {1}", fmtPct(f.projected), fmtWhen(f.resets, now, offset));
+    const usedLine = w.limit ? ` · ${L("{0} of {1}", group(Math.round(w.used ?? 0)), group(Math.round(w.limit)))}` : "";
     return v_flex()
       .gap(4)
       .child(
         h_flex()
           .gap(8)
           .items_center()
-          .child(div().w(58).flex_none().text_size(TEXT.small).text_color(t.muted).child(WINDOW_NAMES[w.id] ?? w.id))
+          .child(div().w(58).flex_none().text_size(TEXT.small).text_color(t.muted).child(L(WINDOW_NAMES[w.id] ?? w.id)))
           .child(
             div()
               .flex_1()
@@ -759,7 +764,7 @@ export default class Usage extends View {
           .child(mark(p.icon, t.muted, 14))
           .child(div().font_medium().child(p.name))
           .when(Boolean(r.account), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.small).text_color(t.muted).child(accountName(r))))
-          .child(div().text_size(TEXT.small).text_color(t.dim).child("balance"))
+          .child(div().text_size(TEXT.small).text_color(t.dim).child(L("balance")))
           .child(div().flex_1())
           .child(div().text_size(TEXT.caption).text_color(t.dim).child(fmtAgo(b.at, now))),
       )
@@ -767,14 +772,14 @@ export default class Usage extends View {
         h_flex()
           .gap(8)
           .items_center()
-          .child(div().text_size(TEXT.body).font_semibold().child(`${money(b.balance)} left`))
-          .when(!b.balance.available, (el) => el.child(div().text_size(TEXT.small).text_color(t.ansi1).child("not available"))),
+          .child(div().text_size(TEXT.body).font_semibold().child(L("{0} left", money(b.balance))))
+          .when(!b.balance.available, (el) => el.child(div().text_size(TEXT.small).text_color(t.ansi1).child(L("not available")))),
       )
       .child(
         div()
           .text_size(TEXT.caption)
           .text_color(r.days !== null ? color : t.dim)
-          .child(r.days !== null ? `${fmtCost(r.week, true)} spent in 7 days · lasts ~${fmtSpan(r.days * DAY)} at that rate` : r.week === null ? `No forecast for ${b.balance.currency}` : "No priced spend in 7 days"),
+          .child(r.days !== null ? L("{0} spent in 7 days · lasts ~{1} at that rate", fmtCost(r.week, true), fmtSpan(r.days * DAY)) : r.week === null ? L("No forecast for {0}", b.balance.currency) : L("No priced spend in 7 days")),
       )
       .when(Array.isArray(b.daily?.days) && b.daily.days.length > 0, (el) => el.child(this.costChart(t, r.key, b.daily.days)));
   }
@@ -801,8 +806,8 @@ export default class Usage extends View {
         h_flex()
           .gap(10)
           .items_center()
-          .child(div().text_size(TEXT.small).text_color(t.muted).child(`Cost ${fmtCost(total)}`))
-          .child(div().text_size(TEXT.caption).text_color(t.dim).child(`${days.length} days`))
+          .child(div().text_size(TEXT.small).text_color(t.muted).child(L("Cost {0}", fmtCost(total))))
+          .child(div().text_size(TEXT.caption).text_color(t.dim).child(L("{0} days", days.length)))
           .child(div().flex_1())
           .children(
             models.map((m) =>
@@ -848,7 +853,7 @@ export default class Usage extends View {
         h_flex()
           .h(14)
           .gap(2)
-          .children(days.map((d, i) => div().flex_1().min_w(0).text_size(TEXT.badge).text_color(t.dim).overflow_hidden().child(labels.has(i) ? fmtDay(d.date) : ""))),
+          .children(days.map((d, i) => div().flex_1().min_w(0).text_size(TEXT.badge).text_color(t.dim).whitespace_nowrap().child(labels.has(i) ? fmtDay(d.date) : ""))),
       )
       .child(div().h(16).text_size(TEXT.caption).text_color(t.muted).truncate().child(hoverText ?? " "));
   }
@@ -860,7 +865,7 @@ export default class Usage extends View {
     const change = (a, b) => {
       if (!data.prev || !b) return null;
       const d = ((a - b) / b) * 100;
-      return `${d >= 0 ? "+" : ""}${Math.round(d)}% vs previous`;
+      return L("{0}% vs previous", `${d >= 0 ? "+" : ""}${Math.round(d)}`);
     };
     const tile = (label, value, note = null, tip = null) =>
       v_flex()
@@ -878,17 +883,17 @@ export default class Usage extends View {
     const unpricedShare = tot.tokens ? tot.unpriced / tot.tokens : 0;
     return h_flex()
       .gap(12)
-      .child(tile("Tokens", fmtTokens(tot.tokens), change(tot.tokens, data.prev?.tokens), `Input ${fmtTokens(tot.input)} · output ${fmtTokens(tot.output)} · cache read ${fmtTokens(tot.cacheRead)} · cache write ${fmtTokens(tot.cacheWrite)}`))
+      .child(tile(L("Tokens"), fmtTokens(tot.tokens), change(tot.tokens, data.prev?.tokens), L("Input {0} · output {1} · cache read {2} · cache write {3}", fmtTokens(tot.input), fmtTokens(tot.output), fmtTokens(tot.cacheRead), fmtTokens(tot.cacheWrite))))
       .child(
         tile(
-          "Cost",
+          L("Cost"),
           fmtCost(tot.cost, true),
-          unpricedShare > 0.01 ? `${Math.round(unpricedShare * 100)}% of tokens have no price` : change(tot.cost, data.prev?.cost),
-          "API prices: what the same tokens would cost without a subscription. Pi reports its own; Claude Code and Codex use Pi's price table and the prices setting.",
+          unpricedShare > 0.01 ? L("{0}% of tokens have no price", Math.round(unpricedShare * 100)) : change(tot.cost, data.prev?.cost),
+          L("API prices: what the same tokens would cost without a subscription. Pi reports its own; Claude Code and Codex use Pi's price table and the prices setting."),
         ),
       )
-      .child(tile("Replies", group(tot.n), change(tot.n, data.prev?.n)))
-      .child(tile("Cached", tot.tokens ? fmtPct(((tot.cacheRead) / tot.tokens) * 100) : "—", "of tokens read from cache"));
+      .child(tile(L("Replies"), group(tot.n), change(tot.n, data.prev?.n)))
+      .child(tile(L("Cached"), tot.tokens ? fmtPct(((tot.cacheRead) / tot.tokens) * 100) : "—", L("of tokens read from cache")));
   }
 
   barsSection(t, data, offset) {
@@ -896,7 +901,7 @@ export default class Usage extends View {
     const agentsShown = data.byAgent.map(([a]) => a);
     const every = Math.ceil(data.bars.length / 15);
     const hover = data.bars.find((b) => b.key === this.hoverBar);
-    const unit = data.span.kind === "hours" ? "hour" : data.span.kind === "days" ? "day" : "month";
+    const title = { hours: L("Tokens by hour"), days: L("Tokens by day"), months: L("Tokens by month") }[data.span.kind];
     const hoverText = hover
       ? `${data.span.kind === "hours" ? fmtWhen(Number(hover.key) * 3600e3, Date.now(), offset) : data.span.kind === "days" ? fmtDay(hover.key) : hover.key}: ${fmtTokens(Object.values(hover.agents).reduce((a, x) => a + x, 0))}${Object.entries(hover.agents).sort((a, b) => b[1] - a[1]).map(([a, v]) => ` · ${agentOf(a).name} ${fmtTokens(v)}`).join("")}`
       : null;
@@ -904,7 +909,7 @@ export default class Usage extends View {
       .child(
         this.groupTitle(
           t,
-          `Tokens by ${unit}`,
+          title,
           null,
           h_flex()
             .gap(10)
@@ -994,8 +999,8 @@ export default class Usage extends View {
           .when(Boolean(sub), (el) => el.child(div().flex_none().text_size(TEXT.caption).text_color(t.dim).child(sub))),
       )
       .child(div().w(54).flex_none().h(4).rounded_full().bg(t.hover).overflow_hidden().child(div().h_full().w(`${Math.max(1, Math.min(100, share * 100))}%`).bg(color)))
-      .child(div().w(50).flex_none().text_right().text_size(TEXT.small).text_color(t.muted).child(fmtTokens(tokens)))
-      .child(div().w(64).flex_none().text_right().text_size(TEXT.small).text_color(t.dim).child(cost === null ? "no price" : fmtCost(cost, true) + (unpriced ? "+" : "")));
+      .child(div().w(64).flex_none().text_right().text_size(TEXT.small).text_color(t.muted).child(fmtTokens(tokens)))
+      .child(div().w(64).flex_none().text_right().text_size(TEXT.small).text_color(t.dim).child(cost === null ? L("no price") : fmtCost(cost, true) + (unpriced ? "+" : "")));
   }
 
   projectsSection(t, data, names) {
@@ -1003,7 +1008,7 @@ export default class Usage extends View {
     const top = all.slice(0, 10);
     const colors = [t.ansi4, t.ansi5, t.ansi6, t.ansi2, t.ansi3, t.ansi12, t.ansi13, t.ansi14, t.ansi10, t.ansi11];
     return v_flex()
-      .child(this.groupTitle(t, "Projects", all.length))
+      .child(this.groupTitle(t, L("Projects"), all.length))
       .children(
         top.map((p, i) =>
           this.listRow(t, `usage-project-${i}`, {
@@ -1020,15 +1025,15 @@ export default class Usage extends View {
           }),
         ),
       )
-      .when(all.length > top.length, (el) => el.child(div().px(6).h(22).text_size(TEXT.caption).text_color(t.dim).child(`${all.length - top.length} more, ${fmtTokens(all.slice(10).reduce((a, p) => a + p.tokens, 0))} together.`)))
-      .when(!all.length, (el) => el.child(div().px(6).text_size(TEXT.small).text_color(t.dim).child("Nothing in this range.")));
+      .when(all.length > top.length, (el) => el.child(div().px(6).h(22).text_size(TEXT.caption).text_color(t.dim).child(L("{0} more, {1} together.", all.length - top.length, fmtTokens(all.slice(10).reduce((a, p) => a + p.tokens, 0))))))
+      .when(!all.length, (el) => el.child(div().px(6).text_size(TEXT.small).text_color(t.dim).child(L("Nothing in this range."))));
   }
 
   modelsSection(t, data) {
     const all = data.byModel;
     const top = all.slice(0, 10);
     return v_flex()
-      .child(this.groupTitle(t, "Models", all.length))
+      .child(this.groupTitle(t, L("Models"), all.length))
       .children(
         top.map((m, i) =>
           this.listRow(t, `usage-model-${i}`, {
@@ -1043,14 +1048,14 @@ export default class Usage extends View {
           }),
         ),
       )
-      .when(all.length > top.length, (el) => el.child(div().px(6).h(22).text_size(TEXT.caption).text_color(t.dim).child(`${all.length - top.length} more.`)))
-      .when(!all.length, (el) => el.child(div().px(6).text_size(TEXT.small).text_color(t.dim).child("Nothing in this range.")));
+      .when(all.length > top.length, (el) => el.child(div().px(6).h(22).text_size(TEXT.caption).text_color(t.dim).child(L("{0} more.", all.length - top.length))))
+      .when(!all.length, (el) => el.child(div().px(6).text_size(TEXT.small).text_color(t.dim).child(L("Nothing in this range."))));
   }
 
   sessionsSection(t, data, names, now) {
     const list = data.sessions;
     return v_flex()
-      .child(this.groupTitle(t, "Biggest sessions", list.length))
+      .child(this.groupTitle(t, L("Biggest sessions"), list.length))
       .children(
         list.map((s, i) =>
           h_flex()
@@ -1062,27 +1067,27 @@ export default class Usage extends View {
             .items_center()
             .rounded(RADIUS.row)
             .child(mark(agentOf(s.agent).icon, agentOf(s.agent).color(t), 12))
-            .child(div().w(150).flex_none().truncate().text_size(TEXT.small).child(names.name(data.names.get(s.project ?? "") ?? s.project ?? "(no folder)")))
+            .child(div().w(150).flex_none().truncate().text_size(TEXT.small).child(names.name(data.names.get(s.project ?? "") ?? s.project ?? L("(no folder)"))))
             .child(div().flex_1().min_w(0).truncate().text_size(TEXT.caption).text_color(t.dim).child(`${s.model ?? ""}${s.machine ? ` · ${s.machine}` : ""}`))
-            .child(div().w(70).flex_none().text_right().text_size(TEXT.caption).text_color(t.dim).child(fmtAgo(s.last, now)))
-            .child(div().w(50).flex_none().text_right().text_size(TEXT.caption).text_color(t.dim).child(fmtSpan(s.last - s.first)))
-            .child(div().w(50).flex_none().text_right().text_size(TEXT.small).text_color(t.muted).child(fmtTokens(s.tokens)))
-            .child(div().w(64).flex_none().text_right().text_size(TEXT.small).text_color(t.dim).child(s.cost === null ? "no price" : fmtCost(s.cost, true))),
+            .child(div().w(84).flex_none().text_right().text_size(TEXT.caption).text_color(t.dim).child(fmtAgo(s.last, now)))
+            .child(div().w(64).flex_none().text_right().text_size(TEXT.caption).text_color(t.dim).child(fmtSpan(s.last - s.first)))
+            .child(div().w(64).flex_none().text_right().text_size(TEXT.small).text_color(t.muted).child(fmtTokens(s.tokens)))
+            .child(div().w(64).flex_none().text_right().text_size(TEXT.small).text_color(t.dim).child(s.cost === null ? L("no price") : fmtCost(s.cost, true))),
         ),
       )
-      .when(!list.length, (el) => el.child(div().px(6).text_size(TEXT.small).text_color(t.dim).child("No sessions in this range.")));
+      .when(!list.length, (el) => el.child(div().px(6).text_size(TEXT.small).text_color(t.dim).child(L("No sessions in this range."))));
   }
 
   machinesSection(t, data, now) {
     const entries = Object.entries(this.history.machines);
     const usage = Object.fromEntries(data.byMachine);
     return v_flex()
-      .child(this.groupTitle(t, "Machines", entries.length))
+      .child(this.groupTitle(t, L("Machines"), entries.length))
       .children(
         entries.map(([name, m], i) => {
           const failed = m.error && (m.failedAt ?? 0) >= (m.at ?? 0);
           const nodeMajor = Number(String(m.node ?? "").split(".")[0]);
-          const note = failed ? m.error : `${m.host ?? ""} · Node ${m.node ?? "?"}${nodeMajor && nodeMajor < 26 ? " (26 expected)" : ""} · read in ${m.ms ?? 0} ms`;
+          const note = failed ? problemText(m.error) : `${m.host ?? ""} · Node ${m.node ?? "?"}${nodeMajor && nodeMajor < 26 ? ` ${L("({0} expected)", 26)}` : ""} · ${L("read in {0} ms", m.ms ?? 0)}`;
           return h_flex()
             .id(`usage-machine-${i}`)
             .h(26)
@@ -1091,14 +1096,14 @@ export default class Usage extends View {
             .gap(8)
             .items_center()
             .child(div().size(8).flex_none().rounded_full().bg(failed ? t.ansi1 : t.ansi2))
-            .child(div().w(150).flex_none().truncate().text_size(TEXT.small).child(name || "This computer"))
+            .child(div().w(150).flex_none().truncate().text_size(TEXT.small).child(name || L("This computer")))
             .child(div().flex_1().min_w(0).truncate().text_size(TEXT.caption).text_color(failed ? t.ansi1 : t.dim).child(note))
-            .child(div().w(70).flex_none().text_right().text_size(TEXT.caption).text_color(t.dim).child(fmtAgo(m.at, now)))
-            .child(div().w(50).flex_none().text_right().text_size(TEXT.small).text_color(t.muted).child(fmtTokens(usage[name]?.tokens ?? 0)))
+            .child(div().w(84).flex_none().text_right().text_size(TEXT.caption).text_color(t.dim).child(fmtAgo(m.at, now)))
+            .child(div().w(64).flex_none().text_right().text_size(TEXT.small).text_color(t.muted).child(fmtTokens(usage[name]?.tokens ?? 0)))
             .child(div().w(64).flex_none().text_right().text_size(TEXT.small).text_color(t.dim).child(fmtCost(usage[name]?.cost ?? 0, true)));
         }),
       )
-      .when(!entries.length, (el) => el.child(div().px(6).text_size(TEXT.small).text_color(t.dim).child(this.busy ? "Reading usage…" : "Not read yet.")));
+      .when(!entries.length, (el) => el.child(div().px(6).text_size(TEXT.small).text_color(t.dim).child(this.busy ? L("Reading usage…") : L("Not read yet."))));
   }
 
   yearSection(t, _names) {
@@ -1108,10 +1113,10 @@ export default class Usage extends View {
     const level = (n) => (!n || !y.max ? 0 : n >= y.max * 0.5 ? 4 : n >= y.max * 0.2 ? 3 : n >= y.max * 0.05 ? 2 : 1);
     const fill = [t.hover, tint(t.ansi2, 0.3), tint(t.ansi2, 0.5), tint(t.ansi2, 0.75), t.ansi2];
     const summary = y.busiest
-      ? `Busiest ${fmtDay(y.busiest.day)} · ${fmtTokens(y.busiest.tokens)} · ${y.active} active days · longest streak ${y.longest} days`
-      : "No usage in the last year.";
+      ? [L("Busiest {0}", fmtDay(y.busiest.day)), fmtTokens(y.busiest.tokens), L("{0} active days", y.active), L("longest streak {0} days", y.longest)].join(" · ")
+      : L("No usage in the last year.");
     return v_flex()
-      .child(this.groupTitle(t, "The year"))
+      .child(this.groupTitle(t, L("The year")))
       .child(
         h_flex()
           .gap(2)
@@ -1137,7 +1142,7 @@ export default class Usage extends View {
 
   problemsSection(t) {
     return v_flex()
-      .child(this.groupTitle(t, "Problems", this.problems.length))
-      .children(this.problems.map((p) => div().px(6).text_size(TEXT.small).text_color(t.ansi1).whitespace_normal().child(/[.…]$/.test(p) ? p : `${p}.`)));
+      .child(this.groupTitle(t, L("Problems"), this.problems.length))
+      .children(this.problems.map(problemText).map((p) => div().px(6).text_size(TEXT.small).text_color(t.ansi1).whitespace_normal().child(/[.…]$/.test(p) ? p : `${p}.`)));
   }
 }

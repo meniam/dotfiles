@@ -298,7 +298,8 @@ Usage widget, an option of the `myazin` layout. Click the widget, or press
 `cmd-shift-u`, for the dashboard: limits with an even-pace mark and a forecast, tokens and costs for
 24 hours, 7 days, 30 days or all time, the projects (click one to filter), the
 models, the biggest sessions, the machines and the year. Keys: `1` to `4` pick
-the range, `r` reads again, `h` hides names.
+the range, `r` reads again, `h` hides names. The language, English or Russian,
+is **Language** in Myazin's Settings (`settings.language` in `mod.json`).
 
 `collect.mjs` reads the files the agents keep, on this computer and on every
 connected machine, with the `node` on that machine's PATH (Node 26 expected):
