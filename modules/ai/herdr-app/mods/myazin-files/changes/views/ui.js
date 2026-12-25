@@ -91,6 +91,7 @@ export function GroupHeader({
   marked = false,
   collapsed = false,
   divided = false,
+  stats = null,
   action,
   onClick,
   collapsible = Boolean(onClick),
@@ -143,6 +144,8 @@ export function GroupHeader({
         .text_color(t.dim)
         .child(detail ?? ""),
     )
+    // The group's added and deleted lines, summed.
+    .when(Boolean(stats), (el) => el.child(DiffStat(stats)))
     .when(Boolean(action), (el) => el.child(action));
 }
 

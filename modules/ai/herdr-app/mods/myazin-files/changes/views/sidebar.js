@@ -49,6 +49,16 @@ const NOTE_MAX = 600;
 const fileStats = (file, scope) =>
   scope === "staged" ? file.stagedStats : scope === "unstaged" ? file.unstagedStats : file;
 
+// The lines of all a group's listed files together, for its header.
+const sumStats = (files, scope) =>
+  files.reduce(
+    (sum, file) => {
+      const own = fileStats(file, scope);
+      return { add: sum.add + (own?.add || 0), del: sum.del + (own?.del || 0) };
+    },
+    { add: 0, del: 0 },
+  );
+
 // Its status letter in a group.
 const fileStatus = (file, scope) =>
   scope === "staged" ? file.stagedStatus : scope === "unstaged" ? file.unstagedStatus : file.status;
@@ -570,6 +580,8 @@ export const sidebarMethods = {
         label,
         count,
         detail,
+        // A conflict's files show their kind, not their lines.
+        stats: scope === "conflict" ? null : sumStats(files, scope),
         collapsed,
         divided: items.some((item) => item.kind === "group"),
       });
@@ -615,6 +627,7 @@ export const sidebarMethods = {
         label: item.label,
         count: item.count,
         detail: item.detail,
+        stats: item.stats,
         danger: item.scope === "conflict",
         labelColor: GROUP_COLORS[item.scope],
         collapsed: item.collapsed,
