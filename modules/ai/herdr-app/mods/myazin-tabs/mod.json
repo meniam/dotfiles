@@ -10,10 +10,10 @@
   },
   "settings": {
     "tabs": {
-      "close_button": false,
       "max_width": 160,
       "recent_switch": true,
-      "recent_delay": 300
+      "recent_delay": 300,
+      "close_button": false
     },
     "buttons": {
       "changes": false
