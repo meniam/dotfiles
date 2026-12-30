@@ -1,0 +1,5 @@
+{
+  "programs": {
+    "just": { "name": "just", "icon": "icons/make.svg", "tint": true, "tile": "#1c1d21", "color": "#d6d8db" }
+  }
+}

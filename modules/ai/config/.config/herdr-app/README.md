@@ -51,6 +51,7 @@ window blur. A Cmd-click on a file path in a terminal goes to `myazin-files`
 | `keys.json` | Key bindings: `global`, `terminal`, and overrides per layout (`layout:myazin`, `layout:better`). |
 | `layouts/myazin.json` | The window above. Cloned from Herdr's `main` layout 0.1.16. |
 | `themes/myazin.json` | The terminal palette: background `#14191e`, foreground `#c7c7c7`, 16 ANSI colors. |
+| `programs.json` | Program names and icons on top of Herdr's table: `just` shows as itself, not as Make. |
 | `AGENTS.local.md` | The owner's rules for mods and their `meta.json`, in Russian. Agents read it next to Herdr's own `AGENTS.md`. |
 | `mods/AGENTS.md` | Rules for working on mods and a summary of each `myazin-*` mod, in Russian. |
 | `mods/myazin-*` | Symlinks to the mod folders in `modules/ai/herdr-app/mods/`. |
@@ -75,7 +76,7 @@ records the source, what changed since, and how to update.
 | `myazin-sidebar` | The left column: brand line, spaces, agents, footer, right panel toggle. |
 | `myazin-sessions` | Agent sessions navigator: Claude Code, Codex and pi sessions, searched and resumed in a new tab, or the running one focused. |
 | `myazin-skills` | [Agent skills](#agent-skills): the skills library, which agent gets which skill, updates upstream and a trash. |
-| `myazin-tabs` | Tab bar with auto names, program icons, drag to reorder, Files and Changes buttons and window buttons. Also the close confirmation, a list of all tabs, and reopening closed tabs with their splits and agent sessions. |
+| `myazin-tabs` | Tab bar with auto names (a `just` tab takes its recipe, as in `just sync products`), program icons, drag to reorder, Files and Changes buttons and window buttons. Also the close confirmation, a list of all tabs, and reopening closed tabs with their splits and agent sessions. |
 
 ### Spaces
 

@@ -38,6 +38,7 @@ module payload, so an edit on either side is an edit in this repository.
 | `keys.json` | Global, terminal, and per-layout key bindings. |
 | `layouts/myazin.json` | The `myazin` layout: blocks, colors, pane frames, window chrome, link handler, toast mod. |
 | `themes/myazin.json` | The `myazin` terminal palette. |
+| `programs.json` | Program names and icons on top of Herdr's table: `just` shows as itself, not as Make. |
 | `AGENTS.local.md` | The owner's notes on the setup, read by agents together with Herdr's `AGENTS.md`. |
 | `mods/AGENTS.md` | Rules for working on mods and a summary of each `myazin-*` mod. |
 | `mods/myazin-alerts/` | Agent alerts: sound, in-window alert, system notification, Dock badge; also the layout's toast mod. |
