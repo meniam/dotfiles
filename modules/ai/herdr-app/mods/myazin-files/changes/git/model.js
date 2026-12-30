@@ -422,6 +422,23 @@ export function parseLog(text) {
     });
 }
 
+// `git log --shortstat` records led by \x1e: the hash, then one line of totals. A commit
+// that changes no files has no such line and counts zeros.
+export function parseLogStats(text) {
+  const stats = new Map();
+  for (const record of text.split("\x1e")) {
+    const hash = /^[0-9a-f]+/.exec(record)?.[0];
+    if (!hash) continue;
+    const count = (pattern) => Number(pattern.exec(record)?.[1] ?? 0);
+    stats.set(hash, {
+      files: count(/(\d+) files? changed/),
+      add: count(/(\d+) insertions?\(\+\)/),
+      del: count(/(\d+) deletions?\(-\)/),
+    });
+  }
+  return stats;
+}
+
 // Combine `show --numstat -z` and `show --name-status -z` output for one commit.
 // Binary files report "-" counts. Status falls back to M when a path is missing.
 export function commitFiles(numstat, nameStatus) {

@@ -9,7 +9,7 @@ import { pathMatches } from "../git/search.js";
 import { layoutLanes } from "../git/lanes.js";
 import { recap } from "../git/github.js";
 import { exec } from "herdr";
-import { EmptyState, GIT_COLORS, Loading, RAM, activeFill } from "../../views/ui.js";
+import { EmptyState, GIT_COLORS, Loading, RADIUS, RAM, activeFill } from "../../views/ui.js";
 import { PathBuilder } from "gpui-kit";
 import {
   TEXT,
@@ -1267,6 +1267,7 @@ export const sidebarMethods = {
   // `graph`: the history's lanes beside it; search results have none.
   commitRow(commit, graph = true) {
     const t = theme();
+    const stats = this.commitStats?.get(commit.hash);
     return h_flex()
       .id(`commit-${commit.hash}`)
       .flex_none()
@@ -1284,22 +1285,40 @@ export const sidebarMethods = {
           .flex_1()
           .min_w(0)
           .gap(1)
-          .child(div().truncate().child(commit.subject))
           .child(
-            div()
-              .truncate()
+            h_flex()
+              .gap(6)
+              .items_center()
+              .child(div().flex_1().min_w(0).truncate().child(commit.subject))
+              .child(
+                div()
+                  .flex_none()
+                  .text_size(TEXT.caption)
+                  .text_color(t.dim)
+                  .font_family(codeFont())
+                  .child(commit.short),
+              ),
+          )
+          .child(
+            h_flex()
+              .gap(6)
+              .items_center()
               .text_size(TEXT.caption)
               .text_color(t.dim)
-              .child(`${commit.author} · ${formatDate(commit.at, this.settings.dates.list, this.settings.dates.locale)}`),
+              .child(
+                div()
+                  .flex_1()
+                  .min_w(0)
+                  .truncate()
+                  .child(`${commit.author} · ${formatDate(commit.at, this.settings.dates.list, this.settings.dates.locale)}`),
+              )
+              // Empty until the totals are read (loadCommitStats).
+              .when(Boolean(stats), (el) =>
+                el
+                  .child(div().flex_none().child(`${stats.files} ${stats.files === 1 ? "file" : "files"}`))
+                  .child(DiffStat(stats)),
+              ),
           ),
-      )
-      .child(
-        div()
-          .flex_none()
-          .text_size(TEXT.caption)
-          .text_color(t.dim)
-          .font_family(codeFont())
-          .child(commit.short),
       );
   },
 
@@ -1377,27 +1396,37 @@ export const sidebarMethods = {
     const row = PanelHeader()
       .px(8)
       .gap(4)
+      // The whole title goes back, not the arrow alone.
       .child(
-        IconButton({
-          id: "commit-back",
-          icon: "chevron-left",
-          label: "Back to commits",
-          onClick: (cx) => {
+        h_flex()
+          .id("commit-back")
+          .flex_1()
+          .min_w(0)
+          .h(26)
+          .px(5)
+          .gap(8)
+          .items_center()
+          .rounded(RADIUS.control)
+          .text_color(t.dim)
+          .accessibility_label("Back to commits")
+          .tooltip("Back to commits")
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => {
             this.selectedCommit = null;
             this.commitToken++;
             cx.notify();
-          },
-        }),
-      )
-      .child(
-        div()
-          .flex_1()
-          .min_w(0)
-          .truncate()
-          .text_size(TEXT.small)
-          .text_color(t.dim)
-          .font_family(codeFont())
-          .child(commit.short),
+          })
+          .child(Icon("chevron-left", 15))
+          .child(
+            div()
+              .flex_1()
+              .min_w(0)
+              .truncate()
+              .text_size(TEXT.small)
+              .font_family(codeFont())
+              .child(commit.short),
+          ),
       );
     if (url) {
       row.child(

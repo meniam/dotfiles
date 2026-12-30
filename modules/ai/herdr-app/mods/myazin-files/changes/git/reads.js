@@ -1,7 +1,7 @@
 import { checkout, decodeStatus, statusArgs } from "./snapshot.js";
 // Reading from Git, with no view state: each function takes a `git(args)` runner
 // and returns plain data. Nothing here fetches, so it all reads the last fetch.
-import { changedFiles, parseLog, commitFiles, githubRepo } from "./model.js";
+import { changedFiles, parseLog, parseLogStats, commitFiles, githubRepo } from "./model.js";
 
 const NO_HELPERS = ["--no-renames", "--no-ext-diff", "--no-textconv"];
 const LOG_FORMAT = "--format=%H%x00%h%x00%an%x00%ae%x00%at%x00%P%x00%s%x00%b%x1e";
@@ -157,6 +157,17 @@ export async function readLog(git, count, skip, extra = []) {
   ]);
   if (log.code !== 0) throw Error(log.stderr || "Cannot read history");
   return parseLog(log.stdout);
+}
+
+// How many files and lines each commit changed: a Map by hash. A merge counts against its
+// first parent, as its file list does.
+export async function readLogStats(git, hashes) {
+  const log = await git([
+    "log", "--no-walk=unsorted", "--no-color", "--diff-merges=first-parent", ...NO_HELPERS,
+    "--shortstat", "--format=%x1e%H", ...hashes, "--",
+  ]);
+  if (log.code !== 0) throw Error(log.stderr || "Cannot read commit statistics");
+  return parseLogStats(log.stdout);
 }
 
 export async function readCommitFiles(git, hash) {

@@ -9,7 +9,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync, existsS
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { checkout, decodeStatus, guard, statusArgs } from "../changes/git/snapshot.js";
-import { panelStatus, readStatus, readStashes } from "../changes/git/reads.js";
+import { panelStatus, readLogStats, readStatus, readStashes } from "../changes/git/reads.js";
 import { comparison, fileHistory, references, reviewText } from "../changes/git/review.js";
 import { patches, applyHunk, discardCommand, gapBefore, patchParts, readContext } from "../changes/git/patch.js";
 
@@ -68,6 +68,34 @@ test("v2 preserves literal paths, index state and checkout identity", async (t) 
   const fresh = await snapshot();
   write(".git/MERGE_HEAD", fresh.meta.head + "\n");
   await assert.rejects(guard(git, shell, fresh), /in progress/);
+});
+
+test("commit totals count files and lines, a merge against its first parent", async (t) => {
+  const { git, ok, write } = fixture(t);
+  const hashes = [];
+  const commit = (...args) => {
+    ok("commit", ...args);
+    hashes.push(ok("rev-parse", "HEAD").trim());
+  };
+  write("b.txt", "one\ntwo\n");
+  write("c.txt", "new\n");
+  ok("add", "-A");
+  commit("-m", "two files");
+  commit("--allow-empty", "-m", "empty");
+  ok("switch", "-c", "side");
+  write("d.txt", "1\n2\n");
+  ok("add", "-A");
+  commit("-m", "side");
+  ok("switch", "main");
+  ok("merge", "--no-ff", "-m", "merge", "side");
+  hashes.push(ok("rev-parse", "HEAD").trim());
+  const stats = await readLogStats(git, hashes);
+  assert.deepEqual(hashes.map((hash) => stats.get(hash)), [
+    { files: 2, add: 3, del: 1 },
+    { files: 0, add: 0, del: 0 },
+    { files: 1, add: 2, del: 0 },
+    { files: 1, add: 2, del: 0 },
+  ]);
 });
 
 test("stage and unstage one hunk, expand a gap, reject a stale patch", async (t) => {
@@ -286,6 +314,7 @@ test("a cached graph skips log reads, and fresh pages use the pinned commit", as
       assert.equal(extra[0], head);
       return [{ hash: head }];
     },
+    readLogStats: async (_, hashes) => new Map(hashes.map((hash) => [hash, { files: 1, add: 2, del: 3 }])),
     readBehind: async () => 0,
     readRemoteHead: async () => null,
   });
@@ -311,6 +340,7 @@ test("a cached graph skips log reads, and fresh pages use the pinned commit", as
   for (let i = 0; i < 100; i++) v.loadCommits(cx);
   assert.equal(calls, 1);
   assert.equal(tasks.length, 0);
+  assert.deepEqual(v.commitStats.get(head), { files: 1, add: 2, del: 3 });
   v.historyStamp = "two";
   v.loadCommits(cx);
   assert.equal(tasks.length, 1);

@@ -158,6 +158,7 @@ export const searchMethods = {
       if (token !== this.searchToken || !this.isCurrent(context)) return;
       this.found = { ...this.found, ...(result ?? {}), loading: false, error };
       cx.notify();
+      if (result) await this.loadCommitStats(result.commits, cx);
     });
   },
 

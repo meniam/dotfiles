@@ -19,6 +19,7 @@ import {
   readRemoteHead,
   readBehind,
   readLog,
+  readLogStats,
   readCommitFiles,
   readSync,
   readStashes,
@@ -33,6 +34,7 @@ const READ_ONLY = [
   "-c",
   "diff.autoRefreshIndex=false",
 ];
+const STATS_BATCH = 50; // Commits per statistics read, so the top of the list fills in first.
 const BULK_PATHS = 200; // Per command, to stay under the system's argument limit.
 
 // The active terminal's folder, or the repository saved for our own diff tab,
@@ -544,7 +546,26 @@ export const gitMethods = {
           cx.notify();
         }
       }
+      if (!isStale()) await this.loadCommitStats(this.commits, cx);
     });
+  },
+
+  // The totals of the listed commits. They need every commit's diff, far slower than the
+  // log, so the list shows first. A commit never changes: its totals are read once.
+  async loadCommitStats(commits, cx) {
+    const { context, root, on } = this;
+    this.commitStats ??= new Map();
+    const missing = commits.map((c) => c.hash).filter((hash) => !this.commitStats.has(hash));
+    for (let i = 0; i < missing.length; i += STATS_BATCH) {
+      try {
+        const read = await readLogStats((args) => this.git(args, root, on), missing.slice(i, i + STATS_BATCH));
+        for (const [hash, stats] of read) this.commitStats.set(hash, stats);
+      } catch {
+        return; // The list reads fine without totals; the next load asks again.
+      }
+      if (this.disposed || !this.isCurrent(context)) return;
+      cx.notify();
+    }
   },
 
   // ── Commit and amend ──────────────────────────────────────────────────────
