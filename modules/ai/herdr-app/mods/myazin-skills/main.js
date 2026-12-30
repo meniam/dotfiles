@@ -1,9 +1,9 @@
 // Myazin's Skills: the skills library and who gets which skill (ctrl-shift-a,
 // "mod.open:myazin-skills").
 //
-// Every skill lives once, in ~/.agentslib/skills; agents get symlinks. ~/.agents/skills is the
+// Every skill lives once, in ~/.agents/library/skills; agents get symlinks. ~/.agents/skills is the
 // shared folder ("universal"): Codex and Pi read it by themselves, Claude Code needs links of
-// its own. ~/.agentslib/skills.json says which links should be there, and the window shows
+// its own. ~/.agents/library/skills.json says which links should be there, and the window shows
 // where the disk differs. skills.mjs does all the reading and changing (it works without Herdr
 // too), model.js turns its answer into rows, this file draws them.
 //
@@ -206,7 +206,7 @@ export default class MyazinSkills extends View {
       if (!agent) { this.note = { text: L("No agent is installed to start."), error: true }; cx.notify(); return; }
       const here = focused()?.space;
       const space = spaces().find((x) => x.id === here && !x.machine) ?? spaces().find((x) => !x.machine);
-      run("tab.new", { ...(space ? { space: space.id } : {}), name: s.name, folder: `${home()}/.agentslib`, argv: agent.run, task: updateTask(s, this.changedSources(s.name)) });
+      run("tab.new", { ...(space ? { space: space.id } : {}), name: s.name, folder: `${home()}/.agents/library`, argv: agent.run, task: updateTask(s, this.changedSources(s.name)) });
       this.close();
     });
   }
@@ -263,7 +263,7 @@ export default class MyazinSkills extends View {
     if (row?.kind === "skill") return row.skill.path;
     if (row?.kind === "foreign") return row.foreign.kind === "broken" ? null : row.foreign.path;
     if (row?.kind === "plugin") return row.path;
-    if (row?.kind === "trash") return `~/.agentslib/.trash/${row.record.id}/${row.record.skill}`;
+    if (row?.kind === "trash") return `~/.agents/library/.trash/${row.record.id}/${row.record.skill}`;
     return null;
   }
 

@@ -2,15 +2,15 @@
 // skills.mjs: the skills library and its links, without Herdr. main.js runs it for the window,
 // ~/.agents/bin/sync-skills for the shell and the git hook, so both follow one set of rules.
 //
-//   ~/.agentslib/skills/<name>/   every skill's own folder: the only place to edit one
-//   ~/.agentslib/skills.json      which agents get which skill (what should be)
+//   ~/.agents/library/skills/<name>/   every skill's own folder: the only place to edit one
+//   ~/.agents/library/skills.json      which agents get which skill (what should be)
 //   ~/.agents/skills, ~/.claude/skills, …   symlinks to the library (what is)
 //
 //   node skills.mjs scan                               everything the window shows
 //   node skills.mjs sync [--dry-run] [--text]          makes the links match skills.json
 //   node skills.mjs set --skill N --target T --on|--off
 //   node skills.mjs adopt --target T --skill N         a folder in an agent's place → the library
-//   node skills.mjs trash --skill N [--target T]       to ~/.agentslib/.trash, never deleted
+//   node skills.mjs trash --skill N [--target T]       to ~/.agents/library/.trash, never deleted
 //   node skills.mjs restore --id ID
 //   node skills.mjs files --path DIR                   a skill's file names
 //   node skills.mjs updates                            what changed upstream (asks GitHub by gh)
@@ -24,7 +24,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 const HOME = os.homedir();
-const LIB = path.join(HOME, ".agentslib");
+const LIB = path.join(HOME, ".agents", "library");
 const SKILLS = path.join(LIB, "skills");
 const CONFIG = path.join(LIB, "skills.json");
 const TRASH = path.join(LIB, ".trash");

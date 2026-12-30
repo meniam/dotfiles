@@ -38,7 +38,6 @@ module payload, so an edit on either side is an edit in this repository.
 | `keys.json` | Global, terminal, and per-layout key bindings. |
 | `layouts/myazin.json` | The `myazin` layout: blocks, colors, pane frames, window chrome, link handler, toast mod. |
 | `themes/myazin.json` | The `myazin` terminal palette. |
-| `programs.json` | Program names and icons on top of Herdr's table: `just` shows as itself, not as Make. |
 | `AGENTS.local.md` | The owner's notes on the setup, read by agents together with Herdr's `AGENTS.md`. |
 | `mods/AGENTS.md` | Rules for working on mods and a summary of each `myazin-*` mod. |
 | `mods/myazin-alerts/` | Agent alerts: sound, in-window alert, system notification, Dock badge; also the layout's toast mod. |
@@ -52,7 +51,7 @@ module payload, so an edit on either side is an edit in this repository.
 | `mods/myazin-settings/` | One dialog for every mod's settings, on `cmd-alt-,`. |
 | `mods/myazin-sidebar/` | Left column: brand line, spaces, agents, footer, right panel toggle. |
 | `mods/myazin-sessions/` | Agent sessions navigator (Cmd+Shift+\\): Claude Code, Codex and pi sessions, searched and resumed in a new tab. |
-| `mods/myazin-skills/` | Agent skills (Ctrl+Shift+A): the library in `~/.agentslib/skills`, symlinks for Claude Code, Codex and Pi, updates upstream, trash. |
+| `mods/myazin-skills/` | Agent skills (Ctrl+Shift+A): the library in `~/.agents/library/skills`, symlinks for Claude Code, Codex and Pi, updates upstream, trash. |
 | `mods/myazin-tabs/` | Tab bar with auto names, program icons, drag to reorder, Files and Changes buttons, window controls, close confirmation, a list of all tabs, and reopening closed tabs with their splits and agent sessions (Cmd+Shift+T). |
 
 Each mod's `meta.json` records where it came from, how to update it, and what

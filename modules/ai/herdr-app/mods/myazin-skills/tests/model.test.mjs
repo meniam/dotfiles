@@ -7,7 +7,7 @@ import { cellOf, compareUrl, countsOf, match, move, rowsOf, updateStates, update
 
 const off = { want: false, state: "off", via: null };
 const on = { want: true, state: "on", via: null };
-const skill = (name, universal, meta = null) => ({ name, description: `Про ${name}`, path: `~/.agentslib/skills/${name}`, meta, targets: { universal, claude: off } });
+const skill = (name, universal, meta = null) => ({ name, description: `Про ${name}`, path: `~/.agents/library/skills/${name}`, meta, targets: { universal, claude: off } });
 const data = {
   skills: [skill("tg", on, { ref: "a", from: [] }), skill("sql", off), skill("glavred", on, { ref: "", from: [{ ref: "b" }, { ref: "c" }] })],
   foreign: [{ target: "pi", name: "old", path: "~/.pi/old", description: "" }], plugins: [], dupes: [], trash: [],
