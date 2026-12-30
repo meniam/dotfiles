@@ -74,6 +74,7 @@ records the source, what changed since, and how to update.
 | `myazin-settings` | One dialog for the settings of every mod. Writes the values into each mod's `mod.json`. |
 | `myazin-sidebar` | The left column: brand line, spaces, agents, footer, right panel toggle. |
 | `myazin-sessions` | Agent sessions navigator: Claude Code, Codex and pi sessions, searched and resumed in a new tab, or the running one focused. |
+| `myazin-skills` | [Agent skills](#agent-skills): the skills library, which agent gets which skill, updates upstream and a trash. |
 | `myazin-tabs` | Tab bar with auto names, program icons, drag to reorder, Files and Changes buttons and window buttons. Also the close confirmation, a list of all tabs, and reopening closed tabs with their splits and agent sessions. |
 
 ### Spaces
@@ -322,6 +323,31 @@ The collector keeps how far it read every file in `~/.cache/herdr-app/myazin-usa
 so a later run reads only what was appended. The daily totals of every machine
 are kept in `data/myazin-usage-history.json` and outlive the agents' transcripts.
 
+### Agent skills
+
+`ctrl-shift-a` opens the library. Every skill lives once, in `~/.agentslib/skills`, and
+agents get symlinks to it. The columns show who sees a skill: a green check is a link, a
+pale one means the agent reads it through the shared folder `~/.agents/skills` (Codex and
+Pi do), a ring is off, a triangle is a problem. Click one to turn it. `cmd-enter` turns the
+chosen skill on in the shared folder and Claude Code, or off everywhere.
+
+`~/.agentslib/skills.json` says which links should exist. When the disk differs, **Sync**
+appears. Sync never replaces a real folder or a link that leads elsewhere.
+
+| Section | What it holds |
+| --- | --- |
+| Library | Every skill, on or off, its source, files and text. |
+| Outside | Skills in an agent's own folder. Move one to the library or to the trash. |
+| Plugins | Skills from Claude Code plugins, read only. |
+| Doubles | One name in several folders the same agent reads. |
+| Trash | Removed skills, in `~/.agentslib/.trash`. Restore puts one back with its links. |
+
+**Check for updates** asks GitHub, through the signed-in `gh`, whether the paths recorded in
+each `meta.json` changed since the recorded commit. **Update with an agent…** opens a tab
+with an agent told to compare and propose a plan. The mod itself never overwrites a skill.
+
+It needs `node` (26 expected). `skills.mjs` also works from a shell: see its header.
+
 ## Keys
 
 The bindings that differ from a plain terminal app. The full list is in
@@ -345,6 +371,7 @@ The bindings that differ from a plain terminal app. The full list is in
 | `cmd-shift-a` | List of all tabs |
 | `cmd-shift-s` | Sentry issues |
 | `cmd-shift-u` | Agent usage |
+| `ctrl-shift-a` | Agent skills |
 | `cmd-shift-h` | Hide Names / Show Names |
 
 For screen sharing, press `cmd-shift-h` to replace names in the sidebar, tabs,

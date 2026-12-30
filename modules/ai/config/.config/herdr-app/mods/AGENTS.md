@@ -95,6 +95,14 @@ dotfiles. Новый мод перенеси туда же и добавь сс�
   переходит в терминал, где она уже идёт. Сессии находит `index.mjs` (node, кеш
   в `data/myazin-sessions/`, на других машинах через `exec on`), логика в
   `model.js`, тесты `node --test tests/`.
+- `myazin-skills` (Myazin's Skills): окно скиллов на `ctrl-shift-a`: библиотека
+  `~/.agentslib/skills`, кто из агентов видит скилл (общая папка `~/.agents/skills`,
+  Claude Code, Codex, Pi), скиллы вне библиотеки, плагины, дубликаты, корзина,
+  обновления источников через `gh`. Всё чтение и правки в `skills.mjs` (node, без
+  Herdr): его же запускает `~/.agents/bin/sync-skills`. Что должно быть включено,
+  записано в `~/.agentslib/skills.json`. Строки в `model.js`, тексты в `i18n.js`,
+  тесты `node --test tests/*.mjs`. Идеи из skill-audit владельца и мода skillshare
+  (runkids/skillshare), код свой.
 - `myazin-tabs` (Myazin's Tabs): полоса вкладок: автоимена, иконки программ,
   перетаскивание, кнопки Files и Changes, кнопки окна, подтверждение закрытия,
   список всех вкладок, возврат закрытых вкладок (`cmd-shift-t`, список

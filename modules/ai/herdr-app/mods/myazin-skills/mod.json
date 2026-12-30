@@ -1,0 +1,25 @@
+{
+  "$schema": "./mod.schema.json",
+  "version": "1.0.0",
+  "place": "none",
+  "title": "Myazin's Skills",
+  "overlay": {
+    "kind": "dialog",
+    "width": 1180,
+    "height": 0.86
+  },
+  "settings": {
+    "language": "ru"
+  },
+  "palette": [
+    {
+      "title": "Agent skills",
+      "command": "mod.open",
+      "args": {
+        "name": "myazin-skills"
+      },
+      "group": "Agent",
+      "words": "skills library claude codex pi universal symlink sync скиллы"
+    }
+  ]
+}

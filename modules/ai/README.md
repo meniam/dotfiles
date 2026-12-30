@@ -51,6 +51,7 @@ module payload, so an edit on either side is an edit in this repository.
 | `mods/myazin-settings/` | One dialog for every mod's settings, on `cmd-alt-,`. |
 | `mods/myazin-sidebar/` | Left column: brand line, spaces, agents, footer, right panel toggle. |
 | `mods/myazin-sessions/` | Agent sessions navigator (Cmd+Shift+\\): Claude Code, Codex and pi sessions, searched and resumed in a new tab. |
+| `mods/myazin-skills/` | Agent skills (Ctrl+Shift+A): the library in `~/.agentslib/skills`, symlinks for Claude Code, Codex and Pi, updates upstream, trash. |
 | `mods/myazin-tabs/` | Tab bar with auto names, program icons, drag to reorder, Files and Changes buttons, window controls, close confirmation, a list of all tabs, and reopening closed tabs with their splits and agent sessions (Cmd+Shift+T). |
 
 Each mod's `meta.json` records where it came from, how to update it, and what
