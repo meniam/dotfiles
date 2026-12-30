@@ -1,10 +1,10 @@
 // From Better Tabs 3.3.0 (munza/herdr-mods), actions/names.js.
 // Auto names: a tab follows what runs in it. An agent takes its terminal's title as Herdr gives
-// it, a shell its folder, another program its name. The names this mod set are kept in
+// it, a shell its folder, just its recipe, another program its name. The names this mod set are kept in
 // `shared("myazin-tabs.names")`, so a name that differs from them is the person's own and is
 // left alone; renaming a tab to nothing hands it back. Logic only: the bar's copy runs
 // `tab.rename` from its timer, never in render.
-import { spaces, panes, run, shared, setShared, home, checking } from "herdr";
+import { spaces, panes, run, hc, shared, setShared, home, checking } from "herdr";
 
 export const NAMES_KEY = "myazin-tabs.names";
 
@@ -67,10 +67,19 @@ function onlyFolder(title, cwd, folder) {
   return Boolean(marked && marked[2] === folder);
 }
 
+// just says little by its name, so its tab takes the first two words of the recipe too:
+// "just sync products --all" is "just sync products". An option ends them; null without one.
+export function recipeName(argv) {
+  const words = (argv ?? []).slice(1, 3);
+  const end = words.findIndex((word) => word.startsWith("-") || word.includes("="));
+  const recipe = end < 0 ? words : words.slice(0, end);
+  return recipe.length ? cleanName(["just", ...recipe].join(" ")) : null;
+}
+
 // What a pane would call its tab, and how strongly. An agent's title is its topic, unless it's
 // empty or only its folder, and then the agent goes by its name. A mod's pane has no program,
 // so it names nothing.
-function tabWants(tabPanes, homePath, identify) {
+function tabWants(tabPanes, homePath, identify, commands) {
   let best = null;
   // Only names we are still identifying need the alternative names and agent keys.
   const known = identify ? new Set() : null;
@@ -79,7 +88,9 @@ function tabWants(tabPanes, homePath, identify) {
     const program = pane.program;
     if (!program) continue;
     const folder = folderName(pane.cwd, homePath);
-    const name = cleanName(program.name);
+    const plain = cleanName(program.name);
+    const recipe = program.key === "just" ? recipeName(commands.get(pane.terminal)) : null;
+    const name = recipe ?? plain;
     const title = identify || program.agent ? titleText(pane.title, pane) : null;
     const rank = program.shell ? 1 : program.agent ? 3 : 2;
     const candidate = program.shell ? folder
@@ -87,6 +98,7 @@ function tabWants(tabPanes, homePath, identify) {
     if (identify) {
       if (folder) known.add(folder);
       if (name) known.add(name);
+      if (plain) known.add(plain);
       if (title) known.add(title);
       if (program.agent) {
         const key = cleanName(program.key);
@@ -106,7 +118,7 @@ function tabWants(tabPanes, homePath, identify) {
 // while a rename is on its way and { gone } once the tab has closed. They're shared, so every
 // copy of the bar waits for the same request. Returns the renames and the records to keep,
 // without changing what it was given.
-export function planNames(allSpaces, allPanes, records, now, homePath = homeFolder()) {
+export function planNames(allSpaces, allPanes, records, now, homePath = homeFolder(), commands = new Map()) {
   const tabs = allSpaces.flatMap((space) => space.tabs ?? []);
   // Herdr lists no tabs only while it starts or restores, so nothing is decided then.
   if (!tabs.length) return { renames: [], records };
@@ -139,7 +151,7 @@ export function planNames(allSpaces, allPanes, records, now, homePath = homeFold
       continue;
     }
     const identify = tab.named && (!record || record.adopted !== undefined);
-    const wants = tabWants(byTab.get(tab.id) ?? [], homePath, identify);
+    const wants = tabWants(byTab.get(tab.id) ?? [], homePath, identify, commands);
     if (tab.named && !record) {
       if (wants.known.size) record = wants.known.has(current) ? { auto: current } : { manual: true, adopted: current };
     } else if (record?.auto !== undefined && current !== record.auto) record = { manual: true };
@@ -173,6 +185,30 @@ function withoutKeys(record, keys) {
 }
 
 export const nameMethods = {
+  // Mods get no terminal's command line from Herdr's model, only `hc get` does, so it's asked
+  // for each just terminal after a render. A new or changed command plans the names again.
+  async readRecipes() {
+    if (checking() || !this.recipesStale || this.readingRecipes) return;
+    this.recipesStale = false;
+    this.readingRecipes = true;
+    const found = new Map();
+    for (const pane of panes()) {
+      if (pane.program?.key !== "just") continue;
+      try {
+        const reply = await hc(["get", pane.terminal, "--json"]);
+        if (reply.code === 0) found.set(pane.terminal, JSON.parse(reply.stdout).foreground?.argv);
+      } catch (error) {
+        console.warn(`myazin-tabs: couldn't read a command: ${error.message ?? error}`);
+      }
+    }
+    this.readingRecipes = false;
+    const changed = found.size !== this.commands.size
+      || [...found].some(([id, argv]) => String(argv) !== String(this.commands.get(id)));
+    this.commands = found;
+    if (changed) this.namesDirty = true;
+  },
+
+
   // Herdr renders the bar whenever spaces, tabs or terminals change, and the bar marks
   // namesDirty then; a rename on its way keeps the timer going until it lands or is retried.
   // Otherwise a tick has nothing to plan and returns at once.
@@ -182,7 +218,7 @@ export const nameMethods = {
     const saved = shared(NAMES_KEY) ?? {};
     if (!this.namesDirty && !Object.values(saved).some((r) => r?.pending !== undefined)) return;
     this.namesDirty = false;
-    const { renames, records } = planNames(spaces(), panes(), saved, now);
+    const { renames, records } = planNames(spaces(), panes(), saved, now, undefined, this.commands);
     for (const { id, name } of renames) {
       try {
         run("tab.rename", { id, name });

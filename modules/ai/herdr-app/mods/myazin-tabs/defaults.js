@@ -2,7 +2,8 @@
 // changed; mod.schema.json describes each one for Myazin's Settings.
 export const DEFAULT_SETTINGS = {
   tabs: {
-    max_width: 170,
+    max_width: 210,
+    min_width: 100,
     naming: "auto",
     show_icon: true,
     show_status: true,

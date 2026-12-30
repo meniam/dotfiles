@@ -67,13 +67,23 @@
           "properties": {
             "max_width": {
               "title": "Tab width",
-              "description": "The widest a tab's name gets before it is cut short. The full name shows on hover.",
+              "description": "The width of every tab while they all fit. A longer name is cut short; the full name shows on hover.",
               "type": "integer",
               "minimum": 60,
               "maximum": 400,
               "x-step": 10,
               "x-unit": "px",
-              "default": 170
+              "default": 210
+            },
+            "min_width": {
+              "title": "Minimum tab width",
+              "description": "When the tabs no longer fit, they shrink together to this width; only then the bar scrolls. Not used when tabs wrap onto more lines.",
+              "type": "integer",
+              "minimum": 40,
+              "maximum": 400,
+              "x-step": 10,
+              "x-unit": "px",
+              "default": 100
             },
             "naming": {
               "title": "Tab names",

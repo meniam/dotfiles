@@ -12,7 +12,7 @@
 // Dragging, icons, auto names and wrapping come from Better Tabs 3.3.0 (munza/herdr-mods).
 import { displayNames, HIDE_NAMES } from "../privacy.js";
 import { div } from "gpui-kit";
-import { h_flex, ScrollHandle } from "gpui-base";
+import { h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { checking, spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand } from "herdr";
 import { loadSettings, duration } from "../settings.js";
 import { DEFAULT_SETTINGS } from "../defaults.js";
@@ -28,6 +28,9 @@ const TAB_HEIGHT = 29;
 const TAB_GAP = 3;
 const BAR_HEIGHT = 42;
 const BAR_PADDING = BAR_HEIGHT - TAB_HEIGHT;
+// Herdr's scroll thumb is 5 px high, 3.4 px above the bar's edge, and takes no size or color.
+// This strip clips it to its lowest 2 px and dims it.
+const SCROLL_THUMB = { height: 2, bottom: 3.4, opacity: 0.4 };
 const DRAG_DISTANCE = 8; // A click may slip this far and stay a click.
 const CHAR_WIDTH = 8; // Roughly, to size the drag preview.
 const ALL_TABS_FROM = 6; // The all-tabs button shows from this many tabs.
@@ -106,7 +109,11 @@ export class Bar {
       }
     });
     // Renames run from a timer, never in render.
-    cx.timer.every(300, () => this.nameTabs());
+    this.commands = new Map();
+    cx.timer.every(300, () => {
+      if (this.settings.tabs.naming === "auto") this.readRecipes();
+      this.nameTabs();
+    });
     // Closed tabs and what they held, for reopening (actions/reopen.js).
     cx.timer.every(1000, () => this.watchTabs(cx));
   }
@@ -395,7 +402,10 @@ export class Bar {
     const icon = s.show_icon ? TabIcon(mine, t, sources) : null;
     const mark = s.show_status ? StatusMark(c.status, t) : null;
     const drag = this.drag;
-    return h_flex().id(`tab-${c.id}`).relative().h(TAB_HEIGHT).px(10).gap(7).rounded(7).items_center().flex_none().text_size(TEXT.tab)
+    return h_flex().id(`tab-${c.id}`).relative().h(TAB_HEIGHT).px(10).gap(7).rounded(7).items_center().text_size(TEXT.tab)
+      // Every tab has the same width. Short of room they shrink together, down to tabs.min_width,
+      // and only then the bar scrolls; wrapped, they keep their width.
+      .w(s.max_width).min_w(s.overflow === "scroll" ? Math.min(s.min_width, s.max_width) : s.max_width).flex_shrink(s.overflow === "scroll" ? 1 : 0)
       // A rename or status dot on this or an earlier tab can push the active one out.
       .when(s.overflow === "scroll" && i <= active, (el) => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
       .border(1).border_color(t.chrome).bg(c.active ? activeFill(t) : t.chrome).text_color(c.active ? t.foreground : t.muted)
@@ -412,7 +422,7 @@ export class Bar {
         openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } });
       })
       .when(Boolean(icon), (el) => el.child(icon))
-      .child(div().max_w(s.max_width).truncate().tooltip(name).child(c.zoomed ? `${name} Z` : name))
+      .child(div().flex_1().min_w(0).truncate().tooltip(name).child(c.zoomed ? `${name} Z` : name))
       .when(Boolean(mark), (el) => el.child(mark))
       .when(s.close_button && c.active, (el) =>
         el.child(this.button(`close-${c.id}`, Icon("close", 12), "Close tab", (_e, cx) => { this.cancel(cx); this.closeTab(c.id); })
@@ -447,6 +457,7 @@ export class Bar {
     // Whatever woke this render may give a tab a new name; the timer plans it, never render.
     this.names = displayNames();
     this.namesDirty = true;
+    this.recipesStale = true;
     const t = theme();
     const s = this.settings;
     const wrap = s.tabs.overflow === "wrap";
@@ -525,11 +536,15 @@ export class Bar {
     const tabs = h_flex().id("tab-scroll").flex_1().min_w(0).items_center().gap(TAB_GAP)
       .when(wrap, (el) => el.flex_wrap().on_size_change((size) =>
         this.fitHeight(Math.max(BAR_HEIGHT, Math.round(size.height / (settings().zoom || 1)) + BAR_PADDING))))
-      .when(!wrap, (el) => el.h_full().overflow_x_scrollbar().track_scroll(this.scroll)
+      .when(!wrap, (el) => el.h_full().overflow_x_scroll().track_scroll(this.scroll)
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } }))
       .children(shown.map((c, i) => this.tab(c, i, space, byTab?.get(c.id) ?? [], sources, active, t)))
       // Wrapped, the + follows the last tab; scrolling, it stays outside so it never scrolls away.
       .when(wrap && s.buttons.new_tab, (el) => el.child(plus));
+    const scroller = wrap ? tabs : h_flex().relative().flex_1().min_w(0).h_full().child(tabs)
+      .child(div().absolute().left(0).right(0).bottom(SCROLL_THUMB.bottom).h(SCROLL_THUMB.height).overflow_hidden().opacity(SCROLL_THUMB.opacity)
+        .child(div().absolute().left(0).right(0).bottom(-SCROLL_THUMB.bottom).h(BAR_HEIGHT)
+          .child(Scrollbar.horizontal("tab-scroll").absolute().inset_0())));
     const bar = h_flex().id("myazin-tabs-root").relative().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).bg(t.chrome).border_b(1).border_color(t.border)
       .when(wrap, (el) => el.items_start().pt(BAR_PADDING / 2))
       .when(!wrap, (el) => el.items_center())
@@ -545,7 +560,7 @@ export class Bar {
       .on_mouse_down_out((_e, cx) => this.cancel(cx))
       .on_hover((on, cx) => { if (!on) this.cancel(cx); })
       .on_scroll_wheel((e) => this.wheel(e))
-      .child(tabs)
+      .child(scroller)
       .when(!wrap && s.buttons.new_tab, (el) => el.child(plus))
       .child(h_flex().h(TAB_HEIGHT).flex_none().items_center().gap(3)
         .when(s.buttons.all_tabs && all.length >= ALL_TABS_FROM, (el) => el.child(listButton("all", "layers", String(all.length))))
