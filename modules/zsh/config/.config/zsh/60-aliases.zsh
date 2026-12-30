@@ -14,11 +14,8 @@ alias www="cd ~/www"
 alias dl="cd ~/Downloads"
 alias dt="cd ~/Desktop"
 
-# Make file operations interactive and provide concise directory listings.
+# Keep directory changes quiet and listings concise.
 alias cd='>/dev/null cd'
-alias mv='mv -i'
-alias cp='cp -i'
-alias rm='rm -i'
 # -p appends a slash to directories so the kitty path hints (kitty_mod+p>f) can pick them up.
 alias ls='ls --color=auto -p'
 alias lla='ls --color=auto -laphc'
