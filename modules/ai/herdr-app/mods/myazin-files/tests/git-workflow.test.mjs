@@ -225,8 +225,9 @@ test("image comparison snapshots both sides, reuses unchanged copies, then clean
 
 test("CI and commit generation only call the requested CLI and clean private input", async (t) => {
   const { root, run } = fixture(t);
-  let cli = "";
-  const requests = [];
+  let cli = "", sent = "", tools = [], answer = "fix: draft";
+  const requests = [], asked = [];
+  const model = { slug: "small", visibility: "list", use_responses_lite: true, shell_type: "x", tool_mode: "x", apply_patch_tool_type: "x", multi_agent_version: "x", experimental_supported_tools: ["x"], supports_search_tool: true };
   const { runs, failedSteps, draftMessage } = load("changes/git/extras.js", "runs,failedSteps,draftMessage", {
     appHome: () => root,
     oid,
@@ -240,11 +241,22 @@ test("CI and commit generation only call the requested CLI and clean private inp
     },
     run: async (cmd, args, options) => {
       if (cmd === "mktemp") return run(cmd, args);
-      cli = args[1];
+      if (cmd === "codex") {
+        asked.push(args);
+        const out = args[1] === "models" ? { models: [model] } : args[0] === "mcp" ? [{ name: "my server" }] : [{ type: "additional_tools", tools }];
+        return { code: 0, stdout: JSON.stringify(out), stderr: "" };
+      }
+      cli = args.join(" ");
       assert.ok(cli.includes("message.txt"));
       assert.ok(!cli.includes("fixture data"));
-      assert.ok(readFileSync(join(options.cwd, "message.txt"), "utf8").includes("fixture data"));
-      return { code: 0, stdout: "fix: draft" };
+      sent = readFileSync(join(options.cwd, "message.txt"), "utf8");
+      assert.ok(sent.includes("fixture data"));
+      if (cli.includes("codex")) {
+        const [entry] = JSON.parse(readFileSync(join(options.cwd, "models.json"), "utf8")).models;
+        assert.equal(entry.shell_type, "disabled");
+        assert.deepEqual(entry.experimental_supported_tools, []);
+      }
+      return { code: 0, stdout: answer };
     },
   });
   const result = await runs("example/project", "a".repeat(40));
@@ -252,8 +264,19 @@ test("CI and commit generation only call the requested CLI and clean private inp
   assert.ok(requests[1].includes("--log-failed"));
   assert.equal(await draftMessage("fixture data", "codex"), "fix: draft");
   assert.match(cli, /read-only/);
-  await draftMessage("fixture data", "claude");
-  assert.match(cli, /--tools ""/);
+  assert.match(cli, /--disable shell_tool/);
+  assert.match(cli, /mcp_servers=\{"my server"=\{enabled=false\}\}/);
+  assert.equal(asked.length, 3);
+  // Neither a file nor a skill named in the diff is a mention, and the answer has the signs.
+  answer = "fix: read \uff20types and \uff04HOME";
+  assert.equal(await draftMessage("fixture data @/../secret $skill", "claude"), "fix: read @types and $HOME");
+  assert.doesNotMatch(sent, /[@$]/);
+  assert.match(cli, /--tools  --strict-mcp-config/);
+  // A tool that is left stops Codex before it gets the diff.
+  tools = [{ name: "shell" }];
+  sent = "";
+  await assert.rejects(draftMessage("fixture data", "codex"), /still have tools: shell/);
+  assert.equal(sent, "");
   await rmdir(join(root, "data"));
 });
 

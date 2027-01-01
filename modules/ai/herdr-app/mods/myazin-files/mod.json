@@ -1,6 +1,6 @@
 {
   "$schema": "./mod.schema.json",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "place": "none",
   "title": "Myazin's Files",
   "link_handlers": [
