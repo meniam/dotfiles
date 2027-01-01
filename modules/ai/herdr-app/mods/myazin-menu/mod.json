@@ -1,7 +1,7 @@
 {
   "place": "none",
   "title": "Myazin's Menu",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "cloned_from": {
     "name": "menu",
     "version": "0.1.18"
