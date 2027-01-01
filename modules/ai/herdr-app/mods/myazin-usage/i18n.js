@@ -24,6 +24,7 @@ const RU = {
   "Surge: may run out {0} · resets {1}": "Всплеск: может закончиться {0} · сброс {1}",
   "On pace for {0} · resets {1}": "При таком темпе {0} · сброс {1}",
   "{0} of {1}": "{0} из {1}",
+  "Click to rename": "Нажми, чтобы переименовать", "{0} · click to rename": "{0} · нажми, чтобы переименовать",
   // The widget's last line
   "{0} is out until {1}": "{0}: исчерпан, сброс {1}", "{0} may run out {1}": "{0}: может закончиться {1}",
   "{0} in 7 days · lasts ~{1}": "{0} за 7 дней · хватит на ~{1}", "Balance only": "Известен только баланс",
@@ -62,6 +63,9 @@ const RU = {
   "timed out": "истекло время ожидания", "network error": "ошибка сети", "unreadable reply": "ответ не удалось разобрать",
   "request refused": "запрос отклонён", "cost request refused": "запрос стоимости отклонён", "read error": "ошибка чтения",
   "no balance in the reply": "в ответе нет баланса", "no quota in the reply": "в ответе нет квоты",
+  "the claude program was not found": "программа claude не найдена",
+  "not signed in, run qwen and sign in again": "вход не выполнен, запусти qwen и войди заново",
+  "the sign-in file could not be locked": "не удалось заблокировать файл входа", "the sign-in file is busy": "файл входа занят другой программой",
   "another scan is still running": "предыдущее чтение ещё не закончилось", "collector failed": "сборщик завершился с ошибкой",
   "prices is not valid JSON": "в настройке prices неверный JSON",
   "Node.js is not installed there (Node 26 is expected).": "Там не установлен Node.js (нужен Node 26).",
@@ -70,12 +74,8 @@ const RU = {
 // Messages with a value inside, which can't be keys: the English pattern, then the text.
 const RU_PATTERNS = [
   [/^(\d+)h$/, "$1 ч"],
-  [/(\d+) resets? left$/, "осталось сбросов: $1"],
   [/^(\w+) is not set in the environment or the shell$/, "переменная $1 не задана ни в окружении, ни в shell"],
-  [/^(\w+) was refused, copy the (\S+) cookie from (\S+) again$/, "$1 не принят, скопируй cookie $2 с $3 заново"],
-  [/^(\w+) has expired, copy the (\S+) cookie from (\S+) again$/, "срок $1 истёк, скопируй cookie $2 с $3 заново"],
   [/^(\w+) has expired, copy (\S+) from (\S+) again$/, "срок $1 истёк, скопируй $2 с $3 заново"],
-  [/^(\w+) expires within 3 days, copy the (\S+) cookie from (\S+) again$/, "срок $1 истечёт в ближайшие 3 дня, скопируй cookie $2 с $3 заново"],
   [/^Node (\S+); Node 26 is expected$/, "Установлен Node $1, нужен Node 26"],
   [/^node exited with (.*)$/, "node завершился с кодом $1"],
   [/^(.*) could not be read; it was left as it is$/, "Не удалось прочитать $1, файл оставлен без изменений"],

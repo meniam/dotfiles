@@ -331,8 +331,19 @@ export function limitsOf(h) {
     if (!byProvider.has(key)) byProvider.set(key, []);
     byProvider.get(key).push(w);
   }
-  for (const ws of byProvider.values()) ws.sort((a, b) => a.length - b.length);
+  for (const ws of byProvider.values()) ws.sort((a, b) => a.length - b.length || (a.id === "fable") - (b.id === "fable"));
   return { providers: [...byProvider.values()].map((ws) => [ws[0].provider, ws]), balances: [...balances.values()] };
+}
+
+// The names the person gave accounts, { "<provider>@<account id>": name }, from their file.
+export const accountId = (provider, account) => `${provider}@${account?.id ?? ""}`;
+export function parseNames(text) {
+  try {
+    const all = JSON.parse(text);
+    return Object.fromEntries(Object.entries(all && !Array.isArray(all) ? all : {}).filter(([k, v]) => k.includes("@") && typeof v === "string" && v.trim()));
+  } catch {
+    return {};
+  }
 }
 
 // How a window may end: the share used against an even pace, where the present rate

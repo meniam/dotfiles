@@ -308,15 +308,25 @@ connected machine, with the `node` on that machine's PATH (Node 26 expected):
 
 | Agent | Read from | Limits |
 | --- | --- | --- |
-| Claude Code | `~/.claude/projects` | five-hour and weekly, from `~/.cache/herdr-app/myazin-usage/claude-quota.json`, written by `~/.claude/statusline.sh` |
+| Claude Code | `~/.claude/projects` | five-hour and weekly, from `~/.cache/herdr-app/myazin-usage/claude-quota.json`, written by `~/.claude/statusline.sh`; Fable's weekly limit from Claude Code itself |
 | Codex | `~/.codex/sessions` | the account's windows, from the same files |
 | Pi | `~/.pi/agent/sessions` (DeepSeek, z.ai GLM, Kimi and others) | none in the files |
-| Qwen Code | `~/.qwen/usage` | none |
+| Qwen Code | `~/.qwen/usage` | the subscription's weekly quota, with Qwen Code's own sign-in |
+
+Click an account on its limit card to name it; an empty name gives its own back.
+The names are kept in `data/myazin-usage-accounts.json`. The limits of a Claude
+account that isn't signed in leave the list once they reset.
+
+The Fable limit comes from one `get_usage` request to the installed Claude Code,
+with no prompt. Claude Code calls that request experimental; turn it off with
+**Claude's Fable limit** in Myazin's Settings.
 
 With the online checks on, this computer also asks DeepSeek for the balance
 (`DEEPSEEK_API_KEY`) and z.ai for the coding plan's quota (`ZAI_API_KEY`). A key
 missing from Herdr's environment is read from an interactive `$SHELL -ic`.
-z.ai does not document that endpoint. Costs are API prices, the price of the same
+z.ai does not document that endpoint. Qwen's quota uses the sign-in Qwen Code keeps in
+`~/.qwen/subscription_credentials.json` and renews it there; if it is lost, run `qwen`
+and sign in again. Costs are API prices, the price of the same
 tokens without a subscription: Pi reports its own, Claude Code and Codex use
 Pi's price table and the `prices` setting.
 

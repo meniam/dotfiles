@@ -166,6 +166,12 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "claude": {
+              "title": "Claude's Fable limit",
+              "description": "The weekly limit for Fable, which the statusline doesn't report. Asks the installed Claude Code for its usage (get_usage, no prompt, no session), with its own sign-in. Claude Code calls the request experimental.",
+              "type": "boolean",
+              "default": true
+            },
             "deepseek": {
               "title": "DeepSeek balance",
               "description": "The prepaid balance, with DEEPSEEK_API_KEY; more accounts with DEEPSEEK_API_KEY_<NAME> (and DEEPSEEK_WEB_TOKEN_<NAME>), the name labelling the card. With DEEPSEEK_WEB_TOKEN (localStorage.userToken of platform.deepseek.com) also the cost by day and model for 30 days. That endpoint is not documented by DeepSeek.",
@@ -180,7 +186,7 @@
             },
             "qwen": {
               "title": "Qwen quota",
-              "description": "The subscription's weekly quota and reset cards, with QWEN_REFRESH_TOKEN: the refresh_token cookie of chat.qwen.ai (30 days), not Qwen Code's token. The endpoint is not documented by Qwen.",
+              "description": "The subscription's weekly quota, with Qwen Code's own sign-in (~/.qwen/subscription_credentials.json). The check renews that sign-in; if it is lost, run qwen and sign in again.",
               "type": "boolean",
               "default": true
             }

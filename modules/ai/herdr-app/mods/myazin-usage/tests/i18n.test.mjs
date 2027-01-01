@@ -36,12 +36,11 @@ test("Russian numbers, dates and spans", () => {
 
 test("the collector's messages keep who they are about", () => {
   assert.equal(
-    sayProblem("ru", "qwen: QWEN_REFRESH_TOKEN was refused, copy the refresh_token cookie from chat.qwen.ai again"),
-    "qwen: QWEN_REFRESH_TOKEN не принят, скопируй cookie refresh_token с chat.qwen.ai заново",
+    sayProblem("ru", "qwen: not signed in, run qwen and sign in again"),
+    "qwen: вход не выполнен, запусти qwen и войди заново",
   );
   assert.equal(sayProblem("ru", "claude: a.jsonl: read error"), "claude: a.jsonl: ошибка чтения");
   assert.equal(sayProblem("ru", "zai: HTTP 500"), "zai: HTTP 500");
-  assert.equal(say("ru", "pro · 2 resets left"), "pro · осталось сбросов: 2");
 });
 
 // A key renamed in the code and not in i18n.js would quietly show English.
@@ -53,7 +52,7 @@ test("Russian has every text the code uses", () => {
   const said = (text) => sayProblem("ru", text) !== text;
   const have = new Set(keys("ru"));
   assert.deepEqual([...used].filter((k) => !have.has(k)), []);
-  const errors = [...read("collect.mjs").matchAll(/(?:new Error\(|error: |warning: |\? |: )"([^"]* [^"]*)"/g)].map((m) => m[1]).filter((x) => /token|expire|refused|reply|error|environment|running|failed|timed/i.test(x));
+  const errors = [...read("collect.mjs").matchAll(/(?:new Error\(|error: |warning: |\? |: )"([^"]* [^"]*)"/g)].map((m) => m[1]).filter((x) => /token|expire|refused|reply|error|environment|running|failed|timed|sign/i.test(x));
   assert.ok(errors.length > 10);
   assert.deepEqual(errors.filter((x) => !said(x)), []);
 });

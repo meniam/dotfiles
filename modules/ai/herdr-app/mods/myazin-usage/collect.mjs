@@ -8,12 +8,13 @@
 // was read and what it held, so a later run reads only what was appended. A file the agent
 // deletes keeps its share in the state, so totals never shrink. Prints one JSON object on
 // stdout: hourly rows for the recent days, daily rows for all time, the sessions, the limits
-// the agents reported and, with --online, DeepSeek's balance and z.ai's quota.
+// the agents reported and, with --online, DeepSeek's balance, the quotas
+// of z.ai and Qwen, and Claude's weekly limit for Fable.
 //
 //   node collect.mjs [--cache DIR] [--tz ZONE] [--agents claude,codex,pi,qwen]
-//                    [--online deepseek,zai,qwen] [--prices JSON] [--hours 192]
+//                    [--online claude,deepseek,zai,qwen] [--prices JSON] [--hours 192]
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -601,13 +602,86 @@ function claudeLimits() {
     const windows = [];
     if (Number.isFinite(q.fiveHour?.pct)) windows.push({ id: "5h", length: 5 * HOUR, pct: q.fiveHour.pct, resets: time(q.fiveHour.resets) || null });
     if (Number.isFinite(q.week?.pct)) windows.push({ id: "week", length: 168 * HOUR, pct: q.week.pct, resets: time(q.week.resets) || null });
-    if (!windows.length) continue;
+    // Nobody will read a limit of an account that isn't signed in once it has reset: it goes.
+    // The signed-in account's stays, to say that a new reading is awaited.
+    const listed = account?.id && current && account.id !== current.id ? windows.filter((w) => !w.resets || w.resets > Date.now()) : windows;
+    if (!listed.length) continue;
     const key = account?.id ?? "";
     const own = name !== "claude-quota.json";
     const old = best.get(key);
-    if (!old || (own && !old.own) || (own === old.own && at > old.at)) best.set(key, { provider: "anthropic", source: "claude", at, account, windows, own });
+    if (!old || (own && !old.own) || (own === old.own && at > old.at)) best.set(key, { provider: "anthropic", source: "claude", at, account, windows: listed, own });
   }
   return [...best.values()].map(({ own, ...l }) => l);
+}
+
+// The weekly limit Claude Code has for Fable, which the statusline doesn't get. One get_usage
+// control request to the installed Claude Code, in safe mode (no hooks, no MCP servers), with
+// no prompt and no session kept; its own sign-in makes the call. The Agent SDK declares the
+// reply and calls the request experimental, so anything unexpected is "not known" and the last
+// reading stands until it resets. The idea and the request are agent-usage's
+// (stefanoginella/herdr-powertools).
+function claudeUsage(timeout = 15000) {
+  return new Promise((resolve, reject) => {
+    const env = { ...process.env };
+    delete env.ANTHROPIC_API_KEY; // The subscription's limits, not a key's.
+    // Where Claude Code's own installer puts it, which an app's PATH may lack.
+    env.PATH = [env.PATH, path.join(HOME, ".local/bin")].filter(Boolean).join(path.delimiter);
+    const child = spawn(
+      "claude",
+      ["-p", "--safe-mode", "--no-session-persistence", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"],
+      { cwd: HOME, env, stdio: ["pipe", "pipe", "ignore"] },
+    );
+    let text = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error("timed out"));
+    }, timeout);
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(new Error(e.code === "ENOENT" ? "the claude program was not found" : "request refused"));
+    });
+    child.stdin.on("error", () => {});
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      if (text.length < 1e6) text += chunk;
+    });
+    child.on("close", () => {
+      clearTimeout(timer);
+      for (const line of text.split("\n")) {
+        let m;
+        try {
+          m = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (m?.type !== "control_response" || m.response?.request_id !== "usage") continue;
+        const limits = m.response.response?.rate_limits;
+        if (m.response.subtype === "success" && isObject(limits)) return resolve(limits);
+      }
+      reject(new Error("no quota in the reply"));
+    });
+    child.stdin.end(JSON.stringify({ type: "control_request", request_id: "usage", request: { subtype: "get_usage", skip_behaviors: true } }) + "\n");
+  });
+}
+
+async function claudeFable(state) {
+  const account = claudeAccount();
+  const now = Date.now();
+  let problem = null;
+  try {
+    const models = (await claudeUsage()).model_scoped;
+    if (Array.isArray(models)) {
+      const w = models.find((m) => m?.display_name === "Fable");
+      const resets = Date.parse(w?.resets_at);
+      if (!w) delete state.claudeFable; // The plan has no such limit now.
+      else if (Number.isFinite(w.utilization) && resets > now) state.claudeFable = { at: now, account: account?.id ?? "", pct: w.utilization, resets };
+    }
+  } catch (e) {
+    problem = { provider: "anthropic", who: "claude", error: e.message };
+  }
+  const f = state.claudeFable;
+  const windows = f && f.account === (account?.id ?? "") && f.resets > now ? [{ id: "fable", length: 168 * HOUR, pct: f.pct, resets: f.resets }] : [];
+  return [...(windows.length ? [{ provider: "anthropic", source: "claude", at: f.at, account, windows }] : []), ...(problem ? [problem] : [])];
 }
 
 // Codex: each session names the account it ran under (creator_account_id); the newest
@@ -791,46 +865,106 @@ async function zai() {
 }
 
 // Qwen's subscription (Qwen Code, Agent Mode, Coder, Deep Research share it): the weekly
-// quota the page chat.qwen.ai/settings/usage-billing shows. None of these endpoints is
-// documented. Qwen Code's own OAuth token is refused there, and the web session's access
-// token lives 15 minutes, so the key is the session's refresh_token cookie (30 days),
-// copied from the browser into QWEN_REFRESH_TOKEN. A refresh returns the same refresh
-// token and leaves the browser's session alone; without these headers it is refused.
-const QWEN_HEADERS = {
-  Accept: "application/json",
-  "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
-  source: "web",
-  Version: "0.3.63",
-  Timezone: new Date().toString().replace(/\s*\(.+\)$/, ""),
-  "x-request-origin": "https://chat.qwen.ai",
-};
-function jwtExpiry(token) {
+// quota Qwen Code's own /usage shows, read with Qwen Code's sign-in. Its access token lives
+// 15 minutes; every refresh replaces the refresh token too, with 30 more days, so the new
+// pair has to go back into Qwen Code's file, under the lock Qwen Code itself takes
+// (proper-lockfile: a folder beside the file, stale after a minute). Format and endpoints
+// follow packages/core/src/qwen/subscription-session.ts of Qwen Code 0.34.
+const QWEN_CREDENTIALS = path.join(QWEN, "subscription_credentials.json");
+const QWEN_AUTH = "https://auth.qwen.ai";
+const QWEN_CLIENT = "qwen-code-cli";
+const QWEN_LOCK_STALE = 60e3;
+const isToken = (v) => typeof v === "string" && KEY_SHAPE.test(v);
+
+function qwenCredentials() {
+  let c = null;
   try {
-    const exp = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8")).exp;
-    return Number.isFinite(exp) ? exp * 1000 : null;
-  } catch {
-    return null;
+    c = JSON.parse(fs.readFileSync(QWEN_CREDENTIALS, { encoding: "utf8", flag: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW }));
+  } catch {}
+  if (!isObject(c?.tokens) || c.baseUrl !== QWEN_AUTH || c.clientId !== QWEN_CLIENT || !isToken(c.tokens.access_token) || !isToken(c.tokens.refresh_token)) throw new Error("not signed in, run qwen and sign in again");
+  return c;
+}
+
+async function qwenLocked(run) {
+  const dir = `${path.join(fs.realpathSync(QWEN), path.basename(QWEN_CREDENTIALS))}.lock`;
+  for (let i = 0; ; i++) {
+    try {
+      fs.mkdirSync(dir);
+      break;
+    } catch (e) {
+      if (e?.code !== "EEXIST") throw new Error("the sign-in file could not be locked");
+    }
+    try {
+      if (Date.now() - fs.statSync(dir).mtimeMs > QWEN_LOCK_STALE) {
+        fs.rmdirSync(dir);
+        continue;
+      }
+    } catch {}
+    if (i >= 100) throw new Error("the sign-in file is busy");
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  try {
+    return await run();
+  } finally {
+    try {
+      fs.rmdirSync(dir);
+    } catch {}
   }
 }
-async function qwen() {
-  const key = apiKey("QWEN_REFRESH_TOKEN");
-  if (!key) return { provider: "qwen", error: "QWEN_REFRESH_TOKEN is not set in the environment or the shell" };
-  const expires = jwtExpiry(key);
-  if (expires && expires < Date.now()) return { provider: "qwen", error: "QWEN_REFRESH_TOKEN has expired, copy the refresh_token cookie from chat.qwen.ai again" };
-  const base = "https://sg-entitlement.qwen.com/api/entitlement";
+
+async function qwenRefresh(c) {
+  if (c.retryAfter?.refresh > Date.now()) throw new Error("HTTP 429");
+  let r;
+  let t;
   try {
-    const r = await getJson("https://auth.qwen.ai/api/v2/auths/refresh", { ...QWEN_HEADERS, Cookie: `refresh_token=${key}` });
-    const access = r?.success === true ? r.data?.access_token : null;
-    if (typeof access !== "string" || !KEY_SHAPE.test(access)) throw new Error("QWEN_REFRESH_TOKEN was refused, copy the refresh_token cookie from chat.qwen.ai again");
-    const headers = { Authorization: `Bearer ${access}`, Accept: "application/json" };
-    const [usage, cards] = await Promise.all([getJson(`${base}/agent/usage`, headers), getJson(`${base}/reset_card/remain`, headers).catch(() => null)]);
-    if (!isObject(usage) || usage.success !== true || !isObject(usage.data)) throw new Error("request refused");
-    const d = usage.data;
-    if (!Number.isFinite(d.remainingPercent)) throw new Error("no quota in the reply");
-    const unused = Array.isArray(cards?.data?.coupons) ? cards.data.coupons.filter((c) => c?.status === "UNUSED" && !(c.gmtExpire < Date.now())).length : 0;
-    const plan = [typeof d.memberType === "string" ? d.memberType : null, unused ? `${unused} reset${unused > 1 ? "s" : ""} left` : null].filter(Boolean).join(" · ") || null;
-    const windows = [{ id: "week", length: 168 * HOUR, pct: Math.max(0, Math.min(100, 100 - d.remainingPercent)), resets: Number.isFinite(d.resetAt) ? d.resetAt : null }];
-    return { provider: "qwen", source: "online", at: Date.now(), plan, windows, ...(expires && expires - Date.now() < 3 * 24 * HOUR ? { warning: "QWEN_REFRESH_TOKEN expires within 3 days, copy the refresh_token cookie from chat.qwen.ai again" } : {}) };
+    r = await fetch(`${QWEN_AUTH}/api/oauth/token`, {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "refresh_token", client_id: QWEN_CLIENT, refresh_token: c.tokens.refresh_token }).toString(),
+      // Shorter than the lock's stale age: nobody else may take the lock meanwhile.
+      signal: AbortSignal.timeout(30000),
+    });
+    t = await r.json().catch(() => null);
+  } catch (e) {
+    throw new Error(e?.name === "TimeoutError" ? "timed out" : "network error");
+  }
+  if (t?.error === "invalid_grant") throw new Error("not signed in, run qwen and sign in again");
+  if (r.status === 429) {
+    const wait = Number(r.headers.get("Retry-After")) * 1000;
+    if (wait > 0) writeJson(QWEN_CREDENTIALS, { ...c, retryAfter: { ...c.retryAfter, refresh: Date.now() + wait } });
+  }
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  if (!isToken(t?.access_token) || !isToken(t.refresh_token) || !(t.expires_in > 0)) throw new Error("unreadable reply");
+  const tokens = { ...c.tokens, access_token: t.access_token, refresh_token: t.refresh_token, expires_in: t.expires_in, expiresAt: Date.now() + t.expires_in * 1000 };
+  if (typeof t.scope === "string") tokens.scope = t.scope;
+  writeJson(QWEN_CREDENTIALS, { ...c, tokens });
+  return tokens.access_token;
+}
+
+// A token that still works: the saved one, or a new one when it is about to run out or was
+// refused. Read again under the lock, as Qwen Code may have just refreshed it.
+async function qwenToken(refused = null) {
+  qwenCredentials();
+  return qwenLocked(() => {
+    const c = qwenCredentials();
+    return c.tokens.expiresAt > Date.now() + 30e3 && c.tokens.access_token !== refused ? c.tokens.access_token : qwenRefresh(c);
+  });
+}
+
+async function qwen() {
+  const ask = (token) => getJson("https://api.qwen.ai/api/v1/usage", { Authorization: `Bearer ${token}`, Accept: "application/json" });
+  try {
+    const token = await qwenToken();
+    const d = await ask(token).catch(async (e) => {
+      if (e.message !== "HTTP 401") throw e;
+      return ask(await qwenToken(token));
+    });
+    const left = d?.lowCredits?.zeroCredits === true ? 0 : d?.remainingPercent;
+    if (!Number.isFinite(left)) throw new Error("no quota in the reply");
+    // PENDING: the week starts with the next request, and resetAt only guesses its end.
+    const resets = d.status !== "PENDING" && Number.isFinite(d.resetAt) ? d.resetAt : null;
+    const windows = [{ id: "week", length: 168 * HOUR, pct: Math.max(0, Math.min(100, 100 - left)), resets }];
+    return { provider: "qwen", source: "online", at: Date.now(), plan: typeof d.memberType === "string" ? d.memberType : null, windows };
   } catch (e) {
     return { provider: "qwen", error: e.message };
   }
@@ -875,7 +1009,7 @@ async function main() {
     const read = scan(s);
     const { days, hours, sessions } = aggregate(s);
     const limits = [...(AGENTS.has("claude") ? claudeLimits() : []), ...(AGENTS.has("codex") ? codexLimits(s) : [])];
-    const online = (await Promise.all([ONLINE.has("deepseek") ? deepseek() : null, ONLINE.has("zai") ? zai() : null, ONLINE.has("qwen") ? qwen() : null])).flat();
+    const online = (await Promise.all([AGENTS.has("claude") && ONLINE.has("claude") ? claudeFable(s) : null, ONLINE.has("deepseek") ? deepseek() : null, ONLINE.has("zai") ? zai() : null, ONLINE.has("qwen") ? qwen() : null])).flat();
     const node = Number(process.versions.node.split(".")[0]);
     const out = {
       v: VERSION,

@@ -12,7 +12,7 @@
 // after the agents delete their transcripts. The collector's own scan state and Claude
 // Code's quota (written by the statusline) live in ~/.cache/herdr-app/myazin-usage.
 import { View, div, image, svg } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import * as fs from "fs/promises";
 import {
   appHome,
@@ -33,11 +33,12 @@ import {
 } from "herdr";
 import { loadSettings, duration } from "./settings.js";
 import { displayNames, HIDE_NAMES } from "./privacy.js";
-import { fieldLine } from "./field.js";
+import { fieldBorder, fieldLine } from "./field.js";
 import { L, problemText, setLanguage } from "./i18n.js";
 import {
   DAY,
   RANGES,
+  accountId,
   balanceForecast,
   emptyHistory,
   fmtAgo,
@@ -55,6 +56,7 @@ import {
   markFailed,
   mergeRun,
   parseHistory,
+  parseNames,
   sampleKey,
   select,
   urgent,
@@ -64,6 +66,8 @@ import {
 const MOD = "myazin-usage";
 const COLLECT = `${appHome()}/mods/${MOD}/collect.mjs`;
 const HISTORY = `${appHome()}/data/${MOD}-history.json`;
+// The names given to accounts. In data/, not in mod.json: that one is in a repository.
+const NAMES = `${appHome()}/data/${MOD}-accounts.json`;
 // Every copy sees these: the history's revision (a copy that wrote it bumps it, the others
 // read it again) and whether a scan is running.
 const REV = `${MOD}.rev`;
@@ -73,7 +77,7 @@ const DEFAULTS = {
   language: "en",
   key: "cmd-shift-u",
   agents: { claude: true, codex: true, pi: true, qwen: true },
-  online: { deepseek: true, zai: true, qwen: true },
+  online: { claude: true, deepseek: true, zai: true, qwen: true },
   machines: true,
   refresh: "5m",
   prices: "{}",
@@ -98,11 +102,14 @@ const PROVIDERS = {
   qwen: { name: "Qwen", icon: null },
   kimi: { name: "Kimi", icon: "icons/kimi.svg" },
 };
-const WINDOW_NAMES = { "5h": "5 hours", week: "Week", month: "Month" };
+const WINDOW_NAMES = { "5h": "5 hours", week: "Week", month: "Month", fable: "Fable" };
 const RANGE_NAMES = { "24h": "24h", "7d": "7 days", "30d": "30 days", all: "All" };
-// The account a row belongs to, as its email or name; `short` keeps the part before "@".
-// Hidden with the other names when names are hidden.
+// The account a row belongs to: the name the person gave it, else its email or the key's name;
+// `short` keeps the part before "@" of an email. Hidden with the other names when names are hidden.
+let givenNames = {};
 const accountName = (r, short = false) => {
+  const given = givenNames[accountId(r.provider, r.account)];
+  if (given) return displayNames().name(given);
   const label = r.account?.label ?? (r.account?.id ? `…${r.account.id.slice(-4)}` : "");
   const shown = displayNames().name(label);
   return short ? shown.split("@")[0] : shown;
@@ -169,6 +176,11 @@ export default class Usage extends View {
     this.hoverCostDay = null;
     this.hoverRow = null;
     this.keys = cx.focus_handle();
+    this.naming = null; // The account being named, as accountId() has it.
+    if (!this.widget) {
+      this.nameInput = InputState.new({ placeholder: "" });
+      this.nameInput.on("submit", (_e, cx) => this.saveName(cx));
+    }
     // Which copy holds the scan (BUSY).
     this.id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     if (checking()) return;
@@ -226,6 +238,59 @@ export default class Usage extends View {
     this.rev = shared(REV) ?? null;
     const h = await loadHistory();
     if (h) this.history = h;
+    givenNames = parseNames(await readTextFile(NAMES).catch(() => null));
+  }
+
+  startNaming(r, cx) {
+    this.naming = accountId(r.provider, r.account);
+    this.nameInput.set_value(givenNames[this.naming] ?? accountName(r));
+    this.nameInput.focus();
+    cx.notify();
+  }
+
+  // An empty name, or the account's own, takes the given one away.
+  saveName(cx) {
+    const key = this.naming;
+    const name = this.nameInput.value().replace(/\s+/g, " ").trim();
+    const own = this.limitRows(Date.now()).find((r) => accountId(r.provider, r.account) === key)?.account?.label;
+    this.stopNaming(cx);
+    if (!key) return;
+    cx.spawn(async (cx) => {
+      try {
+        const text = await readTextFile(NAMES);
+        if (text) JSON.parse(text); // A file that can't be read is never written over.
+        const names = parseNames(text);
+        if (name && name !== own) names[key] = name;
+        else delete names[key];
+        await fs.writeFile(NAMES, JSON.stringify(names, null, 2) + "\n");
+        givenNames = names;
+        this.rev = Date.now();
+        setShared(REV, this.rev);
+      } catch {
+        this.problems = [...this.problems, `${NAMES} could not be read; it was left as it is`];
+      }
+      cx.notify();
+    });
+  }
+
+  stopNaming(cx) {
+    this.naming = null;
+    this.keys.focus();
+    cx.notify();
+  }
+
+  // The account on a card: a click names it, and then it's a field.
+  accountLabel(t, r) {
+    const key = accountId(r.provider, r.account);
+    if (this.naming === key)
+      return h_flex().w(200).h(22).px(6).items_center().rounded(RADIUS.row).border(fieldLine()).border_color(fieldBorder(t, true))
+        .child(Input.new(this.nameInput).flex_1().h_full().text_size(TEXT.small).text_color(t.foreground));
+    const label = div().id(`usage-account-${key}`).min_w(0).truncate().text_size(TEXT.small).text_color(t.muted).child(accountName(r));
+    // A hidden name must not turn up in the field.
+    if (displayNames().hidden) return label;
+    return label.cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .tooltip(r.account?.label && givenNames[key] ? L("{0} · click to rename", r.account.label) : L("Click to rename"))
+      .on_click((_e, cx) => this.startNaming(r, cx));
   }
 
   // Runs when the window is in front and the last scan is older than the interval. The
@@ -251,12 +316,13 @@ export default class Usage extends View {
 
   // One scan on every machine: here, then each connected machine, one after another so a
   // slow one doesn't hold the others' results. One copy scans at a time: another copy's
-  // scan, younger than ten minutes, is waited for (its result arrives through REV).
+  // scan, younger than two minutes, is waited for (its result arrives through REV). An
+  // older one was left by a copy that died; the collector's own lock keeps two apart.
   // `force` only skips the interval.
   refresh(cx, _force = false) {
     if (this.busy) return;
     const other = shared(BUSY);
-    if (other?.owner && other.owner !== this.id && Date.now() - other.at < 600000) return;
+    if (other?.owner && other.owner !== this.id && Date.now() - other.at < 120000) return;
     this.busy = true;
     this.lastRun = Date.now();
     setShared(BUSY, { owner: this.id, at: Date.now() });
@@ -296,6 +362,12 @@ export default class Usage extends View {
         cx.notify();
       }
     });
+  }
+
+  // Closing cancels a scan before its `finally`: without this, every other copy would wait
+  // for a scan nobody finishes.
+  close() {
+    if (shared(BUSY)?.owner === this.id) setShared(BUSY, null);
   }
 
   // Runs the collector on a machine (null: here) and reads its JSON.
@@ -533,6 +605,12 @@ export default class Usage extends View {
 
   onKey(e, cx) {
     const k = e.keystroke;
+    // Typing a name: only Esc is ours, and it leaves the dashboard open.
+    if (this.naming) {
+      if (k !== "escape") return;
+      this.stopNaming(cx);
+      return cx.stop_propagation();
+    }
     if (k === "1" || k === "2" || k === "3" || k === "4") this.setRange(RANGES[Number(k) - 1]);
     else if (k === "r") this.refresh(cx, true);
     else if (k === "h") setShared(HIDE_NAMES, !shared(HIDE_NAMES));
@@ -699,7 +777,7 @@ export default class Usage extends View {
           .items_center()
           .child(mark(p.icon, t.muted, 14))
           .child(div().font_medium().child(p.name))
-          .when(Boolean(r.account), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.small).text_color(t.muted).child(accountName(r))))
+          .when(Boolean(r.account), (el) => el.child(this.accountLabel(t, r)))
           .when(Boolean(first.plan), (el) => el.child(div().text_size(TEXT.small).text_color(t.dim).child(L(first.plan))))
           .child(div().flex_1())
           .child(div().text_size(TEXT.caption).text_color(stale ? t.ansi3 : t.dim).tooltip(first.machine ? L("From {0}", first.machine) : L("From this computer")).child(fmtAgo(at, now))),
@@ -763,7 +841,7 @@ export default class Usage extends View {
           .items_center()
           .child(mark(p.icon, t.muted, 14))
           .child(div().font_medium().child(p.name))
-          .when(Boolean(r.account), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.small).text_color(t.muted).child(accountName(r))))
+          .when(Boolean(r.account), (el) => el.child(this.accountLabel(t, r)))
           .child(div().text_size(TEXT.small).text_color(t.dim).child(L("balance")))
           .child(div().flex_1())
           .child(div().text_size(TEXT.caption).text_color(t.dim).child(fmtAgo(b.at, now))),

@@ -249,3 +249,138 @@ test("accounts of one provider stay apart, and one account on two machines count
   assert.ok(h.samples[M.sampleKey("", "anthropic", { id: "week" }, "home")]);
   assert.ok(h.samples[M.sampleKey("vps", "anthropic", { id: "week" }, "work")]);
 });
+
+test("Fable's weekly limit comes from Claude Code, and the last reading stands when it fails", () => {
+  const b = sandbox();
+  const week = { utilization: 47, resets_at: new Date(Date.now() + 48 * HOUR).toISOString() };
+  const answer = (limits) => {
+    b.write(".local/bin/claude", [
+      "#!/bin/sh",
+      `cat > "$HOME/asked"; echo "$*" >> "$HOME/args"; [ -z "$ANTHROPIC_API_KEY" ] || exit 1`,
+      `echo '${JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: "usage", response: { rate_limits: limits } } })}'`,
+    ], false);
+    fs.chmodSync(b.file(".local/bin/claude"), 0o755);
+  };
+  b.write(".claude.json", [{ oauthAccount: { accountUuid: "me", emailAddress: "me@example.com" } }]);
+  // Only the sandbox's own claude may be found.
+  const PATH = process.env.PATH;
+  process.env.PATH = "/usr/bin:/bin";
+  try {
+    const fable = () => b.collect(["--online", "claude"]).limits.flatMap((l) => l.windows.map((w) => [l.account.id, w.id, w.pct]));
+    answer({ seven_day: week, model_scoped: [{ ...week, display_name: "Other", utilization: 90 }, { ...week, display_name: "Fable", utilization: 0 }] });
+    assert.deepEqual(b.collect().limits, [], "not asked without --online");
+    assert.ok(!fs.existsSync(b.file("asked")));
+    assert.deepEqual(fable(), [["me", "fable", 0]]);
+    assert.equal(JSON.parse(fs.readFileSync(b.file("asked"), "utf8")).request.subtype, "get_usage");
+    assert.match(fs.readFileSync(b.file("args"), "utf8"), /--safe-mode --no-session-persistence/);
+    answer(null);
+    const failed = b.collect(["--online", "claude"]);
+    assert.equal(failed.limits[0].windows[0].id, "fable");
+    assert.ok(failed.problems.includes("claude: no quota in the reply"));
+    answer({ seven_day: week, model_scoped: [] });
+    assert.deepEqual(fable(), [], "a limit Claude Code no longer lists goes");
+  } finally {
+    process.env.PATH = PATH;
+    b.done();
+  }
+});
+
+test("another Claude account's limits go when they reset, the signed-in one's wait", () => {
+  const b = sandbox();
+  const now = Date.now();
+  b.write(".claude.json", [{ oauthAccount: { accountUuid: "me", emailAddress: "me@example.com" } }]);
+  const quota = (id, five, week) => b.write(`cache/claude-quota.${id}.json`, [{ v: 1, at: now - HOUR, account: { id, email: `${id}@example.com` }, fiveHour: { pct: 5, resets: now + five }, week: { pct: 6, resets: now + week } }]);
+  quota("me", -HOUR, -HOUR);
+  quota("old", -HOUR, -HOUR);
+  quota("half", -HOUR, HOUR);
+  const limits = Object.fromEntries(b.collect().limits.map((l) => [l.account.id, l.windows.map((w) => w.id)]));
+  assert.deepEqual(limits, { me: ["5h", "week"], half: ["week"] });
+  b.done();
+});
+
+test("only real names of accounts are read", () => {
+  assert.deepEqual(M.parseNames('{"anthropic@1": "Work", "x": "no account", "openai@2": 5, "zai@": " "}'), { "anthropic@1": "Work" });
+  assert.deepEqual([null, "", "[]", "{", "null"].map(M.parseNames), [{}, {}, {}, {}, {}]);
+  assert.equal(M.accountId("anthropic", { id: "1" }), "anthropic@1");
+});
+
+// Qwen's servers, stubbed inside the collector's process: a refresh gives the pair n+1.
+const QWEN_STUB = `
+import fs from "node:fs";
+const log = process.env.HOME + "/calls";
+globalThis.fetch = async (url, o = {}) => {
+  const mode = process.env.QWEN_MODE;
+  const reply = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers });
+  if (url === "https://auth.qwen.ai/api/oauth/token") {
+    const form = new URLSearchParams(o.body);
+    fs.appendFileSync(log, "refresh " + form.get("refresh_token") + " locked=" + fs.existsSync(process.env.HOME + "/.qwen/subscription_credentials.json.lock") + "\\n");
+    if (mode === "revoked") return reply(400, { error: "invalid_grant", error_description: "SECRET" });
+    if (mode === "limited") return reply(429, {}, { "Retry-After": "600" });
+    return reply(200, { access_token: "access-new", refresh_token: "refresh-new", token_type: "Bearer", scope: "s", expires_in: 900 });
+  }
+  if (url !== "https://api.qwen.ai/api/v1/usage") throw new TypeError("unexpected " + url);
+  fs.appendFileSync(log, "usage " + o.headers.Authorization + "\\n");
+  if (mode === "refused" && o.headers.Authorization !== "Bearer access-new") return reply(401, {});
+  return reply(200, JSON.parse(process.env.QWEN_USAGE));
+};`;
+
+test("Qwen's quota comes with Qwen Code's sign-in, and a refreshed pair goes back to its file", () => {
+  const b = sandbox();
+  const CRED = ".qwen/subscription_credentials.json";
+  const lockDir = b.file(`${CRED}.lock`);
+  b.write("stub.mjs", [QWEN_STUB]);
+  const signIn = (expiresAt) => b.write(CRED, [{ revision: "r", baseUrl: "https://auth.qwen.ai", clientId: "qwen-code-cli", models: ["m"], tokens: { access_token: "access-old", refresh_token: "refresh-old", token_type: "Bearer", scope: "s", expires_in: 900, expiresAt } }], false);
+  const saved = () => JSON.parse(fs.readFileSync(b.file(CRED), "utf8"));
+  const resetAt = Date.now() + 48 * HOUR;
+  const ask = (mode = "", usage = { status: "ACTIVE", remainingPercent: 80, resetAt, memberType: "plus" }) => {
+    fs.rmSync(b.file("calls"), { force: true });
+    const env = { ...process.env, HOME: b.home, QWEN_HOME: "", QWEN_MODE: mode, QWEN_USAGE: JSON.stringify(usage), NODE_OPTIONS: `--import=${b.file("stub.mjs")}` };
+    const out = JSON.parse(execFileSync(process.execPath, [path.join(HERE, "..", "collect.mjs"), "--cache", b.file("cache"), "--agents", "none", "--online", "qwen"], { env, encoding: "utf8" }));
+    assert.ok(!/access-|refresh-|SECRET/.test(JSON.stringify(out)), "no token in the output");
+    assert.ok(!fs.existsSync(lockDir) || mode === "held", "the lock is given back");
+    return { out, window: out.limits[0]?.windows[0], calls: fs.existsSync(b.file("calls")) ? fs.readFileSync(b.file("calls"), "utf8").trim().split("\n") : [] };
+  };
+  const GONE = ["qwen: not signed in, run qwen and sign in again"];
+  try {
+    assert.deepEqual(ask().out.problems, GONE, "no sign-in at all");
+
+    signIn(Date.now() + HOUR);
+    let r = ask();
+    assert.deepEqual(r.calls, ["usage Bearer access-old"], "a live token is not refreshed");
+    assert.deepEqual([r.window.pct, r.window.resets, r.out.limits[0].plan], [20, resetAt, "plus"]);
+
+    signIn(Date.now() - HOUR);
+    r = ask();
+    assert.deepEqual(r.calls, ["refresh refresh-old locked=true", "usage Bearer access-new"]);
+    assert.equal(saved().tokens.refresh_token, "refresh-new");
+    assert.ok(saved().tokens.expiresAt > Date.now());
+    assert.deepEqual([saved().revision, saved().models], ["r", ["m"]], "the rest of the file stays");
+    assert.equal(fs.statSync(b.file(CRED)).mode & 0o777, 0o600);
+
+    signIn(Date.now() + HOUR);
+    assert.deepEqual(ask("refused").calls, ["usage Bearer access-old", "refresh refresh-old locked=true", "usage Bearer access-new"]);
+
+    signIn(Date.now() - HOUR);
+    assert.deepEqual(ask("revoked").out.problems, GONE);
+    assert.equal(saved().tokens.refresh_token, "refresh-old");
+
+    assert.deepEqual(ask("limited").out.problems, ["qwen: HTTP 429"]);
+    assert.deepEqual(ask("limited").calls, [], "the server's pause is kept");
+
+    // A lock left by a program that died is taken over.
+    signIn(Date.now() + HOUR);
+    fs.mkdirSync(lockDir);
+    fs.utimesSync(lockDir, new Date(), new Date(Date.now() - 2 * 60e3));
+    assert.equal(ask().window.pct, 20);
+    // A live one is not.
+    fs.mkdirSync(lockDir);
+    assert.deepEqual(ask("held").out.problems, ["qwen: the sign-in file is busy"]);
+    fs.rmdirSync(lockDir);
+
+    assert.equal(ask("", { status: "PENDING", remainingPercent: 100, resetAt }).window.resets, null);
+    assert.equal(ask("", { status: "ACTIVE", remainingPercent: 1, resetAt, lowCredits: { zeroCredits: true } }).window.pct, 100);
+    assert.deepEqual(ask("", { status: "ACTIVE" }).out.problems, ["qwen: no quota in the reply"]);
+  } finally {
+    b.done();
+  }
+});
