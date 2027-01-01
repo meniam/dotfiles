@@ -211,7 +211,7 @@ export class Header {
     const p = this.me();
     if (!p) return div();
     const names = displayNames();
-    const name = ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
+    const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
     const st = p.status;
     const pane = p.pane;
     const frame = paneFrame(layout());
