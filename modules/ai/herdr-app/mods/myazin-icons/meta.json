@@ -14,8 +14,8 @@
         "type": "github",
         "url": "https://github.com/material-extensions/vscode-material-icon-theme",
         "path": "icons",
-        "ref": "v5.40.0",
-        "took": "иконки и правила; собираются build.py из копии, установленной в VS Code (~/.vscode/extensions/pkief.material-icon-theme-5.40.0), с настройками профиля VS Code Myazin"
+        "ref": "v5.41.0",
+        "took": "иконки и правила; собираются build.py из копии, установленной в VS Code (~/.vscode/extensions/pkief.material-icon-theme-5.41.0), с настройками профиля VS Code Myazin"
       }
     ]
   },
@@ -24,7 +24,7 @@
     "by": "claude-code",
     "method": "manual: копия Better Icons (munza/herdr-mods, см. source.from), затем python3 -I build.py"
   },
-  "version": "1.1.0",
+  "version": "1.1.1",
   "modified": true,
-  "notes": "icons.json и icons/ генерирует build.py, руками не правятся. Обновление: обновить тему в VS Code и запустить python3 -I build.py. build.py берёт настройки профиля из window.newWindowProfile (folders.associations, folders.color, files.associations) и разворачивает languageIds в languageNames/languageExtensions. file-icons.js держит копии в myazin-files/files/file-icons.js и myazin-palette/file-icons.js: правка идёт во все три.\n\n2026-11-28 (claude-code): file-icons.js ищет иконку по языку после правил по имени и расширению.\n\n2026-11-28 (codex): Поиск принимает только собственные строковые значения таблицы и кеширует результат по пути и состоянию. Одновременные чтения используют один запрос. Наблюдатель проверяет пути и выдерживает паузу; пустой, повреждённый или прежний файл сохраняет текущую таблицу. Сборка учитывает реестр VS Code, числовые версии и .obsolete, принимает --settings и предупреждает об ошибках настроек. Каталог заменяется переименованием, таблица публикуется атомарно. В пакете остаются только используемые SVG.\n\n2026-12-13 (codex): The builder preserves commas in quoted settings, skips malformed language entries, checks SVG paths and writes the table in one call. All four file-icon resolvers cap each lookup cache at 4096 paths."
+  "notes": "icons.json и icons/ генерирует build.py, руками не правятся. Обновление: обновить тему в VS Code и запустить python3 -I build.py. build.py берёт настройки профиля из window.newWindowProfile (folders.associations, folders.color, files.associations) и разворачивает languageIds в languageNames/languageExtensions. file-icons.js держит копии в myazin-files/files/file-icons.js и myazin-palette/file-icons.js: правка идёт во все три.\n\n2026-11-28 (claude-code): file-icons.js ищет иконку по языку после правил по имени и расширению.\n\n2026-11-28 (codex): Поиск принимает только собственные строковые значения таблицы и кеширует результат по пути и состоянию. Одновременные чтения используют один запрос. Наблюдатель проверяет пути и выдерживает паузу; пустой, повреждённый или прежний файл сохраняет текущую таблицу. Сборка учитывает реестр VS Code, числовые версии и .obsolete, принимает --settings и предупреждает об ошибках настроек. Каталог заменяется переименованием, таблица публикуется атомарно. В пакете остаются только используемые SVG.\n\n2026-12-13 (codex): The builder preserves commas in quoted settings, skips malformed language entries, checks SVG paths and writes the table in one call. All four file-icon resolvers cap each lookup cache at 4096 paths.\n\n2026-12-30 (claude-code), 1.1.1: пересобрано из Material Icon Theme 5.41.0."
 }
