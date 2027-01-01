@@ -485,8 +485,15 @@ test("agent timestamps survive corrupt history and unavailable storage in memory
   assert.equal(mod.changed.gone, undefined);
 });
 
+// This computer with its layout read, and the terminals of `list` alive in it.
+const liveTerminals = (h, ...list) => {
+  h.live.machines = [{ name: null, layout: "ready" }];
+  h.live.terminals = list.map((address, i) => ({ address, state: "live", pid: 100 + i, foreground: { pid: 200 + i, name: "claude" }, turn: 3 }));
+};
+
 test("the ring marks an idle agent unread: it moves under Done until it's opened again", () => {
   const { h, mod } = agents("priority");
+  liveTerminals(h, "t4");
   let tree = mod.render(cx);
   find(tree, "unread-t4").handlers.click({}, cx);
   assert.deepEqual(JSON.parse(JSON.stringify(h.live.shared["myazin-sidebar.unread"])), { t4: { left: false } });
@@ -494,6 +501,8 @@ test("the ring marks an idle agent unread: it moves under Done until it's opened
   const list = rows(tree);
   assert.ok(list.indexOf("sec-3") < list.indexOf("ag-t4") && list.indexOf("ag-t4") < list.indexOf("sec-1"), "t4 sits under Done");
   assert.match(strings(find(tree, "sec-3")), /Done/);
+  // The render keeps which process was idle, so a restarted one can be told from it.
+  assert.deepEqual(JSON.parse(JSON.stringify(h.live.shared["myazin-sidebar.unread"].t4)), { left: false, progress: { pid: 100, foregroundPid: 200, turn: 3 } });
   // Looking at it right after the mark keeps it: only a visit after being elsewhere reads it.
   h.live.agents.find((a) => a.address === "t4").focused = true;
   h.live.focused = { pane: "p-t4" };
@@ -510,9 +519,43 @@ test("the ring marks an idle agent unread: it moves under Done until it's opened
   assert.ok(rows(tree).indexOf("ag-t4") > rows(tree).indexOf("sec-1"), "back under Idle");
 });
 
+test("an unread mark survives Herdr's restart", () => {
+  const { h, mod } = agents("priority");
+  liveTerminals(h, "t4");
+  const key = "myazin-sidebar.unread";
+  h.live.shared[key] = { t4: { left: true, progress: { pid: 100, foregroundPid: 200, turn: 3 } } };
+  const t4 = h.live.agents.find((a) => a.address === "t4");
+  // The restored view has the focus on the agent's own pane: nobody came back to it.
+  h.live.focused = { pane: "p-t4" };
+  t4.focused = true;
+  // The terminal's new process reports working while the agent starts.
+  h.live.terminals[0] = { ...h.live.terminals[0], pid: 300, foreground: { pid: 400, name: "claude" }, turn: 0 };
+  t4.status = "working";
+  mod.render(cx);
+  assert.ok(h.live.shared[key].t4, "a starting agent keeps its mark");
+  t4.status = "idle";
+  mod.render(cx);
+  assert.equal(h.live.shared[key].t4.progress.pid, 300, "the mark follows the new process");
+  t4.status = "working";
+  mod.render(cx);
+  assert.equal(h.live.shared[key].t4, undefined, "new work in it clears the mark");
+});
+
+test("a kept terminal without its agent yet keeps the mark", () => {
+  const { h, mod } = agents("priority");
+  liveTerminals(h, "t9");
+  h.live.terminals[0].state = "lost";
+  h.live.shared["myazin-sidebar.unread"] = { t9: { left: true } };
+  mod.render(cx);
+  assert.equal(mod.unread.missing.size, 0, "no clock while the terminal is there");
+  assert.ok(h.live.shared["myazin-sidebar.unread"].t9);
+});
+
 test("an unread mark goes when the agent works, and can't be put on a busy one", () => {
   const { h, mod } = agents("priority");
+  liveTerminals(h, "t2");
   find(mod.render(cx), "unread-t2").handlers.click({}, cx);
+  mod.render(cx);
   h.live.agents.find((a) => a.address === "t2").status = "working";
   mod.render(cx);
   assert.equal(h.live.shared["myazin-sidebar.unread"].t2, undefined);
@@ -535,7 +578,7 @@ test("a missing agent keeps its mark while its machine reconnects", () => {
   assert.ok(h.live.shared["myazin-sidebar.unread"]["vps/t9"], "no readable layout, no clock");
   h.live.machines = [{ name: "vps", layout: "ready" }];
   mod.render(cx);
-  mod.missing["vps/t9"] -= 10000;
+  mod.unread.missing.set("vps/t9", Date.now() - 10000);
   mod.render(cx);
   assert.equal(h.live.shared["myazin-sidebar.unread"]["vps/t9"], undefined);
 });

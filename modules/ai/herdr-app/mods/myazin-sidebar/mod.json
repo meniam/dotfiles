@@ -1,6 +1,6 @@
 {
   "$schema": "./mod.schema.json",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "place": "none",
   "palette": [
     { "title": "Collapse all folders", "command": "myazin-sidebar.fold-all", "group": "Spaces", "words": "fold" },

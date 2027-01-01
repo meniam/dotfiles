@@ -24,7 +24,7 @@ import { narrow, resizeSidebar, toggleSidebar } from "./find-node.js";
 import { loadSettings } from "../settings.js";
 import { DEFAULT_SETTINGS } from "../defaults.js";
 import { TEXT, Icon, IconButton, GroupHeader, Menu, MenuOption, activeFill } from "./ui.js";
-import { settleUnread, toggleUnread, withUnread } from "./unread.js";
+import { settleUnread, toggleUnread, unreadState, withUnread } from "./unread.js";
 
 // Drops what an agent puts before its title: a status glyph or spinner and the
 // separator after it ("✦  Working", "⠋ - Thinking"), and Codex's blinking
@@ -155,7 +155,7 @@ export class Agents {
   // them on (command()); a copy has one reader of nextCommand().
   init(_props, cx, { embedded = false } = {}) {
     this.sortOpen = false;
-    this.missing = {}; // marked unread agent -> since when it hasn't been listed
+    this.unread = unreadState(); // what the unread marks need between renders
     this.sortFocus = cx.focus_handle();
     this.folded = new Set();
     // Each agent's last state and when it changed (ms), kept across restarts.
@@ -465,7 +465,7 @@ export class Agents {
     const focus = focused();
     const raw = agents();
     // A marked idle agent reads as done from here on: its mark, its section, its place.
-    const unordered = withUnread(raw, settleUnread(raw, now, this.missing, focus));
+    const unordered = withUnread(raw, settleUnread(this.unread, raw, all, now, focus));
     this.listed = new Map(unordered.map((a) => [a.address, a.status]));
     this.track(unordered, now);
     this.migratePins(all);
